@@ -33,12 +33,14 @@ const props = withDefaults(
     width?: string
     maskClosable?: boolean
     closeOnEsc?: boolean
+    closable?: boolean
   }>(),
   {
     title: '',
     width: '480px',
     maskClosable: true,
-    closeOnEsc: true
+    closeOnEsc: true,
+    closable: true
   }
 )
 
@@ -98,6 +100,13 @@ async function focusPanel(): Promise<void> {
   await nextTick()
   const panel = panelRef.value
   if (!panel || panel.contains(document.activeElement)) return
+  // 面板里有标记 autofocus 的输入框时，优先聚焦它方便直接输入。
+  const target = panel.querySelector<HTMLElement>('[autofocus]')
+  if (target) {
+    target.focus()
+    if (target instanceof HTMLInputElement) target.select()
+    return
+  }
   panel.focus()
 }
 
@@ -134,7 +143,15 @@ onBeforeUnmount(release)
       >
         <header v-if="hasTitle" class="head">
           <h3 :id="titleId" class="title">{{ title }}</h3>
-          <button type="button" class="close" aria-label="关闭" @click="requestClose">×</button>
+          <button
+            v-if="closable"
+            type="button"
+            class="close"
+            aria-label="关闭"
+            @click="requestClose"
+          >
+            ×
+          </button>
         </header>
         <div class="body" :class="{ bare: !hasTitle }">
           <slot />

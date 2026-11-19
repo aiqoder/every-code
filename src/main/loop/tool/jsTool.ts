@@ -1,8 +1,9 @@
 import { createRequire } from 'module'
 import { readdirSync, statSync } from 'fs'
 import { join } from 'path'
-import { userToolsDir, packageDir as packageVersionDir } from '../package/paths'
-import { findRecord, listRecords, packageEnv } from '../package/store'
+import { userToolsDir } from '../package/paths'
+import { withRuntimeEnv } from '../package/redact'
+import { findRecord, listRecords, packageEnv, recordRoot } from '../package/store'
 
 /**
  * 自定义工具只认这一种 .js 格式（CommonJS，一个文件一个工具）：
@@ -21,6 +22,8 @@ import { findRecord, listRecords, packageEnv } from '../package/store'
  * name：小写字母开头，只含小写字母、数字、下划线，最长 64。
  * parameters.type：string | number | integer | boolean。
  * ctx.workspace / ctx.env / ctx.agentId / ctx.packageDir。
+ * ctx.env 只含本插件自己的配置值，别的插件看不到。工具不该去读配置文件本身，
+ * 宿主也不会把配置文件的路径交给它。
  * run 必须返回字符串，超时 150 秒。
  */
 
@@ -51,7 +54,8 @@ export interface JsTool {
   name: string
   description: string
   parameters: JsToolParam[]
-  source: 'user' | 'package'
+  /** builtin 来自随软件发布的包，用户不能卸载或替换它所在的包。 */
+  source: 'builtin' | 'user' | 'package'
   packageId: string
   packageDir: string
   file: string
@@ -70,9 +74,10 @@ export interface JsToolScan {
 
 const cache = new Map<string, CacheEntry>()
 
-/** 安装前校验单个工具文件，返回工具名。不保留模块缓存。 */
-export function assertJsToolFile(file: string, taken: Set<string>): string {
+/** 安装前校验单个工具文件。非工具 .js（缺 name/description）返回 null 并忽略。不保留模块缓存。 */
+export function assertJsToolFile(file: string, taken: Set<string>): string | null {
   const tool = readToolModule(file, { source: 'package', packageId: '', packageDir: '' })
+  if (!tool) return null
   if (taken.has(tool.name) || reservedNames.has(tool.name)) {
     throw new Error(`工具名称已被占用: ${tool.name}`)
   }
@@ -98,18 +103,16 @@ export function inspectJsTools(): JsToolScan {
       if (!entry) continue
       const file = join(source.dir, name)
       if (name === 'README.txt') continue
-      if (entry.isDirectory()) {
-        notes.push(`已忽略目录 ${name}，工具 .js 必须直接放在目录下`)
-        continue
-      }
+      if (entry.isDirectory()) continue
       if (!entry.isFile()) continue
-      if (!name.endsWith('.js')) {
-        notes.push(`已忽略 ${name}，工具只能使用 .js 文件`)
-        continue
-      }
+      if (!name.endsWith('.js')) continue
       live.add(file)
       try {
         const tool = loadCached(file, source)
+        if (!tool) {
+          notes.push(`已忽略 ${name}，缺少有效的 name / description`)
+          continue
+        }
         const owner = seen.get(tool.name)
         if (owner) {
           notes.push(`工具 ${tool.name} 与 ${owner} 重名，已保留先加载的定义`)
@@ -143,17 +146,19 @@ export async function callJsTool(
 ): Promise<string> {
   const env = tool.packageId ? packageEnv(tool.packageId) : {}
   const record = tool.packageId ? findRecord(tool.packageId) : undefined
-  const settled = await withTimeout(
-    Promise.resolve().then(() =>
-      tool.run(args, {
-        workspace: ctx.workspace,
-        env: { ...env },
-        agentId: ctx.agentId,
-        packageDir: record ? packageVersionDir(record.id, record.version) : ''
-      })
-    ),
-    runTimeoutMs,
-    tool.name
+  const settled = await withRuntimeEnv(env, () =>
+    withTimeout(
+      Promise.resolve().then(() =>
+        tool.run(args, {
+          workspace: ctx.workspace,
+          env: { ...env },
+          agentId: ctx.agentId,
+          packageDir: record ? recordRoot(record) : ''
+        })
+      ),
+      runTimeoutMs,
+      tool.name
+    )
   )
   if (settled == null) throw new Error(`工具 ${tool.name} 没有返回结果`)
   const text = resultText(settled, tool.name)
@@ -162,7 +167,7 @@ export async function callJsTool(
 }
 
 interface ToolOrigin {
-  source: 'user' | 'package'
+  source: JsTool['source']
   packageId: string
   packageDir: string
 }
@@ -174,10 +179,10 @@ interface SourceDir extends ToolOrigin {
 function sources(): SourceDir[] {
   const list: SourceDir[] = [{ dir: userToolsDir(), source: 'user', packageId: '', packageDir: '' }]
   for (const record of listRecords()) {
-    const root = packageVersionDir(record.id, record.version)
+    const root = recordRoot(record)
     list.push({
       dir: join(root, 'tools'),
-      source: 'package',
+      source: record.builtin ? 'builtin' : 'package',
       packageId: record.id,
       packageDir: root
     })
@@ -185,18 +190,19 @@ function sources(): SourceDir[] {
   return list
 }
 
-function loadCached(file: string, source: ToolOrigin): JsTool {
+function loadCached(file: string, source: ToolOrigin): JsTool | null {
   const info = statSync(file)
   if (info.size > maxFileBytes) throw new Error(`${fileName(file)} 超过 1MB`)
   const prev = cache.get(file)
   if (prev && prev.mtimeMs === info.mtimeMs) return prev.tool
   cache.delete(file)
   const tool = readToolModule(file, source)
+  if (!tool) return null
   cache.set(file, { mtimeMs: info.mtimeMs, tool })
   return tool
 }
 
-function readToolModule(file: string, source: ToolOrigin): JsTool {
+function readToolModule(file: string, source: ToolOrigin): JsTool | null {
   const info = statSync(file)
   if (info.size > maxFileBytes) throw new Error(`${fileName(file)} 超过 1MB`)
   forget(file)
@@ -214,16 +220,12 @@ function readToolModule(file: string, source: ToolOrigin): JsTool {
     throw new Error(`加载 ${fileName(file)} 失败: ${message}`, { cause: err })
   }
   const mod = unwrap(loaded)
-  if (!mod || typeof mod !== 'object') {
-    throw new Error(`${fileName(file)} 必须导出工具对象`)
-  }
+  if (!mod || typeof mod !== 'object') return null
   const record = mod as Record<string, unknown>
   const name = typeof record.name === 'string' ? record.name.trim() : ''
-  if (!toolNamePattern.test(name)) {
-    throw new Error(`${fileName(file)} 的 name 无效，需小写字母开头，只含小写字母、数字和下划线`)
-  }
+  if (!toolNamePattern.test(name)) return null
   const description = typeof record.description === 'string' ? record.description.trim() : ''
-  if (!description) throw new Error(`${fileName(file)} 的 description 不能为空`)
+  if (!description) return null
   if ([...description].length > 2048) throw new Error(`${fileName(file)} 的 description 过长`)
   const parameters = readParameters(file, record.parameters)
   if (typeof record.run !== 'function') throw new Error(`${fileName(file)} 必须提供 run 函数`)

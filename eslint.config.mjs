@@ -5,7 +5,7 @@ import eslintPluginVue from 'eslint-plugin-vue'
 import vueParser from 'vue-eslint-parser'
 
 export default defineConfig(
-  { ignores: ['**/node_modules', '**/dist', '**/out'] },
+  { ignores: ['**/node_modules', '**/dist', '**/out', '**/.tmp-*'] },
   tseslint.configs.recommended,
   eslintPluginVue.configs['flat/recommended'],
   {
@@ -34,6 +34,24 @@ export default defineConfig(
           }
         }
       ]
+    }
+  },
+  {
+    // 回归脚本是普通的 Node/CommonJS 测试驱动，不是应用源码。
+    files: ['tests/**/*.{js,mjs,cjs}'],
+    rules: {
+      '@typescript-eslint/explicit-function-return-type': 'off',
+      '@typescript-eslint/no-require-imports': 'off'
+    }
+  },
+  {
+    // 内置智能体包里的工具/技能脚本按插件格式发布，原样打包给客户机执行。
+    files: ['resources/builtin-agents/**/*.js'],
+    rules: {
+      '@typescript-eslint/explicit-function-return-type': 'off',
+      '@typescript-eslint/no-require-imports': 'off',
+      '@typescript-eslint/no-unused-vars': 'off',
+      'preserve-caught-error': 'off'
     }
   },
   eslintConfigPrettier

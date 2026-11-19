@@ -5,7 +5,13 @@ export interface CallMetadata {
   agentId?: string
   name?: string
   description?: string
+  /** 技能目录。只用于 skill_call / skill_runner，不是工具的工作目录。 */
   folder?: string
+  /**
+   * 本次工具调用应使用的本机工作目录。为空时沿用全局工作目录，
+   * 兼容没带这个字段的旧服务端。
+   */
+  workspace?: string
 }
 
 export interface LoopMessage {
@@ -18,6 +24,12 @@ export interface LoopMessage {
 }
 
 export type LoopSkillSource = 'claude' | 'project' | 'agents' | 'package'
+
+/** 工作目录及用户给它起的显示名（空串表示用末级文件夹名）。 */
+export interface WorkspaceEntry {
+  path: string
+  name: string
+}
 
 export type LoopToolSource = 'builtin' | 'user' | 'package'
 
@@ -54,24 +66,6 @@ export interface LoopPackageTool {
   parameters: LoopPackageToolParam[]
 }
 
-export interface LoopPackageEnvItem {
-  name: string
-  label: string
-  secret: boolean
-  required: boolean
-}
-
-export interface LoopPackageEnvField {
-  name: string
-  label: string
-  secret: boolean
-  required: boolean
-  /** 空字符串表示单行文本，list 表示用 | 分隔的多行清单。 */
-  type: '' | 'list'
-  items: LoopPackageEnvItem[]
-  value: string
-}
-
 export interface LoopPackage {
   id: string
   name: string
@@ -84,9 +78,13 @@ export interface LoopPackage {
   remoteId: number | null
   skills: LoopPackageSkill[]
   tools: LoopPackageTool[]
-  env: LoopPackageEnvField[]
-  envReady: boolean
+  /** 包内带 ui/index.html：有自定义配置界面。 */
+  hasUi: boolean
+  /** 本机已保存过配置值。是否填全由插件界面自己判断。 */
+  configured: boolean
   installDir: string
+  /** 随软件打包的内置智能体：不能卸载、不能用安装包覆盖，随软件升级。 */
+  builtin: boolean
 }
 
 export interface LoopAgentHome {
@@ -111,7 +109,40 @@ export const LoopType = {
   skillRunnerResult: 'skill_runner_result',
   skillLoad: 'skill_load',
   skillContent: 'skill_content',
+  /** 局域网模型供应商隧道：服务端下发一次本机代发的 HTTP 请求。 */
+  httpProxyRequest: 'http_proxy_request',
+  /** 隧道响应头帧 / 终止帧。 */
+  httpProxyResult: 'http_proxy_result',
+  /** 隧道响应体分块，data 为 base64。 */
+  httpProxyChunk: 'http_proxy_chunk',
   ping: 'ping',
   pong: 'pong',
   error: 'error'
 } as const
+
+/** 服务端下发的隧道请求；body 为 base64 编码。 */
+export interface HTTPProxyRequestPayload {
+  url: string
+  method: string
+  headers?: Record<string, string>
+  body?: string
+}
+
+/** 隧道响应头帧：statusCode/headers；error 非空表示本地请求失败。 */
+export interface HTTPProxyResultPayload {
+  statusCode?: number
+  headers?: Record<string, string>
+  error?: string
+}
+
+/** 隧道响应体分块；data 为 base64。 */
+export interface HTTPProxyChunkPayload {
+  data: string
+}
+
+/** 主进程回给渲染进程的单帧。`type` 对应 LoopType 里的三帧之一。 */
+export interface LoopProxyFrame {
+  type: 'http_proxy_result' | 'http_proxy_chunk'
+  payload?: HTTPProxyResultPayload | HTTPProxyChunkPayload
+  error?: string
+}

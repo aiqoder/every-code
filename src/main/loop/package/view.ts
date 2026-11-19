@@ -1,18 +1,20 @@
 import { existsSync, readFileSync, readdirSync } from 'fs'
-import { join, resolve, sep } from 'path'
-import type {
-  LoopPackage,
-  LoopPackageEnvField,
-  LoopPackageSkill,
-  LoopPackageTool
-} from '../../../shared/loop'
+import { join, extname, resolve, sep } from 'path'
+import type { LoopPackage, LoopPackageSkill, LoopPackageTool } from '../../../shared/loop'
 import { readSkillMeta } from '../skill/meta'
 import { inspectJsTools } from '../tool/jsTool'
-import { envReady, type Manifest } from './manifest'
-import { packageDir } from './paths'
-import { listRecords, readInstalledManifest, type PackageRecord } from './store'
+import type { Manifest } from './manifest'
+import { PROMPT_FILE } from './manifest'
+import {
+  packageEnvConfigured,
+  listRecords,
+  readInstalledManifest,
+  recordRoot,
+  type PackageRecord
+} from './store'
 
 const maxAvatarBytes = 512 * 1024
+const uiEntry = join('ui', 'index.html')
 
 export function listPackageViews(): LoopPackage[] {
   const tools = inspectJsTools().tools
@@ -40,9 +42,9 @@ function toView(
     parameters: LoopPackageTool['parameters']
   }[]
 ): LoopPackage {
-  const root = packageDir(record.id, record.version)
+  const root = recordRoot(record)
   const manifest = readInstalledManifest(record)
-  const promptFile = under(root, manifest.systemPrompt)
+  const promptFile = under(root, PROMPT_FILE)
   return {
     id: record.id,
     name: manifest.name,
@@ -64,9 +66,10 @@ function toView(
         required: param.required
       }))
     })),
-    env: envFields(manifest, record.env),
-    envReady: envReady(manifest, record.env),
-    installDir: root
+    hasUi: existsSync(join(root, uiEntry)),
+    configured: packageEnvConfigured(record.id),
+    installDir: root,
+    builtin: record.builtin === true
   }
 }
 
@@ -95,43 +98,33 @@ function scanSkillNames(dir: string): string[] {
   }
 }
 
-function envFields(manifest: Manifest, values: Record<string, string>): LoopPackageEnvField[] {
-  return manifest.env.map((field) => ({
-    name: field.name,
-    label: field.label,
-    secret: field.secret,
-    required: field.required,
-    type: field.type,
-    items: field.items.map((item) => ({
-      name: item.name,
-      label: item.label,
-      secret: item.secret,
-      required: item.required
-    })),
-    value: values[field.name] ?? ''
-  }))
+const avatarTypes: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif'
 }
 
-function avatarOf(root: string, rel: string): string {
-  if (!rel) return ''
-  try {
-    const bytes = readFileSync(under(root, rel))
-    if (bytes.length > maxAvatarBytes) return ''
-    const ext = rel.split('.').pop()?.toLowerCase()
-    const mime =
-      ext === 'jpg' || ext === 'jpeg'
-        ? 'image/jpeg'
-        : ext === 'gif'
-          ? 'image/gif'
-          : ext === 'webp'
-            ? 'image/webp'
-            : ext === 'svg'
-              ? 'image/svg+xml'
-              : 'image/png'
-    return `data:${mime};base64,${bytes.toString('base64')}`
-  } catch {
-    return ''
+/**
+ * 头像按清单里的 avatar 读，未声明时退回包根的 icon.png。
+ * 缺失、不是允许的图片类型、超过 512KB 或读取失败都按空处理。
+ */
+function avatarOf(root: string, declared: string): string {
+  const candidates = [declared.trim(), 'icon.png'].filter(Boolean)
+  for (const rel of candidates) {
+    try {
+      const file = under(root, rel)
+      const type = avatarTypes[extname(file).toLowerCase()]
+      if (!type) continue
+      const bytes = readFileSync(file)
+      if (bytes.length > maxAvatarBytes || bytes.length === 0) continue
+      return `data:${type};base64,${bytes.toString('base64')}`
+    } catch {
+      // 路径越界、文件不存在或不可读：换下一个候选。
+    }
   }
+  return ''
 }
 
 function under(root: string, rel: string): string {

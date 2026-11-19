@@ -1,9 +1,32 @@
 import { spawn } from 'child_process'
 import { openSync, readSync, closeSync, statSync } from 'fs'
 import { isAbsolute, join, resolve, sep } from 'path'
+import { builtinAgentsRoot } from '../package/builtin'
+import { envForSkillFolder, withRuntimeEnv } from '../package/redact'
 
 const maxReadBytes = 1 << 20
 const maxOutput = 64 * 1024
+
+/** 服务端下发的内置技能目录前缀：builtin:<包>/<技能>。 */
+const builtinFolderPrefix = 'builtin:'
+
+/**
+ * 内置技能的 markdown 由服务端直接返回，客户端只执行技能脚本。
+ * 虚拟目录指向随软件发布的资源目录；普通目录原样返回。
+ */
+export function resolveSkillFolder(folder: string): string {
+  const trimmed = (folder || '').trim()
+  if (!trimmed.startsWith(builtinFolderPrefix)) return trimmed
+  const parts = trimmed
+    .slice(builtinFolderPrefix.length)
+    .split('/')
+    .filter((part) => part && part !== '.')
+  if (parts.length !== 2 || parts.some((part) => part === '..')) {
+    throw new Error('内置技能目录无效')
+  }
+  const [pkg, skill] = parts
+  return join(builtinAgentsRoot(), pkg, 'skills', skill)
+}
 
 /** 读取技能目录内的 markdown。file 为空时读 SKILL.md。 */
 export async function readMarkdown(folder: string, file: string): Promise<string> {
@@ -12,7 +35,7 @@ export async function readMarkdown(folder: string, file: string): Promise<string
   if (ext !== '.md' && ext !== '.markdown') {
     throw new Error('file 只能是 markdown 文件')
   }
-  const abs = resolveUnder(folder, name)
+  const abs = resolveUnder(resolveSkillFolder(folder), name)
   const fd = openSync(abs, 'r')
   try {
     const buf = Buffer.alloc(maxReadBytes + 1)
@@ -31,40 +54,45 @@ export async function runScript(
   args: string[],
   stdin: string
 ): Promise<string> {
-  const abs = resolveUnder(folder, script)
-  const root = resolve(folder.trim())
+  const abs = resolveUnder(resolveSkillFolder(folder), script)
+  const root = resolve(resolveSkillFolder(folder))
   const command = scriptCommand(abs, args)
-  const output = await new Promise<string>((done, reject) => {
-    const child = spawn(command.bin, command.args, {
-      cwd: root,
-      env: process.env,
-      stdio: ['pipe', 'pipe', 'pipe']
-    })
-    let text = ''
-    const push = (chunk: Buffer): void => {
-      text += chunk.toString('utf8')
-    }
-    child.stdout.on('data', push)
-    child.stderr.on('data', push)
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-    }, 120_000)
-    child.on('error', (err) => {
-      clearTimeout(timer)
-      reject(err)
-    })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      if (code === 0) {
-        done(clip(text))
-        return
-      }
-      const trimmed = text.trim()
-      reject(new Error(trimmed ? `执行 ${script} 失败: ${clip(trimmed)}` : `执行 ${script} 失败`))
-    })
-    if (stdin) child.stdin.write(stdin)
-    child.stdin.end()
-  })
+  const env = envForSkillFolder(root)
+  const output = await withRuntimeEnv(
+    env,
+    () =>
+      new Promise<string>((done, reject) => {
+        const child = spawn(command.bin, command.args, {
+          cwd: root,
+          env: { ...process.env, ...env },
+          stdio: ['pipe', 'pipe', 'pipe']
+        })
+        let text = ''
+        const push = (chunk: Buffer): void => {
+          text += chunk.toString('utf8')
+        }
+        child.stdout.on('data', push)
+        child.stderr.on('data', push)
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL')
+        }, 120_000)
+        child.on('error', (err) => {
+          clearTimeout(timer)
+          reject(err)
+        })
+        child.on('close', (code) => {
+          clearTimeout(timer)
+          if (code === 0) {
+            done(clip(text))
+            return
+          }
+          const trimmed = text.trim()
+          reject(new Error(trimmed ? `执行 ${script} 失败: ${clip(trimmed)}` : `执行 ${script} 失败`))
+        })
+        if (stdin) child.stdin.write(stdin)
+        child.stdin.end()
+      })
+  )
   return output
 }
 

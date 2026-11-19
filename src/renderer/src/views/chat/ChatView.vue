@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   listAgents,
   listModels,
-  resolveAgentKey,
+  usableAgentId,
   type AgentItem,
   type ModelItem
 } from '@/api/catalog'
@@ -14,30 +14,50 @@ import {
   createConversation,
   deleteConversation,
   getConversation,
+  renameConversation,
   revertConversation,
   listConversations,
   type Conversation
 } from '@/api/conversations'
-import { retainClientSocket, type SocketStatus } from '@/lib/clientSocket'
+import { clientSocketOpened, retainClientSocket, type SocketStatus } from '@/lib/clientSocket'
+
 import { useSessionStore } from '@/stores/sessionStore'
-import type { LoopPackage } from '@shared/loop'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { routeWorkspaceId } from '@/api/workspaces'
+import { useDialog, useMessage } from '@/components/ui/feedback'
+import WorkspaceDialog from '@/components/WorkspaceDialog.vue'
+import { finishScheduledRun, takePendingRun } from '@/views/schedules/runner'
 import { applyChatEvent, messagesToTimeline } from './applyEvent'
 import ChatComposer from './components/ChatComposer.vue'
 import ChatTimeline from './components/ChatTimeline.vue'
 import ConversationSidebar from './components/ConversationSidebar.vue'
+import DirectorySidebar from './components/DirectorySidebar.vue'
+import WorkspaceNav from '@/components/WorkspaceNav.vue'
+import RenameDialog from './components/RenameDialog.vue'
 import { nextId, type QuestionAnswerPayload, type TimelineItem } from './types'
 
 const session = useSessionStore()
+const spaces = useWorkspaceStore()
+const dialog = useDialog()
+const message = useMessage()
 const route = useRoute()
 const router = useRouter()
 const agents = ref<AgentItem[]>([])
-const packages = ref<LoopPackage[]>([])
 const models = ref<ModelItem[]>([])
 const conversations = ref<Conversation[]>([])
 const activeId = ref<number | null>(null)
 const agentId = ref(localStorage.getItem('everycode.agentId') || '')
 const modelId = ref<number | null>(numberOrNull(localStorage.getItem('everycode.modelId')))
 const workspace = ref('')
+const defaultWorkspace = ref('')
+/** 当前空间下的本机目录；目录只是空间里的分组，归属由空间决定。 */
+const directories = ref<string[]>([])
+const workspaceNames = ref<Record<string, string>>({})
+const workspaceDialogOpen = ref(false)
+const workspaceDialogSeed = ref('')
+const renameTarget = ref<Conversation | null>(null)
+const renameOpen = ref(false)
+const renaming = ref(false)
 const timeline = ref<TimelineItem[]>([])
 const sending = ref(false)
 const errorText = ref('')
@@ -49,12 +69,40 @@ const composerSeedKey = ref(0)
 let releaseSocket: (() => void) | null = null
 let abort: AbortController | null = null
 const isChat = computed(() => route.name === 'chat')
-const accountLabel = computed(() => {
-  try {
-    return new URL(session.apiBase).host
-  } catch {
-    return '密钥'
+const workspaceId = computed(() => routeWorkspaceId(route.query.workspaceId))
+const spaceReady = ref(false)
+let disposed = false
+let bootGeneration = 0
+
+/** 空间下的全部会话（归属以服务端 workspaceId 为准）。 */
+const spaceConversations = computed(() =>
+  conversations.value.filter((item) => item.workspaceId === workspaceId.value)
+)
+
+/** 归一目录键：空路径等同系统默认目录。 */
+function directoryKey(path: string | undefined): string {
+  return (path || '').trim() || defaultWorkspace.value.trim()
+}
+
+/** 当前目录下的会话；目录只是空间内的分组。 */
+const currentConversations = computed(() => {
+  const target = directoryKey(workspace.value)
+  return spaceConversations.value.filter((item) => directoryKey(item.workspace) === target)
+})
+
+/** 会话中出现过的目录，去重后作为最近目录候选 */
+const recentWorkspaces = computed(() => {
+  const seen = new Set<string>()
+  const list: string[] = []
+  const fallback = defaultWorkspace.value.trim()
+  for (const item of spaceConversations.value) {
+    const path = (item.workspace || '').trim()
+    // 默认目录在菜单里单独有一项，不重复列出。
+    if (!path || path === fallback || seen.has(path) || path === workspace.value.trim()) continue
+    seen.add(path)
+    list.push(path)
   }
+  return list.slice(0, 5)
 })
 
 watch(agentId, (value) => localStorage.setItem('everycode.agentId', value))
@@ -62,42 +110,84 @@ watch(modelId, (value) => {
   if (value) localStorage.setItem('everycode.modelId', String(value))
 })
 
-watch(
-  () => route.name,
-  (name, previous) => {
-    if (
-      name === 'chat' &&
-      (previous === 'settings' || previous === 'settings-models') &&
-      session.loggedIn
-    ) {
-      void refreshModels()
-    }
-  }
-)
-
-onMounted(async () => {
-  if (window.api?.loop) {
-    workspace.value = (await window.api.loop.getWorkspace()) || ''
-  }
-  if (session.loggedIn) await boot()
-  else await applyIntent()
+onMounted(() => {
+  if (session.loggedIn) void initialize()
 })
 
 watch(
-  () => session.loggedIn,
-  (loggedIn, wasLoggedIn) => {
-    if (loggedIn && !wasLoggedIn) void boot()
+  () => [session.apiBase, session.apiKey],
+  () => {
+    bootGeneration += 1
+    abort?.abort()
+    abort = null
+    sending.value = false
+    releaseSocket?.()
+    releaseSocket = null
+    spaceReady.value = false
+    agents.value = []
+    models.value = []
+    conversations.value = []
+    startNew()
+    if (session.loggedIn) void initialize()
   }
 )
 
+async function initialize(): Promise<void> {
+  const generation = ++bootGeneration
+  const current = (): boolean => !disposed && generation === bootGeneration
+  try {
+    // 旧会话深链接先解析服务端归属，不把它误放进当前空间。
+    if (!workspaceId.value) {
+      const id = Number(route.query.conversation)
+      if (Number.isSafeInteger(id) && id > 0) {
+        let detail = await getConversation(id)
+        if (!current()) return
+        if (!detail.workspaceId) {
+          await spaces.importLegacy()
+          detail = await getConversation(id)
+        }
+        if (!current()) return
+        if (detail.workspaceId) {
+          await router.replace({
+            name: 'chat',
+            query: { ...route.query, workspaceId: String(detail.workspaceId) }
+          })
+          return
+        }
+      }
+      await router.replace({ name: 'home' })
+      return
+    }
+    await spaces.load()
+    if (!current()) return
+    if (!spaces.items.some((item) => item.id === workspaceId.value)) {
+      errorText.value = '工作空间不存在或没有访问权限，请返回主窗口重试'
+      return
+    }
+    if (window.api?.loop) {
+      defaultWorkspace.value = await window.api.loop.defaultWorkspace()
+      directories.value = await ensureDirectories()
+      workspace.value = await restoreDirectory()
+      await refreshWorkspaces()
+    }
+    if (!current()) return
+    spaceReady.value = true
+    await boot(generation)
+  } catch (err) {
+    if (current()) errorText.value = err instanceof Error ? err.message : '打开工作空间失败'
+  }
+}
+
 onUnmounted(() => {
+  disposed = true
+  bootGeneration += 1
   releaseSocket?.()
   releaseSocket = null
   abort?.abort()
 })
 
 watch(
-  () => [route.query.draft, route.query.conversation],
+  () => [route.query.draft, route.query.conversation, route.query.run],
   () => {
     void applyIntent()
   }
@@ -110,30 +200,21 @@ function bindSocket(): void {
   })
 }
 
-function onLogout(): void {
-  abort?.abort()
-  releaseSocket?.()
-  releaseSocket = null
-  session.logout()
-  conversations.value = []
-  timeline.value = []
-  activeId.value = null
-}
-
-async function boot(): Promise<void> {
+async function boot(generation: number): Promise<void> {
   bindSocket()
   errorText.value = ''
   const [agentList, modelList, conversationList] = await Promise.all([
     listAgents().catch(() => []),
     listModels().catch(() => []),
-    listConversations(session.clientId).catch((err: Error) => {
+    listConversations(session.clientId, workspaceId.value).catch((err: Error) => {
       errorText.value = err.message
       return [] as Conversation[]
     })
   ])
+  if (disposed || generation !== bootGeneration) return
   agents.value = agentList
   models.value = modelList
-  conversations.value = conversationList
+  conversations.value = conversationList.filter((item) => item.workspaceId === workspaceId.value)
   try {
     const synced = await syncInstalledPackages()
     if (synced.error) errorText.value = synced.error
@@ -141,32 +222,23 @@ async function boot(): Promise<void> {
   } catch (err) {
     errorText.value = err instanceof Error ? err.message : '同步智能体失败'
   }
-  await loadLocalPackages()
-  agentId.value = resolveAgentKey(agentId.value, agents.value)
+  if (disposed || generation !== bootGeneration) return
+  agentId.value = usableAgentId(agentId.value, agents.value)
   if (!modelId.value && modelList[0]) modelId.value = modelList[0].id
-  if (typeof route.query.conversation !== 'string' && conversationList[0]) {
-    await openConversation(conversationList[0].id)
+  if (typeof route.query.conversation !== 'string' && route.query.new !== '1') {
+    const first = currentConversations.value[0]
+    if (first) await openConversation(first.id)
   }
   await applyIntent()
 }
 
-async function loadLocalPackages(): Promise<void> {
-  if (!window.api?.loop?.listAgentHome) {
-    packages.value = []
-    return
-  }
-  try {
-    const home = await window.api.loop.listAgentHome()
-    packages.value = Array.isArray(home.packages) ? home.packages : []
-  } catch {
-    packages.value = []
-  }
-}
-
 async function applyIntent(): Promise<void> {
+  if (!spaceReady.value || disposed) return
   const draft = route.query.draft
   const raw = route.query.conversation
-  if (typeof draft !== 'string' && typeof raw !== 'string') return
+  const runId = typeof route.query.run === 'string' ? route.query.run : ''
+  const fresh = route.query.new === '1'
+  if (typeof draft !== 'string' && typeof raw !== 'string' && !runId && !fresh) return
   if (typeof draft === 'string' && draft) {
     composerSeed.value = draft
     composerSeedKey.value += 1
@@ -175,40 +247,260 @@ async function applyIntent(): Promise<void> {
   const query = { ...route.query }
   delete query.draft
   delete query.conversation
+  delete query.run
+  delete query.new
   await router.replace({ query })
+  // 从任务页侧边栏点「新对话」：清空视图，不自动打开最近的会话。
+  if (fresh) startNew()
   if (session.loggedIn && Number.isFinite(id) && id > 0) await openConversation(id)
+  // 定时任务手动运行：会话已建好，接着在对话页把这一轮流式跑完。
+  if (runId) await resumeScheduledRun(runId)
+}
+
+/** 接手定时任务的手动运行，把任务提示词发进会话并实时展示过程。 */
+async function resumeScheduledRun(runId: string): Promise<void> {
+  const manual = takePendingRun(runId)
+  if (!manual) return
+  const task = manual.task
+  if (task.workspaceId !== workspaceId.value) {
+    await finishScheduledRun(manual, { status: 'failed', error: '任务与当前工作空间不匹配' })
+    errorText.value = '任务与当前工作空间不匹配'
+    return
+  }
+  activeId.value = manual.conversationId
+  agentId.value = task.agentId
+  if (task.modelId) modelId.value = task.modelId
+  const controller = manual.controller
+  abort = controller
+  sending.value = true
+  const generation = bootGeneration
+  errorText.value = ''
+  timeline.value.push({ kind: 'user', id: nextId('user'), text: task.prompt })
+  await stickToBottom()
+  let streamError = ''
+  let asked = false
+  try {
+    if (disposed || generation !== bootGeneration || controller.signal.aborted) {
+      throw new DOMException('已停止', 'AbortError')
+    }
+    await clientSocketOpened()
+    if (controller.signal.aborted) throw new DOMException('已停止', 'AbortError')
+    await streamChat(
+      manual.conversationId,
+      { content: task.prompt, agentId: task.agentId, clientId: session.clientId },
+      (event) => {
+        if (disposed || generation !== bootGeneration || controller.signal.aborted) return
+        if (event.type === 'error') streamError = event.error || event.text || '执行失败'
+        if (event.type === 'ask_question') asked = true
+        timeline.value = applyChatEvent(timeline.value, event)
+        void stickToBottom()
+      },
+      controller.signal
+    )
+    if (disposed || generation !== bootGeneration) return
+    const detail = await getConversation(manual.conversationId).catch(() => null)
+    if (disposed || generation !== bootGeneration) return
+    if (detail) timeline.value = messagesToTimeline(detail.messages)
+    if (streamError) throw new Error(streamError)
+    const summary = detail?.messages
+      ? [...detail.messages].reverse().find((item) => item.role === 'assistant' && item.content)
+          ?.content || ''
+      : ''
+    if (asked) {
+      await finishScheduledRun(manual, {
+        status: 'waiting',
+        summary: summary || '任务里有需要确认的问题'
+      })
+    } else {
+      await finishScheduledRun(manual, { status: 'success', summary: summary || '任务已完成' })
+    }
+  } catch (err) {
+    if (disposed || generation !== bootGeneration) return
+    if (asked) {
+      await finishScheduledRun(manual, { status: 'waiting', summary: '任务里有需要确认的问题' })
+    } else if (err instanceof DOMException && err.name === 'AbortError') {
+      await finishScheduledRun(manual, { status: 'failed', error: '已停止' })
+      if (!disposed && generation === bootGeneration) {
+        timeline.value.push({ kind: 'note', id: nextId('stop'), text: '已停止', tone: 'info' })
+      }
+    } else {
+      const text = err instanceof Error ? err.message : '执行失败'
+      await finishScheduledRun(manual, { status: 'failed', error: text })
+      if (!disposed && generation === bootGeneration) errorText.value = text
+    }
+  } finally {
+    if (abort === controller) {
+      sending.value = false
+      abort = null
+    }
+    if (!disposed && generation === bootGeneration) await stickToBottom()
+  }
 }
 
 async function selectConversation(id: number): Promise<void> {
-  if (route.name !== 'chat') await router.push({ name: 'chat' })
+  if (sending.value) return
   await openConversation(id)
 }
 
 async function createConversationFromNav(workspacePath = ''): Promise<void> {
-  if (route.name !== 'chat') await router.push({ name: 'chat' })
+  if (sending.value) return
   const next = workspacePath.trim()
-  if (next && window.api?.loop && next !== workspace.value) {
-    try {
-      workspace.value = await window.api.loop.setWorkspace(next)
-    } catch (err) {
-      errorText.value = err instanceof Error ? err.message : '切换工作目录失败'
-      return
+  if (window.api?.loop) {
+    // 未指定目录时落到空间当前目录；指定了目录且与当前不同时切换
+    if (!next || next !== workspace.value) {
+      try {
+        await selectDirectory(next || workspace.value)
+      } catch (err) {
+        errorText.value = err instanceof Error ? err.message : '切换工作目录失败'
+        return
+      }
     }
   }
   startNew()
 }
 
 async function openConversation(id: number): Promise<void> {
+  const generation = bootGeneration
   try {
-    activeId.value = id
     const detail = await getConversation(id)
+    if (disposed || generation !== bootGeneration) return
+    if (detail.workspaceId !== workspaceId.value) {
+      throw new Error('此对话不属于当前工作空间，请从对应空间打开')
+    }
+    activeId.value = id
     timeline.value = messagesToTimeline(detail.messages)
     if (detail.workspace && window.api?.loop) {
-      workspace.value = await window.api.loop.setWorkspace(detail.workspace)
+      // 打开会话时切到它所在的目录；目录始终属于当前空间。
+      const path = await window.api.loop.setWorkspace(detail.workspace)
+      if (disposed || generation !== bootGeneration) return
+      directoryTouched(path, detail.workspace)
     }
     await stickToBottom()
   } catch (err) {
+    if (disposed || generation !== bootGeneration) return
     errorText.value = err instanceof Error ? err.message : '打开对话失败'
+  }
+}
+
+/** 把路径记到当前空间下（已存在则不动），并更新当前目录。 */
+function directoryTouched(path: string, requested: string): void {
+  const id = workspaceId.value
+  if (!id) return
+  workspace.value = path
+  const key = directoryKey(requested)
+  spaces.setCurrentDirectory(id, key)
+  if (!spaces.directories(id).includes(key)) {
+    directories.value = spaces.addDirectory(id, key)
+  } else {
+    directories.value = spaces.directories(id)
+  }
+}
+
+/** 进入空间时恢复上次目录；没有目录时回落到默认目录。 */
+async function restoreDirectory(): Promise<string> {
+  const id = workspaceId.value
+  const fallback = directoryKey(defaultWorkspace.value)
+  const saved = id ? spaces.currentDirectory(id) : ''
+  const target = saved || fallback
+  try {
+    const path = await window.api!.loop.setWorkspace(target || '')
+    if (id) spaces.setCurrentDirectory(id, path)
+    return path
+  } catch {
+    return target
+  }
+}
+
+/**
+ * 空间下的目录：用户登记过的目录 + 默认目录兜底。
+ * 空间在上、目录在下，首次进入一个没有目录的空间时至少能看到默认目录。
+ */
+async function ensureDirectories(): Promise<string[]> {
+  const id = workspaceId.value
+  if (!id) return []
+  const existing = spaces.directories(id)
+  if (existing.length) {
+    // 单目录时代的旧键在读取时已并入列表，这里写回一次把旧键清掉。
+    spaces.setDirectories(id, existing)
+    return spaces.directories(id)
+  }
+  const fallback = directoryKey(defaultWorkspace.value)
+  if (!fallback) return []
+  spaces.addDirectory(id, fallback)
+  spaces.setCurrentDirectory(id, fallback)
+  return spaces.directories(id)
+}
+
+/** 切换当前目录（不改变空间归属）。 */
+async function selectDirectory(path: string): Promise<void> {
+  if (!window.api?.loop) {
+    errorText.value = '工作目录只能在桌面端切换'
+    return
+  }
+  const generation = bootGeneration
+  const id = workspaceId.value
+  const key = directoryKey(path)
+  try {
+    const next = await window.api.loop.setWorkspace(key)
+    if (disposed || generation !== bootGeneration) return
+    workspace.value = next
+    if (id) {
+      directories.value = spaces.addDirectory(id, key)
+      spaces.setCurrentDirectory(id, key)
+    }
+    await refreshWorkspaces()
+  } catch (err) {
+    if (disposed || generation !== bootGeneration) return
+    errorText.value = err instanceof Error ? err.message : '切换工作目录失败'
+  }
+}
+
+/** 目录栏点击：切目录并清空当前会话视图。 */
+async function onSelectDirectory(path: string): Promise<void> {
+  if (sending.value) return
+  const before = directoryKey(workspace.value)
+  await selectDirectory(path)
+  if (directoryKey(workspace.value) === before) return
+  startNew()
+}
+
+/** 在指定目录下新建对话：先切过去，再清空视图。 */
+async function onCreateInDirectory(path: string): Promise<void> {
+  if (sending.value) return
+  await selectDirectory(path)
+  startNew()
+}
+
+/** 把目录加入当前空间（不切换空间）。 */
+async function onAddDirectory(seed = ''): Promise<void> {
+  if (!workspaceId.value) return
+  if (!window.api?.loop) {
+    errorText.value = '工作目录只能在桌面端添加'
+    return
+  }
+  let path = seed.trim()
+  if (!path) path = (await window.api.loop.pickDirectory().catch(() => '')).trim()
+  if (!path) return
+  const isFolder = await window.api.loop.isDirectory(path).catch(() => false)
+  if (!isFolder) {
+    errorText.value = '只能拖入文件夹'
+    return
+  }
+  directories.value = spaces.addDirectory(workspaceId.value, path)
+  await refreshWorkspaces()
+  await selectDirectory(path)
+  startNew()
+}
+
+/** 从空间移除目录；只是取消登记，不会删除本机文件。 */
+async function onDropDirectory(path: string): Promise<void> {
+  const id = workspaceId.value
+  if (!id) return
+  directories.value = spaces.removeDirectory(id, path)
+  if (directoryKey(workspace.value) === directoryKey(path)) {
+    const next = spaces.currentDirectory(id)
+    if (next) await selectDirectory(next)
+    startNew()
   }
 }
 
@@ -225,10 +517,6 @@ async function editAndSend(messageId: number, text: string): Promise<void> {
     errorText.value = '当前没有会话，无法重新发送'
     return
   }
-  if (!agentId.value) {
-    errorText.value = '先选择一个智能体'
-    return
-  }
   if (!modelId.value) {
     errorText.value = '先选择一个模型'
     return
@@ -238,10 +526,14 @@ async function editAndSend(messageId: number, text: string): Promise<void> {
     return
   }
   errorText.value = ''
+  const generation = bootGeneration
+  const conversationId = activeId.value
   try {
-    const detail = await revertConversation(activeId.value, messageId)
+    const detail = await revertConversation(conversationId, messageId)
+    if (disposed || generation !== bootGeneration || activeId.value !== conversationId) return
     timeline.value = messagesToTimeline(detail.messages)
   } catch (err) {
+    if (disposed || generation !== bootGeneration) return
     errorText.value = err instanceof Error ? err.message : '回退消息失败'
     return
   }
@@ -249,18 +541,86 @@ async function editAndSend(messageId: number, text: string): Promise<void> {
 }
 
 async function removeConversation(id: number): Promise<void> {
-  await deleteConversation(id)
-  conversations.value = conversations.value.filter((item) => item.id !== id)
-  if (activeId.value === id) startNew()
+  const target = conversations.value.find((item) => item.id === id)
+  dialog.warning({
+    title: '删除对话',
+    content: `「${target?.title || '未命名对话'}」删除后无法恢复，确认删除吗？`,
+    positiveText: '删除',
+    negativeText: '取消',
+    danger: true,
+    onPositiveClick: async () => {
+      await deleteConversation(id)
+      conversations.value = conversations.value.filter((item) => item.id !== id)
+      if (activeId.value === id) startNew()
+    }
+  })
 }
 
-async function pickWorkspace(): Promise<void> {
+/** 打开重命名弹窗。 */
+function openRename(id: number): void {
+  renameTarget.value = conversations.value.find((item) => item.id === id) || null
+  if (!renameTarget.value) return
+  renameOpen.value = true
+}
+
+/** 保存会话标题。 */
+async function onRenameConfirm(title: string): Promise<void> {
+  const target = renameTarget.value
+  const value = title.trim()
+  if (!target || !value || renaming.value) return
+  renaming.value = true
+  try {
+    const saved = await renameConversation(target.id, value)
+    target.title = saved?.title || value
+    renameOpen.value = false
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : '重命名失败')
+  } finally {
+    renaming.value = false
+  }
+}
+
+/** 重新读取目录列表与自定义名称。 */
+async function refreshWorkspaces(): Promise<void> {
+  if (!window.api?.loop) return
+  const entries = await window.api.loop.listWorkspaceEntries().catch(() => [])
+  workspaceNames.value = Object.fromEntries(entries.map((item) => [item.path, item.name]))
+}
+
+/** 打开新建目录弹窗；拖入文件夹时直接带上路径。 */
+async function openWorkspaceDialog(seed = ''): Promise<void> {
   if (!window.api?.loop) {
-    errorText.value = '工作目录只能在桌面端选择'
+    errorText.value = '工作目录只能在桌面端创建'
     return
   }
-  const picked = await window.api.loop.pickWorkspace()
-  if (picked) workspace.value = picked
+  const preset = seed.trim()
+  if (preset) {
+    const isFolder = await window.api.loop.isDirectory(preset).catch(() => false)
+    if (!isFolder) {
+      errorText.value = '只能拖入文件夹'
+      return
+    }
+  }
+  workspaceDialogSeed.value = preset
+  workspaceDialogOpen.value = true
+}
+
+/** 新建目录完成：把它加入当前空间并切过去。 */
+async function onWorkspaceCreated(entry: { path: string }): Promise<void> {
+  await refreshWorkspaces()
+  await onAddDirectory(entry.path)
+}
+
+/** 输入框目录菜单：回到默认目录（仍属于当前空间）。 */
+async function clearWorkspace(): Promise<void> {
+  if (sending.value) return
+  await onSelectDirectory(directoryKey(defaultWorkspace.value))
+}
+
+/** 输入框目录菜单切换目录；目录始终属于当前空间。 */
+async function changeWorkspace(path: string): Promise<void> {
+  if (sending.value) return
+  await onSelectDirectory(path)
 }
 
 async function readChatStream(
@@ -268,12 +628,14 @@ async function readChatStream(
   body: Parameters<typeof streamChat>[1]
 ): Promise<string> {
   let streamError = ''
+  const generation = bootGeneration
   const signal = abort?.signal
   if (!signal) throw new Error('发送已中断')
   await streamChat(
     conversationId,
     body,
     (event) => {
+      if (disposed || generation !== bootGeneration || signal.aborted) return
       if (event.type === 'error') streamError = event.error || event.text || '模型没有返回内容'
       timeline.value = applyChatEvent(timeline.value, event)
       void stickToBottom()
@@ -284,11 +646,12 @@ async function readChatStream(
 }
 
 async function send(text: string): Promise<void> {
-  errorText.value = ''
-  if (!agentId.value) {
-    errorText.value = '先选择一个智能体'
+  if (sending.value) return
+  if (!spaceReady.value || !workspaceId.value) {
+    errorText.value = '请先在主窗口打开一个工作空间'
     return
   }
+  errorText.value = ''
   if (!modelId.value) {
     errorText.value = '先选择一个模型'
     return
@@ -297,40 +660,51 @@ async function send(text: string): Promise<void> {
     errorText.value = '先选择工作目录'
     return
   }
+  const generation = bootGeneration
+  const selectedSpace = workspaceId.value
+  const controller = new AbortController()
+  abort = controller
   sending.value = true
   timeline.value.push({ kind: 'user', id: nextId('user'), text })
   await stickToBottom()
   try {
+    if (disposed || generation !== bootGeneration || controller.signal.aborted) return
     if (!activeId.value) {
       const created = await createConversation({
         modelId: modelId.value,
         clientId: session.clientId,
         title: text.slice(0, 24),
-        workspace: workspace.value
+        workspace: workspace.value,
+        workspaceId: selectedSpace
       })
+      if (disposed || generation !== bootGeneration || controller.signal.aborted) return
       conversations.value = [created, ...conversations.value]
       activeId.value = created.id
     }
-    abort = new AbortController()
     const streamError = await readChatStream(activeId.value, {
       content: text,
       agentId: agentId.value,
       clientId: session.clientId
     })
+    if (disposed || generation !== bootGeneration) return
     const detail = await getConversation(activeId.value)
+    if (disposed || generation !== bootGeneration) return
     timeline.value = messagesToTimeline(detail.messages)
     if (streamError) errorText.value = streamError
     const current = conversations.value.find((item) => item.id === activeId.value)
     if (current && detail.title) current.title = detail.title
   } catch (err) {
+    if (disposed || generation !== bootGeneration) return
     if (err instanceof DOMException && err.name === 'AbortError') {
       timeline.value.push({ kind: 'note', id: nextId('stop'), text: '已停止', tone: 'info' })
     } else {
       errorText.value = err instanceof Error ? err.message : '发送失败'
     }
   } finally {
-    sending.value = false
-    abort = null
+    if (abort === controller) {
+      sending.value = false
+      abort = null
+    }
     await stickToBottom()
   }
 }
@@ -340,13 +714,15 @@ function stop(): void {
 }
 
 async function resumeWithAnswer(payload: QuestionAnswerPayload): Promise<void> {
-  if (!agentId.value) throw new Error('先选择一个智能体')
   if (!modelId.value) throw new Error('先选择一个模型')
   if (!activeId.value) throw new Error('当前没有会话，无法提交')
+  const generation = bootGeneration
+  const conversationId = activeId.value
+  const controller = new AbortController()
   sending.value = true
-  abort = new AbortController()
+  abort = controller
   try {
-    const streamError = await readChatStream(activeId.value, {
+    const streamError = await readChatStream(conversationId, {
       agentId: agentId.value,
       clientId: session.clientId,
       toolResults: [
@@ -357,8 +733,10 @@ async function resumeWithAnswer(payload: QuestionAnswerPayload): Promise<void> {
         }
       ]
     })
+    if (disposed || generation !== bootGeneration) return
     if (streamError) errorText.value = streamError
-    const detail = await getConversation(activeId.value)
+    const detail = await getConversation(conversationId)
+    if (disposed || generation !== bootGeneration) return
     timeline.value = messagesToTimeline(detail.messages)
     const answered = timeline.value.find(
       (item): item is Extract<TimelineItem, { kind: 'tool' }> =>
@@ -371,9 +749,11 @@ async function resumeWithAnswer(payload: QuestionAnswerPayload): Promise<void> {
     const current = conversations.value.find((item) => item.id === activeId.value)
     if (current && detail.title) current.title = detail.title
   } finally {
-    sending.value = false
-    abort = null
-    await stickToBottom()
+    if (abort === controller) {
+      sending.value = false
+      abort = null
+    }
+    if (!disposed && generation === bootGeneration) await stickToBottom()
   }
 }
 
@@ -392,6 +772,7 @@ async function onAnswerQuestion(payload: QuestionAnswerPayload): Promise<void> {
     return
   }
   const conversationId = activeId.value
+  const generation = bootGeneration
   block.question.status = 'submitting'
   block.question.error = ''
   try {
@@ -400,6 +781,7 @@ async function onAnswerQuestion(payload: QuestionAnswerPayload): Promise<void> {
     } else {
       await resumeWithAnswer(payload)
     }
+    if (disposed || generation !== bootGeneration) return
     const current = timeline.value.find(
       (item): item is Extract<TimelineItem, { kind: 'tool' }> =>
         item.kind === 'tool' && item.id === payload.toolCallId
@@ -409,6 +791,7 @@ async function onAnswerQuestion(payload: QuestionAnswerPayload): Promise<void> {
       current.question.error = ''
     }
   } catch (err) {
+    if (disposed || generation !== bootGeneration) return
     const current = timeline.value.find(
       (item): item is Extract<TimelineItem, { kind: 'tool' }> =>
         item.kind === 'tool' && item.id === payload.toolCallId
@@ -426,15 +809,6 @@ async function stickToBottom(): Promise<void> {
   if (pane) pane.scrollTop = pane.scrollHeight
 }
 
-async function refreshModels(): Promise<void> {
-  const modelList = await listModels().catch(() => models.value)
-  models.value = modelList
-  if (modelId.value && !modelList.some((item) => item.id === modelId.value)) {
-    modelId.value = modelList[0]?.id ?? null
-    if (!modelId.value) localStorage.removeItem('everycode.modelId')
-  }
-}
-
 function numberOrNull(value: string | null): number | null {
   if (!value) return null
   const parsed = Number(value)
@@ -444,33 +818,27 @@ function numberOrNull(value: string | null): number | null {
 
 <template>
   <div class="flex h-full min-h-0 text-[var(--ec-fg)]">
-    <ConversationSidebar
-      :conversations="conversations"
-      :active-id="activeId"
-      :user-name="accountLabel"
-      :socket-status="socketStatus"
+    <WorkspaceNav v-if="isChat" active="chat" />
+    <DirectorySidebar
+      v-if="isChat"
+      :conversations="spaceConversations"
+      :directories="directories"
       :workspace="workspace"
-      @select="selectConversation"
-      @create="createConversationFromNav"
-      @create-workspace="pickWorkspace"
-      @remove="removeConversation"
-      @logout="onLogout"
+      :default-workspace="defaultWorkspace"
+      :workspace-names="workspaceNames"
+      @select="onSelectDirectory"
+      @create="onCreateInDirectory"
+      @add-directory="openWorkspaceDialog()"
+      @add-folder="openWorkspaceDialog"
+      @drop-directory="onDropDirectory"
     />
-    <section v-show="isChat" class="ec-stage flex min-w-0 flex-1 flex-col">
+    <section class="ec-stage flex min-w-0 flex-1 flex-col">
       <header
         class="window-drag flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[var(--ec-border)] px-5"
       >
         <p class="min-w-0 truncate text-sm text-[var(--ec-fg)]">
           {{ conversations.find((item) => item.id === activeId)?.title || '新对话' }}
         </p>
-        <button
-          type="button"
-          class="min-w-0 truncate text-xs text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]"
-          title="更换工作目录"
-          @click="pickWorkspace"
-        >
-          {{ workspace || '未选择工作目录' }}
-        </button>
       </header>
       <p
         v-if="errorText"
@@ -490,16 +858,47 @@ function numberOrNull(value: string | null): number | null {
         v-model:agent-id="agentId"
         v-model:model-id="modelId"
         :agents="agents"
-        :packages="packages"
         :agent-locked="activeId !== null || sending"
         :models="models"
         :sending="sending"
         :seed="composerSeed"
         :seed-key="composerSeedKey"
+        :workspace="workspace"
+        :directories="directories"
+        :recent-workspaces="recentWorkspaces"
+        :default-workspace="defaultWorkspace"
+        :workspace-names="workspaceNames"
         @send="send"
         @stop="stop"
+        @change-workspace="changeWorkspace"
+        @clear-workspace="clearWorkspace"
+        @create-workspace="openWorkspaceDialog()"
       />
     </section>
-    <router-view v-if="!isChat" class="ec-stage min-h-0 min-w-0 flex-1" />
+    <ConversationSidebar
+      v-if="isChat"
+      :conversations="currentConversations"
+      :active-id="activeId"
+      :socket-status="socketStatus"
+      :workspace="workspace"
+      :default-workspace="defaultWorkspace"
+      :workspace-id="workspaceId"
+      @select="selectConversation"
+      @create="createConversationFromNav(workspace)"
+      @rename="openRename"
+      @remove="removeConversation"
+    />
+    <WorkspaceDialog
+      v-model:show="workspaceDialogOpen"
+      :initial-path="workspaceDialogSeed"
+      :default-workspace="defaultWorkspace"
+      @created="onWorkspaceCreated"
+    />
+    <RenameDialog
+      v-model:show="renameOpen"
+      :value="renameTarget?.title || ''"
+      :saving="renaming"
+      @confirm="onRenameConfirm"
+    />
   </div>
 </template>

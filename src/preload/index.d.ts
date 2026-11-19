@@ -1,46 +1,49 @@
 import { ElectronAPI } from '@electron-toolkit/preload'
-import type { LoopAgentHome, LoopInventory, LoopMessage, LoopPackage } from '../shared/loop'
 import type {
-  ScheduleDraft,
-  ScheduleFire,
-  ScheduleRun,
-  ScheduleRunPatch,
-  ScheduleState,
-  ScheduledTask
-} from '../shared/schedule'
+  LoopAgentHome,
+  LoopInventory,
+  LoopMessage,
+  LoopPackage,
+  LoopProxyFrame,
+  WorkspaceEntry
+} from '../shared/loop'
 import type { UpdateCheckResult, UpdateStatus } from '../shared/updater'
+import type { LegacyScheduleRead } from '../shared/schedule'
 
 export interface DesktopApi {
   loop: {
     dispatch: (message: LoopMessage) => Promise<LoopMessage>
+    startHttpProxy: (
+      key: string,
+      payload: { url: string; method: string; headers?: Record<string, string>; body?: string }
+    ) => Promise<void>
+    cancelHttpProxy: (key: string) => void
+    onHttpProxyFrame: (
+      cb: (key: string, frame: LoopProxyFrame | null, done: boolean) => void
+    ) => () => void
     getWorkspace: () => Promise<string>
+    defaultWorkspace: () => Promise<string>
+    listWorkspaceEntries: () => Promise<WorkspaceEntry[]>
     setWorkspace: (path: string) => Promise<string>
-    pickWorkspace: () => Promise<string>
+    setWorkspaceName: (path: string, name: string) => Promise<WorkspaceEntry[]>
+    clearWorkspace: () => Promise<void>
+    pickDirectory: () => Promise<string>
+    isDirectory: (path: string) => Promise<boolean>
     listInventory: () => Promise<LoopInventory>
     listAgentHome: () => Promise<LoopAgentHome>
     installPackage: (filePath?: string) => Promise<LoopPackage | null>
     uninstallPackage: (id: string) => Promise<void>
+    getPackageEnv: (id: string) => Promise<Record<string, string>>
     savePackageEnv: (id: string, values: Record<string, string>) => Promise<LoopPackage>
+    clearPackageEnv: (id: string) => Promise<LoopPackage>
     setPackageRemoteId: (id: string, remoteId: number) => Promise<LoopPackage>
     openToolsDir: () => Promise<void>
   }
-  schedule: {
-    state: () => Promise<ScheduleState>
-    save: (draft: ScheduleDraft) => Promise<ScheduledTask>
-    remove: (ids: string[]) => Promise<void>
-    setEnabled: (id: string, enabled: boolean) => Promise<ScheduledTask>
-    tick: () => Promise<ScheduleFire[]>
-    run: (id: string) => Promise<ScheduleFire>
-    finish: (runId: string, patch: ScheduleRunPatch) => Promise<ScheduleRun>
-    reap: () => Promise<void>
-    removeRuns: (ids: string[]) => Promise<void>
-    archiveRuns: (ids: string[], archived: boolean) => Promise<void>
-    getNotify: () => Promise<boolean>
-    setNotify: (value: boolean) => Promise<boolean>
-    pickDirectory: () => Promise<string>
-  }
   files: {
     pathForFile: (file: File) => string
+  }
+  schedule: {
+    legacyTasks: () => Promise<LegacyScheduleRead>
   }
   updater: {
     version: () => Promise<string>

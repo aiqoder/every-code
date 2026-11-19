@@ -3,8 +3,8 @@ import { homedir } from 'os'
 import { join, resolve } from 'path'
 import type { LoopInventory, LoopSkillInfo, LoopSkillSource } from '../../shared/loop'
 import { getWorkspace } from './agent/workspace'
-import { listRecords } from './package/store'
-import { packageDir, userToolsDir } from './package/paths'
+import { listRecords, recordRoot } from './package/store'
+import { userToolsDir } from './package/paths'
 import { readSkillMeta } from './skill/meta'
 import { listToolCatalog, toolNotes } from './tool'
 
@@ -30,7 +30,7 @@ function collectSkills(): LoopSkillInfo[] {
   roots.push({ dir: join(home, '.agents', 'skills'), source: 'agents' })
   for (const record of listRecords()) {
     roots.push({
-      dir: join(packageDir(record.id, record.version), 'skills'),
+      dir: join(recordRoot(record), 'skills'),
       source: 'package'
     })
   }

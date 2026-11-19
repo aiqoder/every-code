@@ -3,13 +3,12 @@ import { computed, ref, watch } from 'vue'
 import UiAvatar from '@/components/ui/UiAvatar.vue'
 import UiSelect from '@/components/ui/UiSelect.vue'
 import UiTextarea from '@/components/ui/UiTextarea.vue'
+import WorkspaceMenu from './WorkspaceMenu.vue'
 import type { SelectOption } from '@/components/ui/types'
-import type { AgentItem, ModelItem } from '@/api/catalog'
-import type { LoopPackage } from '@shared/loop'
+import { agentLabel, type AgentItem, type ModelItem } from '@/api/catalog'
 
 const props = defineProps<{
   agents: AgentItem[]
-  packages: LoopPackage[]
   agentLocked: boolean
   models: ModelItem[]
   agentId: string
@@ -17,6 +16,14 @@ const props = defineProps<{
   sending: boolean
   seed?: string
   seedKey?: number
+  /** 当前目录 */
+  workspace?: string
+  /** 当前空间下的全部目录 */
+  directories?: string[]
+  /** 会话中出现过的其他目录 */
+  recentWorkspaces?: string[]
+  defaultWorkspace?: string
+  workspaceNames?: Record<string, string>
 }>()
 
 const emit = defineEmits<{
@@ -24,6 +31,9 @@ const emit = defineEmits<{
   'update:modelId': [value: number]
   send: [text: string]
   stop: []
+  changeWorkspace: [path: string]
+  clearWorkspace: []
+  createWorkspace: []
 }>()
 
 const draft = ref('')
@@ -35,24 +45,23 @@ watch(
   }
 )
 
-function avatarOf(agent: AgentItem): string {
-  const pkg = props.packages.find((item) => item.remoteId != null && item.remoteId === agent.id)
-  return pkg?.avatar || ''
-}
-
+// 智能体全部由管理员在服务端配置，这里只列服务端返回的可见项。
 const agentOptions = computed<SelectOption[]>(() =>
   props.agents
     .filter((agent) => agent.agentId)
     .map((agent) => ({
-      label: agent.name,
+      label: agent.isDefault ? `${agent.name}（默认）` : agent.name,
       value: agent.agentId,
-      avatar: avatarOf(agent)
+      avatar: agent.avatar || ''
     }))
 )
 
 const currentAgent = computed(
   () => agentOptions.value.find((item) => item.value === props.agentId) || null
 )
+
+/** 会话还没选智能体时，服务端会用管理员配置的默认项。 */
+const currentLabel = computed(() => agentLabel(props.agents, props.agentId))
 
 const modelOptions = computed<SelectOption[]>(() =>
   props.models.map((model) => ({
@@ -91,9 +100,7 @@ function onModelChange(value: string | number | null): void {
 
 <template>
   <form class="px-4 pt-2 pb-4" @submit.prevent="submit">
-    <div
-      class="composer-card mx-auto max-w-3xl rounded-2xl border px-3 pt-1 pb-2"
-    >
+    <div class="composer-card mx-auto max-w-3xl rounded-2xl border px-3 pt-1 pb-2">
       <UiTextarea
         v-model="draft"
         :rows="2"
@@ -106,14 +113,10 @@ function onModelChange(value: string | number | null): void {
         <div
           v-if="agentLocked"
           class="flex h-8 max-w-48 min-w-0 shrink-0 items-center gap-1.5 px-2.5 text-sm text-[var(--ec-fg)]"
-          :title="currentAgent?.label"
+          :title="currentLabel"
         >
-          <UiAvatar
-            v-if="currentAgent"
-            :name="currentAgent.label"
-            :image="currentAgent.avatar"
-          />
-          <span class="truncate">{{ currentAgent?.label || '智能体' }}</span>
+          <UiAvatar v-if="currentAgent" :name="currentAgent.label" :image="currentAgent.avatar" />
+          <span class="truncate">{{ currentLabel }}</span>
         </div>
         <div v-else class="min-w-0 max-w-48 shrink">
           <UiSelect
@@ -121,10 +124,21 @@ function onModelChange(value: string | number | null): void {
             size="medium"
             :model-value="agentId || null"
             :options="agentOptions"
-            placeholder="智能体"
+            placeholder="默认智能体"
             @update:model-value="onAgentChange"
           />
         </div>
+        <WorkspaceMenu
+          class="shrink-0"
+          :workspace="props.workspace || ''"
+          :directories="props.directories || []"
+          :recent-workspaces="props.recentWorkspaces || []"
+          :default-workspace="props.defaultWorkspace || ''"
+          :workspace-names="props.workspaceNames || {}"
+          @change="(path) => emit('changeWorkspace', path)"
+          @clear="emit('clearWorkspace')"
+          @create="emit('createWorkspace')"
+        />
         <span class="flex-1" />
         <div class="min-w-0 max-w-48 shrink">
           <UiSelect

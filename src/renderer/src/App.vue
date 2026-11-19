@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import FeedbackHost from '@/components/ui/FeedbackHost.vue'
 import UpdateNotifier from '@/components/UpdateNotifier.vue'
+import NetworkErrorDialog from '@/components/NetworkErrorDialog.vue'
 import { useThemeStore } from '@/stores/themeStore'
 
 useThemeStore()
@@ -10,6 +11,7 @@ useThemeStore()
   <div class="h-full min-h-0">
     <router-view />
     <UpdateNotifier />
+    <NetworkErrorDialog />
     <FeedbackHost />
   </div>
 </template>

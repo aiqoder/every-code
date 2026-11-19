@@ -4,8 +4,12 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import macDockIcon from '../../resources/icon-mac.png?asset'
 import { registerLoop } from './loop'
-import { registerSchedule } from './schedule'
+import { registerScheduleLegacy } from './schedule'
+import { registerUiProtocol, registerUiScheme } from './loop/package/uiProtocol'
 import { registerUpdater } from './updater'
+
+// 插件配置界面走自定义协议，特权声明必须在 app ready 之前完成。
+registerUiScheme()
 
 function createWindow(): void {
   // Create the browser window.
@@ -16,7 +20,7 @@ function createWindow(): void {
     minHeight: 560,
     show: false,
     autoHideMenuBar: true,
-    title: 'Every Code',
+    title: 'Every Buddy',
     backgroundColor: '#0d1117',
     // 系统标题栏不跟随页面主题。macOS 收进内容区后，顶栏背景由页面自己铺。
     icon,
@@ -87,7 +91,8 @@ if (!hasSingleInstanceLock) {
       BrowserWindow.fromWebContents(event.sender)?.setBackgroundColor(color)
     })
     registerLoop()
-    registerSchedule()
+    registerScheduleLegacy()
+    registerUiProtocol()
     registerUpdater()
 
     createWindow()

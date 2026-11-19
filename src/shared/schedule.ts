@@ -1,6 +1,9 @@
 export type ScheduleRepeat =
   'interval' | 'once' | 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'yearly'
 
+/** 任务类别：daily 日常任务（只能手动执行），scheduled 定时任务（按计划自动执行）。 */
+export type TaskKind = 'daily' | 'scheduled'
+
 export type ScheduleRunStatus = 'running' | 'success' | 'failed' | 'waiting'
 
 export type ScheduleTrigger = 'schedule' | 'manual'
@@ -25,6 +28,9 @@ export interface ScheduleRule {
 
 export interface ScheduleDraft {
   id?: string
+  /** 所属工作空间 ID。旧模板没有这个字段，保存时沿用当前空间。 */
+  workspaceId?: number
+  kind: TaskKind
   name: string
   prompt: string
   agentId: string
@@ -37,6 +43,9 @@ export interface ScheduleDraft {
 
 export interface ScheduledTask {
   id: string
+  /** 所属工作空间 ID。旧任务为 0 或缺失，按服务端返回原样保留。 */
+  workspaceId?: number
+  kind: TaskKind
   name: string
   prompt: string
   agentId: string
@@ -78,9 +87,162 @@ export interface ScheduleRunPatch {
   conversationId?: number | null
 }
 
+/** 旧版本本机 schedules.json 里可迁移的任务。旧任务没有 kind，一律按计划任务处理。 */
+export interface LegacyScheduleTask {
+  /** 旧文件里的任务 id，用于幂等标记和去重。 */
+  legacyId: string
+  name: string
+  prompt: string
+  agentId: string
+  agentName: string
+  modelId: number | null
+  workspace: string
+  rule: ScheduleRule
+  enabled: boolean
+  anchorDate: string
+  createdAt: string
+  updatedAt: string
+  lastRunAt: string | null
+  lastStatus: ScheduleRunStatus | null
+  lastError: string
+}
+
+export interface LegacyScheduleSnapshot {
+  tasks: LegacyScheduleTask[]
+  /** 有记录但缺 id 或规则无法识别，被跳过的条目数。 */
+  invalid: number
+  /** 旧文件里历史运行记录的数量。只统计，不迁移到服务端。 */
+  runs: number
+}
+
+export interface LegacyScheduleRead extends LegacyScheduleSnapshot {
+  fileFound: boolean
+  filePath: string
+}
+
+/**
+ * 旧任务转成新草稿：旧版本没有 kind，一律按计划任务迁移。
+ * 默认停用，避免升级后未经确认就按旧时间自动执行。
+ */
+export function legacyTaskDraft(
+  task: LegacyScheduleTask,
+  workspaceId: number,
+  options: { enabled?: boolean } = {}
+): ScheduleDraft {
+  return {
+    workspaceId,
+    kind: 'scheduled',
+    name: task.name,
+    prompt: task.prompt,
+    agentId: task.agentId,
+    agentName: task.agentName,
+    modelId: task.modelId,
+    workspace: task.workspace,
+    rule: { ...task.rule, weekdays: [...task.rule.weekdays], monthDays: [...task.rule.monthDays] },
+    enabled: options.enabled ?? false
+  }
+}
+
+/** 规则归一后参与去重的字段顺序固定，避免对象键顺序影响判断。 */
+export function scheduleRuleKey(rule: ScheduleRule): string {
+  const normalized = normalizeRule(rule)
+  return JSON.stringify([
+    normalized.repeat,
+    normalized.intervalMinutes,
+    normalized.time,
+    normalized.onceAt,
+    normalized.weekdays,
+    normalized.monthDays,
+    normalized.month,
+    normalized.day,
+    normalized.startDate,
+    normalized.endDate
+  ])
+}
+
+/**
+ * 去重键：旧任务没有可沿用的服务端 id，只能按内容判断是否已经迁移过。
+ * 名称/提示词/目录/智能体相同时，规则或模型不同仍是不同的计划，不能算重复。
+ * enabled 不参与：导入默认暂停，启用状态不影响任务内容。
+ */
+export function legacyTaskKey(task: {
+  name: string
+  prompt: string
+  workspace: string
+  agentId: string
+  modelId: number | null
+  rule: ScheduleRule
+}): string {
+  return JSON.stringify([
+    ...[task.name, task.prompt, task.workspace, task.agentId].map((item) => item.trim()),
+    task.modelId ?? null,
+    scheduleRuleKey(task.rule)
+  ])
+}
+
+/**
+ * 客户端算下一次执行时刻：服务器时区未必和客户端一致，启用任务时以本机为准。
+ * 返回 ISO 字符串；没有后续执行时返回空串（显式清空，避免服务端再补算）。
+ */
+export function clientNextRunAt(rule: ScheduleRule, anchorDate: string, now = new Date()): string {
+  const next = computeNextRun(rule, now, anchorDate)
+  return next ? next.toISOString() : ''
+}
+
+/**
+ * 结束运行的请求体。
+ * - nextRunAt 为 undefined 时省略字段，由服务端保持原计划（手动运行）；
+ * - '' 显式带上，表示客户端算不出后续执行，服务端要清空而不是补算。
+ */
+export function finishRunBody(
+  patch: ScheduleRunPatch,
+  nextRunAt?: string
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    status: patch.status,
+    summary: patch.summary || '',
+    error: patch.error || '',
+    conversationId: patch.conversationId || undefined
+  }
+  if (nextRunAt !== undefined) body.nextRunAt = nextRunAt
+  return body
+}
+
+/**
+ * 启用/停用的请求体。nextRunAt 一律由客户端按本机时区计算：
+ * 停用或算不出后续执行时传 ''，明确告诉服务端不要自行补算。
+ */
+export function enableBody(
+  enabled: boolean,
+  nextRunAt?: string
+): { enabled: boolean; nextRunAt?: string } {
+  const body: { enabled: boolean; nextRunAt?: string } = { enabled }
+  if (nextRunAt !== undefined) body.nextRunAt = nextRunAt
+  return body
+}
+
 export interface ScheduleFire {
   task: ScheduledTask
   run: ScheduleRun
+}
+
+/**
+ * 把 tick 返回的运行记录和任务列表对上。
+ * 找不到任务的运行不静默丢弃，交给调用方刷新后重试或结束成失败。
+ */
+export function resolveTicks(
+  runs: ScheduleRun[],
+  tasks: ScheduledTask[]
+): { fires: ScheduleFire[]; missing: ScheduleRun[] } {
+  const byId = new Map(tasks.map((task) => [task.id, task]))
+  const fires: ScheduleFire[] = []
+  const missing: ScheduleRun[] = []
+  for (const run of runs) {
+    const task = byId.get(run.taskId)
+    if (task) fires.push({ task, run })
+    else missing.push(run)
+  }
+  return { fires, missing }
 }
 
 export interface ScheduleState {
@@ -118,6 +280,7 @@ export function defaultRule(): ScheduleRule {
 
 export function blankDraft(): ScheduleDraft {
   return {
+    kind: 'scheduled',
     name: '',
     prompt: '',
     agentId: '',
@@ -129,23 +292,31 @@ export function blankDraft(): ScheduleDraft {
   }
 }
 
+/**
+ * 把服务端返回的规则补齐成 ScheduleRule。
+ * 日常任务的规则字段全空（weekdays/monthDays 为 null），直接用于渲染会崩，这里统一归一。
+ */
+export function normalizeRule(input: unknown): ScheduleRule {
+  const raw = asRecord(input)
+  return {
+    repeat: isRepeat(raw.repeat) ? raw.repeat : 'daily',
+    intervalMinutes: clampInt(raw.intervalMinutes, 5, 7 * 24 * 60, 60),
+    time: clock(raw.time) || '09:00',
+    onceAt: instant(raw.onceAt),
+    weekdays: intList(raw.weekdays, 1, 7),
+    monthDays: intList(raw.monthDays, 1, 31),
+    month: clampInt(raw.month, 1, 12, 1),
+    day: clampInt(raw.day, 1, 31, 1),
+    startDate: ymd(raw.startDate),
+    endDate: ymd(raw.endDate)
+  }
+}
+
 export function prepareDraft(input: unknown): ScheduleDraft {
   const raw = asRecord(input)
-  const ruleRaw = asRecord(raw.rule)
-  const repeat = isRepeat(ruleRaw.repeat) ? ruleRaw.repeat : 'daily'
-  const rule: ScheduleRule = {
-    repeat,
-    intervalMinutes: clampInt(ruleRaw.intervalMinutes, 5, 7 * 24 * 60, 60),
-    time: clock(ruleRaw.time) || '09:00',
-    onceAt: instant(ruleRaw.onceAt),
-    weekdays: intList(ruleRaw.weekdays, 1, 7),
-    monthDays: intList(ruleRaw.monthDays, 1, 31),
-    month: clampInt(ruleRaw.month, 1, 12, 1),
-    day: clampInt(ruleRaw.day, 1, 31, 1),
-    startDate: ymd(ruleRaw.startDate),
-    endDate: ymd(ruleRaw.endDate)
-  }
+  const rule = normalizeRule(raw.rule)
   const draft: ScheduleDraft = {
+    kind: isKind(raw.kind) ? raw.kind : 'scheduled',
     name: clip(raw.name, 80),
     prompt: clip(raw.prompt, 8000),
     agentId: clip(raw.agentId, 80),
@@ -157,6 +328,8 @@ export function prepareDraft(input: unknown): ScheduleDraft {
   }
   const id = clip(raw.id, 80)
   if (id) draft.id = id
+  const workspaceId = optionalId(raw.workspaceId)
+  if (workspaceId !== undefined) draft.workspaceId = workspaceId
   const error = draftError(draft)
   if (error) throw new Error(error)
   return draft
@@ -166,6 +339,7 @@ export function draftError(draft: ScheduleDraft): string {
   if (!draft.name.trim()) return '请填写名称'
   if (!draft.prompt.trim()) return '请填写提示词'
   if (!draft.agentId.trim()) return '请选择智能体'
+  if (draft.kind === 'daily') return ''
   const rule = draft.rule
   if (rule.startDate && rule.endDate && rule.startDate > rule.endDate) {
     return '开始日期不能晚于结束日期'
@@ -261,6 +435,7 @@ export function failureHint(error: string): string {
     return '本地任务只在客户端开着的时候执行，到点前请保持应用打开。'
   }
   if (text.includes('执行中断')) return '上次运行被中断了。可以立即运行再试一次。'
+  if (text.includes('手动停止')) return '这次运行被你停止了，可以随时重新运行。'
   return '打开对应对话查看过程，或修改提示词后重新运行。'
 }
 
@@ -450,6 +625,13 @@ function clip(value: unknown, max: number): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : ''
 }
 
+/** 工作空间 ID 原样保留：0 表示历史数据，缺省表示未归属。 */
+function optionalId(value: unknown): number | undefined {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
+  if (!Number.isInteger(parsed) || parsed < 0) return undefined
+  return parsed
+}
+
 function positiveInt(value: unknown): number | null {
   const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
   if (!Number.isInteger(parsed) || parsed <= 0) return null
@@ -514,4 +696,8 @@ function isRepeat(value: unknown): value is ScheduleRepeat {
     value === 'monthly' ||
     value === 'yearly'
   )
+}
+
+function isKind(value: unknown): value is TaskKind {
+  return value === 'daily' || value === 'scheduled'
 }

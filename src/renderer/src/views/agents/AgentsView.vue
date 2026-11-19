@@ -2,11 +2,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import { useMessage } from '@/components/ui/feedback'
-import { listAgents, resolveAgentKey, type AgentItem } from '@/api/catalog'
+import { listAgents, usableAgentId, type AgentItem } from '@/api/catalog'
 import { useSessionStore } from '@/stores/sessionStore'
 import type { LoopPackage } from '@shared/loop'
 import { syncPackageAgent } from '@/views/chat/syncPackage'
+import AgentIcon from '@/views/chat/components/icons/AgentIcon.vue'
 import InstallPackagePanel from './components/InstallPackagePanel.vue'
+import PackageUiDialog from './components/PackageUiDialog.vue'
 import { syncInstalledPackages } from './syncInstalled'
 
 const session = useSessionStore()
@@ -24,45 +26,27 @@ const installError = ref('')
 
 const palette = ['#3557f5', '#0a7a56', '#c2410c', '#6d5bd0', '#e11d48', '#0e7490']
 const query = ref('')
-const focusId = ref('')
-const envDraft = ref<Record<string, string>>({})
+const uiPkg = ref<LoopPackage | null>(null)
+/** 二级栏当前分区：本机已安装 / 服务端配置的可见智能体（含管理员配置的全局项）。 */
+const scope = ref<'installed' | 'server'>('installed')
 
 const linkedIds = computed(
   () =>
     new Set(packages.value.map((item) => item.remoteId).filter((id): id is number => id != null))
 )
 
-const shownPackages = computed(() =>
-  packages.value.filter((item) => hit(item.name, item.description))
+const installedPackages = computed(() =>
+  packages.value.filter((item) => !item.builtin && hit(item.name, item.description))
 )
 
 const shownAgents = computed(() =>
   agents.value.filter((item) => !linkedIds.value.has(item.id) && hit(item.name, item.description))
 )
 
-const focus = computed(() => packages.value.find((item) => item.id === focusId.value) || null)
+/** 当前分区里要展示的本机包。 */
+const visiblePackages = computed(() => installedPackages.value)
 
 watch(agentId, (value) => localStorage.setItem('everycode.agentId', value))
-
-watch(
-  [agentId, packages, agents],
-  () => {
-    if (focusId.value && packages.value.some((item) => item.id === focusId.value)) return
-    const match = packages.value.find((item) => packageActive(item))
-    if (match) focusId.value = match.id
-  },
-  { immediate: true }
-)
-
-watch(
-  focus,
-  (pkg) => {
-    const next: Record<string, string> = {}
-    for (const field of pkg?.env || []) next[field.name] = field.value
-    envDraft.value = next
-  },
-  { immediate: true }
-)
 
 watch(
   () => session.loggedIn,
@@ -102,10 +86,6 @@ function packageActive(item: LoopPackage): boolean {
   return slug !== '' && slug === agentId.value
 }
 
-function columnHint(field: LoopPackage['env'][number]): string {
-  return field.items.map((item) => item.label || item.name).join(' | ')
-}
-
 async function boot(): Promise<void> {
   errorText.value = ''
   await loadHome()
@@ -121,7 +101,7 @@ async function boot(): Promise<void> {
   } catch (err) {
     errorText.value = err instanceof Error ? err.message : '同步智能体失败'
   }
-  agentId.value = resolveAgentKey(agentId.value, agents.value)
+  agentId.value = usableAgentId(agentId.value, agents.value)
 }
 
 async function loadHome(): Promise<void> {
@@ -184,7 +164,6 @@ async function onInstallFiles(files: File[]): Promise<void> {
       const installed = await window.api.loop.installPackage(filePath)
       if (!installed) continue
       replacePackage(installed)
-      focusId.value = installed.id
       if (session.loggedIn) await publishPackage(installed, true)
     }
     installOpen.value = false
@@ -201,14 +180,12 @@ function onSelectServerAgent(item: AgentItem): void {
     return
   }
   agentId.value = item.agentId
-  focusId.value = ''
   errorText.value = ''
 }
 
 async function onSelectPackage(id: string): Promise<void> {
   const pkg = packages.value.find((item) => item.id === id)
   if (!pkg) return
-  focusId.value = id
   if (pkg.remoteId) {
     const slug = slugForPackage(pkg)
     if (!slug) {
@@ -255,13 +232,15 @@ async function onReregister(id: string): Promise<void> {
 
 async function onUninstallPackage(id: string): Promise<void> {
   if (!window.api?.loop?.uninstallPackage || actionId.value || packageBusy.value) return
+  const pkg = packages.value.find((item) => item.id === id)
+  if (pkg?.builtin) return
   if (!window.confirm('卸载这个智能体插件？本机文件会删除，服务器上已同步的智能体仍保留。')) return
   actionId.value = id
   errorText.value = ''
   try {
     await window.api.loop.uninstallPackage(id)
     packages.value = packages.value.filter((item) => item.id !== id)
-    if (focusId.value === id) focusId.value = ''
+    if (uiPkg.value?.id === id) uiPkg.value = null
   } catch (err) {
     errorText.value = err instanceof Error ? err.message : '卸载失败'
   } finally {
@@ -269,18 +248,16 @@ async function onUninstallPackage(id: string): Promise<void> {
   }
 }
 
-async function onSavePackageEnv(): Promise<void> {
-  if (!focus.value || !window.api?.loop?.savePackageEnv) return
-  packageBusy.value = true
-  errorText.value = ''
-  try {
-    const updated = await window.api.loop.savePackageEnv(focus.value.id, { ...envDraft.value })
-    if (updated) replacePackage(updated)
-  } catch (err) {
-    errorText.value = err instanceof Error ? err.message : '保存环境变量失败'
-  } finally {
-    packageBusy.value = false
-  }
+function openPackageEnv(item: LoopPackage): void {
+  uiPkg.value = item
+}
+
+function onUiShow(open: boolean): void {
+  if (!open) uiPkg.value = null
+}
+
+function onPackageEnvSaved(pkg: LoopPackage): void {
+  replacePackage(pkg)
 }
 
 async function onOpenToolsDir(): Promise<void> {
@@ -297,222 +274,273 @@ async function onOpenToolsDir(): Promise<void> {
 </script>
 
 <template>
-  <div class="ec-stage relative flex h-full min-h-0 flex-col text-[var(--ec-fg)]">
-    <div class="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col">
-      <div class="window-drag flex items-center justify-between gap-2 px-6 pt-4">
-        <p class="text-base font-semibold">智能体</p>
-        <UiButton size="small" type="primary" :disabled="packageBusy" @click="openInstall">
-          安装
-        </UiButton>
-      </div>
-      <p
-        v-if="errorText"
-        class="mx-6 mt-3 rounded-md border border-[color-mix(in_srgb,var(--ec-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--ec-danger)_12%,transparent)] px-3 py-2 text-sm text-[var(--ec-danger)]"
-      >
-        {{ errorText }}
-      </p>
-      <input
-        v-model="query"
-        type="search"
-        placeholder="搜索智能体"
-        aria-label="搜索智能体"
-        class="mx-6 mt-3 h-8 rounded-md border border-[var(--ec-field-border)] bg-[var(--ec-field)] px-2 text-sm text-[var(--ec-fg)] outline-none"
-      />
-      <div class="mt-3 min-h-0 flex-1 overflow-auto px-6 pb-4">
-        <p class="text-xs text-[var(--ec-fg-muted)]">已安装</p>
-        <div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <article
-            v-for="item in shownPackages"
-            :key="item.id"
-            class="flex flex-col rounded-xl border px-3 py-3"
-            :class="
-              packageActive(item)
-                ? 'border-[var(--ec-accent)] bg-[color-mix(in_srgb,var(--ec-accent)_12%,transparent)]'
-                : 'border-[var(--ec-border)] ec-skin-raised'
-            "
-          >
-            <button
-              type="button"
-              class="flex w-full items-start gap-2 rounded-lg text-left hover:bg-[color-mix(in_srgb,var(--ec-fg)_6%,transparent)]"
-              @click="onSelectPackage(item.id)"
-            >
-              <img
-                v-if="item.avatar"
-                :src="item.avatar"
-                alt=""
-                class="h-9 w-9 shrink-0 rounded-full object-cover"
-              />
-              <span
-                v-else
-                class="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-medium text-white"
-                :style="{ background: colorOf(item.name) }"
-              >
-                {{ initial(item.name) }}
-              </span>
-              <span class="min-w-0 flex-1">
-                <span class="flex items-baseline gap-2">
-                  <span class="truncate text-sm">{{ item.name }}</span>
-                  <span class="shrink-0 text-xs text-[var(--ec-fg-muted)]">{{
-                    item.version
-                  }}</span>
-                </span>
-                <span class="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--ec-fg-muted)]">
-                  {{ item.description || '暂无简介' }}
-                </span>
-                <span
-                  v-if="!item.remoteId"
-                  class="mt-0.5 block text-xs text-[var(--ec-attention)]"
-                >
-                  未同步
-                </span>
-                <span
-                  v-else-if="item.env.length && !item.envReady"
-                  class="mt-0.5 block text-xs text-[var(--ec-attention)]"
-                >
-                  还有环境变量没填
-                </span>
-              </span>
-            </button>
-            <form
-              v-if="focus?.id === item.id && item.env.length"
-              class="mt-3 border-t border-[var(--ec-border)] pt-3"
-              @submit.prevent="onSavePackageEnv"
-            >
-              <p class="text-xs text-[var(--ec-fg-muted)]">环境变量</p>
-              <label v-for="field in item.env" :key="field.name" class="mt-2 block">
-                <span class="text-xs">
-                  {{ field.label || field.name }}
-                  <span v-if="field.required" class="text-[var(--ec-danger)]">*</span>
-                </span>
-                <textarea
-                  v-if="field.type === 'list'"
-                  v-model="envDraft[field.name]"
-                  rows="3"
-                  class="mt-1 w-full resize-y rounded-md border border-[var(--ec-field-border)] bg-[var(--ec-field)] px-2 py-1 text-sm text-[var(--ec-fg)] outline-none"
-                  :placeholder="columnHint(field)"
-                />
-                <input
-                  v-else
-                  v-model="envDraft[field.name]"
-                  :type="field.secret ? 'password' : 'text'"
-                  class="mt-1 h-8 w-full rounded-md border border-[var(--ec-field-border)] bg-[var(--ec-field)] px-2 text-sm text-[var(--ec-fg)] outline-none"
-                />
-              </label>
-              <UiButton class="mt-2" size="tiny" attr-type="submit" :loading="packageBusy">
-                保存
-              </UiButton>
-            </form>
-            <div class="mt-2 flex justify-end gap-1">
-              <button
-                type="button"
-                title="重新注册"
-                aria-label="重新注册"
-                class="grid h-7 w-7 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)] disabled:opacity-40"
-                :disabled="packageBusy || actionId !== ''"
-                @click="onReregister(item.id)"
-              >
-                <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
-                  <path
-                    d="M13.5 8a5.5 5.5 0 0 1-9.4 3.9M2.5 8a5.5 5.5 0 0 1 9.4-3.9"
-                    stroke="currentColor"
-                    stroke-width="1.4"
-                    stroke-linecap="round"
-                  />
-                  <path
-                    d="M13.6 3.2v3.1H10.5M2.4 12.8V9.7h3.1"
-                    stroke="currentColor"
-                    stroke-width="1.4"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              </button>
-              <button
-                type="button"
-                title="卸载"
-                aria-label="卸载"
-                class="grid h-7 w-7 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-danger)] disabled:opacity-40"
-                :disabled="packageBusy || actionId !== ''"
-                @click="onUninstallPackage(item.id)"
-              >
-                <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
-                  <path
-                    d="M3.5 4.5h9M6.5 4.5V3.2h3V4.5M4.5 4.5l.6 8.2h5.8l.6-8.2"
-                    stroke="currentColor"
-                    stroke-width="1.4"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              </button>
-            </div>
-          </article>
-        </div>
-        <p v-if="shownPackages.length === 0" class="py-3 text-xs text-[var(--ec-fg-muted)]">
-          {{ query.trim() ? '没有匹配的插件' : '还没有安装插件' }}
-        </p>
-
-        <p class="pt-5 text-xs text-[var(--ec-fg-muted)]">服务器</p>
-        <div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <button
-            v-for="item in shownAgents"
-            :key="item.id"
-            type="button"
-            class="flex items-start gap-2 rounded-xl border px-3 py-3 text-left"
-            :class="
-              item.agentId && item.agentId === agentId
-                ? 'border-[var(--ec-accent)] bg-[color-mix(in_srgb,var(--ec-accent)_12%,transparent)]'
-                : 'border-[var(--ec-border)] ec-skin-raised hover:bg-[color-mix(in_srgb,var(--ec-fg)_6%,transparent)]'
-            "
-            @click="onSelectServerAgent(item)"
-          >
-            <span
-              class="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-medium text-white"
-              :style="{ background: colorOf(item.name) }"
-            >
-              {{ initial(item.name) }}
-            </span>
-            <span class="min-w-0">
-              <span class="block truncate text-sm">{{ item.name }}</span>
-              <span class="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--ec-fg-muted)]">
-                {{ item.description || '暂无简介' }}
-              </span>
-            </span>
-          </button>
-        </div>
-        <p v-if="shownAgents.length === 0" class="py-3 text-xs text-[var(--ec-fg-muted)]">
-          {{
-            query.trim()
-              ? '没有匹配的智能体'
-              : agents.length
-                ? '没有其他服务器智能体'
-                : '登录后显示服务器上的智能体'
-          }}
-        </p>
-
-        <p
-          v-for="note in toolNotes.slice(0, 3)"
-          :key="note"
-          class="mt-4 text-xs leading-5 text-[var(--ec-attention)]"
+  <div class="flex h-full min-h-0 text-[var(--ec-fg)]">
+    <aside class="ec-list flex w-[232px] shrink-0 flex-col border-r border-[var(--ec-border)]">
+      <header class="window-drag flex h-12 shrink-0 items-center gap-2 px-4">
+        <AgentIcon class="h-4 w-4 shrink-0 text-[var(--ec-fg-muted)]" />
+        <h1 class="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight">智能体</h1>
+        <UiButton size="small" type="primary" :disabled="packageBusy" @click="openInstall"
+          >安装</UiButton
         >
-          {{ note }}
-        </p>
+      </header>
+      <nav class="min-h-0 flex-1 overflow-auto px-2 pb-3" aria-label="智能体">
         <button
           type="button"
-          class="mt-3 rounded-md px-2 py-1 text-left text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
+          class="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm"
+          :class="
+            scope === 'installed'
+              ? 'bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)] font-medium text-[var(--ec-fg)]'
+              : 'text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]'
+          "
+          :aria-current="scope === 'installed' ? 'page' : undefined"
+          @click="scope = 'installed'"
+        >
+          <span class="min-w-0 flex-1 truncate">已安装</span>
+          <span class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">{{
+            packages.filter((item) => !item.builtin).length
+          }}</span>
+        </button>
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm"
+          :class="
+            scope === 'server'
+              ? 'bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)] font-medium text-[var(--ec-fg)]'
+              : 'text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]'
+          "
+          :aria-current="scope === 'server' ? 'page' : undefined"
+          @click="scope = 'server'"
+        >
+          <span class="min-w-0 flex-1 truncate">服务器</span>
+          <span class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">{{
+            shownAgents.length
+          }}</span>
+        </button>
+      </nav>
+      <footer class="shrink-0 border-t border-[var(--ec-border)] p-2">
+        <button
+          type="button"
+          class="w-full truncate rounded-md px-2 py-1 text-left text-[11px] text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
           :title="toolsDir"
           @click="onOpenToolsDir"
         >
           自定义工具目录
         </button>
+      </footer>
+    </aside>
+
+    <section class="ec-stage flex min-w-0 flex-1 flex-col">
+      <div
+        class="window-drag flex shrink-0 items-center gap-2 border-b border-[var(--ec-border)] px-5 py-2.5"
+      >
+        <p class="min-w-0 flex-1 truncate text-sm font-medium">
+          {{ scope === 'installed' ? '本机已安装' : '服务器智能体' }}
+        </p>
+        <input
+          v-model="query"
+          type="search"
+          placeholder="搜索智能体"
+          aria-label="搜索智能体"
+          class="h-7 w-52 rounded-md border border-[var(--ec-field-border)] bg-[var(--ec-field)] px-2 text-sm text-[var(--ec-fg)] outline-none"
+        />
       </div>
-    </div>
+      <p
+        v-if="errorText"
+        class="mx-5 mt-3 rounded-md border border-[color-mix(in_srgb,var(--ec-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--ec-danger)_12%,transparent)] px-3 py-2 text-sm text-[var(--ec-danger)]"
+      >
+        {{ errorText }}
+      </p>
+      <div class="mt-3 min-h-0 flex-1 overflow-auto px-5 pb-4">
+        <template v-if="scope === 'installed'">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            <article
+              v-for="item in visiblePackages"
+              :key="item.id"
+              class="flex flex-col rounded-xl border px-3 py-3"
+              :class="
+                packageActive(item)
+                  ? 'border-[var(--ec-accent)] bg-[color-mix(in_srgb,var(--ec-accent)_12%,transparent)]'
+                  : 'border-[var(--ec-border)] ec-skin-raised'
+              "
+            >
+              <button
+                type="button"
+                class="flex w-full items-start gap-2 rounded-lg text-left"
+                @click="onSelectPackage(item.id)"
+              >
+                <img
+                  v-if="item.avatar"
+                  :src="item.avatar"
+                  alt=""
+                  class="h-9 w-9 shrink-0 rounded-full object-cover"
+                />
+                <span
+                  v-else
+                  class="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-medium text-white"
+                  :style="{ background: colorOf(item.name) }"
+                >
+                  {{ initial(item.name) }}
+                </span>
+                <span class="min-w-0 flex-1">
+                  <span class="flex items-baseline gap-2">
+                    <span class="truncate text-sm">{{ item.name }}</span>
+                    <span class="shrink-0 text-xs text-[var(--ec-fg-muted)]">{{
+                      item.version
+                    }}</span>
+                  </span>
+                  <span class="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--ec-fg-muted)]">
+                    {{ item.description || '暂无简介' }}
+                  </span>
+                  <span
+                    v-if="!item.remoteId"
+                    class="mt-0.5 block text-xs text-[var(--ec-attention)]"
+                  >
+                    未同步
+                  </span>
+                  <span
+                    v-else-if="item.hasUi && !item.configured"
+                    class="mt-0.5 block text-xs text-[var(--ec-attention)]"
+                  >
+                    还没配置
+                  </span>
+                </span>
+              </button>
+              <div class="mt-2 flex items-center justify-end gap-1">
+                <button
+                  v-if="item.hasUi"
+                  type="button"
+                  class="mr-auto rounded-md px-1 text-xs hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]"
+                  :class="
+                    item.configured
+                      ? 'text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]'
+                      : 'text-[var(--ec-attention)]'
+                  "
+                  @click="openPackageEnv(item)"
+                >
+                  配置
+                </button>
+                <button
+                  type="button"
+                  title="重新注册"
+                  aria-label="重新注册"
+                  class="grid h-7 w-7 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)] disabled:opacity-40"
+                  :disabled="packageBusy || actionId !== ''"
+                  @click="onReregister(item.id)"
+                >
+                  <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
+                    <path
+                      d="M13.5 8a5.5 5.5 0 0 1-9.4 3.9M2.5 8a5.5 5.5 0 0 1 9.4-3.9"
+                      stroke="currentColor"
+                      stroke-width="1.4"
+                      stroke-linecap="round"
+                    />
+                    <path
+                      d="M13.6 3.2v3.1H10.5M2.4 12.8V9.7h3.1"
+                      stroke="currentColor"
+                      stroke-width="1.4"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  title="卸载"
+                  aria-label="卸载"
+                  class="grid h-7 w-7 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-danger)] disabled:opacity-40"
+                  :disabled="packageBusy || actionId !== ''"
+                  @click="onUninstallPackage(item.id)"
+                >
+                  <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
+                    <path
+                      d="M3.5 4.5h9M6.5 4.5V3.2h3V4.5M4.5 4.5l.6 8.2h5.8l.6-8.2"
+                      stroke="currentColor"
+                      stroke-width="1.4"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                </button>
+              </div>
+            </article>
+          </div>
+          <p v-if="visiblePackages.length === 0" class="py-3 text-xs text-[var(--ec-fg-muted)]">
+            {{ query.trim() ? '没有匹配的智能体' : '还没有安装插件' }}
+          </p>
+        </template>
+
+        <template v-else>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            <button
+              v-for="item in shownAgents"
+              :key="item.id"
+              type="button"
+              class="flex items-start gap-2 rounded-xl border px-3 py-3 text-left"
+              :class="
+                item.agentId && item.agentId === agentId
+                  ? 'border-[var(--ec-accent)] bg-[color-mix(in_srgb,var(--ec-accent)_12%,transparent)]'
+                  : 'border-[var(--ec-border)] ec-skin-raised hover:bg-[color-mix(in_srgb,var(--ec-fg)_6%,transparent)]'
+              "
+              @click="onSelectServerAgent(item)"
+            >
+              <span
+                class="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-medium text-white"
+                :style="{ background: colorOf(item.name) }"
+              >
+                {{ initial(item.name) }}
+              </span>
+              <span class="min-w-0">
+                <span class="flex items-baseline gap-1.5">
+                  <span class="truncate text-sm">{{ item.name }}</span>
+                  <span
+                    v-if="item.isDefault"
+                    class="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--ec-accent)_18%,transparent)] px-1.5 text-[11px] text-[var(--ec-accent)]"
+                    >默认</span
+                  >
+                  <span
+                    v-else-if="item.isGlobal"
+                    class="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--ec-fg)_10%,transparent)] px-1.5 text-[11px] text-[var(--ec-fg-muted)]"
+                    >全局</span
+                  >
+                </span>
+                <span class="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--ec-fg-muted)]">
+                  {{ item.description || '暂无简介' }}
+                </span>
+              </span>
+            </button>
+          </div>
+          <p v-if="shownAgents.length === 0" class="py-3 text-xs text-[var(--ec-fg-muted)]">
+            {{
+              query.trim()
+                ? '没有匹配的智能体'
+                : agents.length
+                  ? '没有其他服务器智能体'
+                  : '登录后显示服务器上的智能体'
+            }}
+          </p>
+          <p
+            v-for="note in toolNotes.slice(0, 3)"
+            :key="note"
+            class="mt-4 text-xs leading-5 text-[var(--ec-attention)]"
+          >
+            {{ note }}
+          </p>
+        </template>
+      </div>
+    </section>
+
     <InstallPackagePanel
       :show="installOpen"
       :busy="packageBusy"
       :error="installError"
       @close="closeInstall"
       @files="onInstallFiles"
+    />
+    <PackageUiDialog
+      :show="uiPkg != null"
+      :pkg="uiPkg"
+      @update:show="onUiShow"
+      @changed="onPackageEnvSaved"
     />
   </div>
 </template>

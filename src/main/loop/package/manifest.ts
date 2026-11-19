@@ -2,25 +2,10 @@ import { parse } from 'yaml'
 import { compareVersions, parseVersion } from './version'
 
 const idPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/
-const envNamePattern = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const maxSteps = 999
-const maxEnvColumns = 16
 
-export interface ManifestEnvItem {
-  name: string
-  label: string
-  secret: boolean
-  required: boolean
-}
-
-export interface ManifestEnv {
-  name: string
-  label: string
-  secret: boolean
-  required: boolean
-  type: '' | 'list'
-  items: ManifestEnvItem[]
-}
+/** 系统提示词文件名固定为包根的 prompt.md，不在 manifest.yaml 里声明。 */
+export const PROMPT_FILE = 'prompt.md'
 
 export interface Manifest {
   id: string
@@ -29,14 +14,20 @@ export interface Manifest {
   version: string
   author: string
   minClientVersion: string
-  systemPrompt: string
   avatar: string
   maxSteps: number
   skills: string[]
-  env: ManifestEnv[]
 }
 
-/** 解析并校验 manifest.yaml。字段与 chengzi .cpk 清单对齐。 */
+/**
+ * 解析并校验 manifest.yaml。字段与 chengzi .cpk 清单对齐。
+ *
+ * 清单不再声明 env：宿主不认识插件的配置项，界面和字段由包里的
+ * ui/index.html 自己决定。老包里写着的 env: 会被忽略，不报错。
+ *
+ * 清单也不再声明 systemPrompt：提示词固定读包根的 prompt.md。
+ * 老包里写着的 systemPrompt: 会被忽略，不报错。
+ */
 export function parseManifest(text: string): Manifest {
   let raw: unknown
   try {
@@ -56,11 +47,9 @@ export function parseManifest(text: string): Manifest {
     version: textOf(record.version),
     author: textOf(record.author),
     minClientVersion: textOf(record.minClientVersion),
-    systemPrompt: textOf(record.systemPrompt),
     avatar: textOf(record.avatar),
     maxSteps: numberOf(record.maxSteps),
-    skills: stringList(record.skills),
-    env: readEnv(record.env)
+    skills: stringList(record.skills)
   }
   validateManifest(manifest)
   return manifest
@@ -88,8 +77,6 @@ function validateManifest(manifest: Manifest): void {
       throw new Error(`manifest: minClientVersion 无效: ${message}`, { cause: err })
     }
   }
-  if (!manifest.systemPrompt) throw new Error('manifest: systemPrompt 不能为空')
-  assertRelPath(manifest.systemPrompt, 'systemPrompt')
   if (manifest.avatar) assertRelPath(manifest.avatar, 'avatar')
   if (manifest.maxSteps < 0 || manifest.maxSteps > maxSteps) {
     throw new Error(`manifest: maxSteps 需在 0-${maxSteps} 之间`)
@@ -102,12 +89,6 @@ function validateManifest(manifest: Manifest): void {
     if (seenSkills.has(skill)) throw new Error(`manifest: 技能目录重复: ${skill}`)
     seenSkills.add(skill)
   }
-  const seenEnv = new Set<string>()
-  for (const item of manifest.env) {
-    const key = item.name.toUpperCase()
-    if (seenEnv.has(key)) throw new Error(`manifest: env.name 重复: ${item.name}`)
-    seenEnv.add(key)
-  }
 }
 
 export function assertClientVersion(minClientVersion: string, current: string): void {
@@ -115,116 +96,6 @@ export function assertClientVersion(minClientVersion: string, current: string): 
   if (compareVersions(current, minClientVersion) < 0) {
     throw new Error(`该插件要求客户端版本 ≥ ${minClientVersion}（当前 ${current}）`)
   }
-}
-
-/** 校验用户填写的环境变量，返回按清单过滤后的值。 */
-export function normalizeEnvValues(
-  manifest: Manifest,
-  values: Record<string, string>
-): Record<string, string> {
-  const next: Record<string, string> = {}
-  for (const field of manifest.env) {
-    const value = (values[field.name] ?? '').replace(/\0/g, '')
-    if (field.type === 'list') validateListValue(field, value)
-    else if (field.required && !value.trim()) {
-      throw new Error(`请填写${field.label || field.name}`)
-    }
-    next[field.name] = value
-  }
-  return next
-}
-
-export function envReady(manifest: Manifest, values: Record<string, string>): boolean {
-  try {
-    normalizeEnvValues(manifest, values)
-    return true
-  } catch {
-    return false
-  }
-}
-
-function validateListValue(field: ManifestEnv, value: string): void {
-  const rows = value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-  if (rows.length === 0) {
-    if (field.required) throw new Error(`请填写${field.label || field.name}`)
-    return
-  }
-  rows.forEach((line, index) => {
-    const cells = line.split('|').map((cell) => cell.trim())
-    field.items.forEach((column, columnIndex) => {
-      const cell = columnIndex < cells.length ? cells[columnIndex] : ''
-      if (column.required && !cell) {
-        throw new Error(`第 ${index + 1} 行请填写${column.label || column.name}`)
-      }
-    })
-  })
-}
-
-function readEnv(value: unknown): ManifestEnv[] {
-  if (value == null) return []
-  if (!Array.isArray(value)) throw new Error('manifest: env 必须是列表')
-  return value.map((item) => readEnvItem(item))
-}
-
-function readEnvItem(value: unknown): ManifestEnv {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('manifest: env 项必须是映射')
-  }
-  const record = value as Record<string, unknown>
-  const name = textOf(record.name)
-  if (!envNamePattern.test(name)) throw new Error(`manifest: env.name 无效: ${name}`)
-  if (name.toUpperCase().startsWith('EVERYCODE_') || name.toUpperCase().startsWith('CHENGZI_')) {
-    throw new Error(`manifest: env.name 不能使用保留前缀: ${name}`)
-  }
-  const label = textOf(record.label)
-  if ([...label].length > 64) throw new Error('manifest: env.label 不能超过 64 字')
-  const typeText = textOf(record.type).toLowerCase()
-  const type = typeText === 'list' ? 'list' : typeText === '' || typeText === 'string' ? '' : null
-  if (type === null)
-    throw new Error(`manifest: env.type 无效（仅支持 string 或 list）: ${typeText}`)
-  const items = readEnvColumns(name, record.items, type === 'list')
-  return {
-    name,
-    label,
-    secret: type === 'list' ? false : boolOf(record.secret),
-    required: boolOf(record.required),
-    type,
-    items
-  }
-}
-
-function readEnvColumns(envName: string, value: unknown, isList: boolean): ManifestEnvItem[] {
-  if (!isList) {
-    if (value != null) throw new Error(`manifest: env ${envName} 为 string 时不能声明 items`)
-    return []
-  }
-  if (!Array.isArray(value) || value.length === 0) {
-    throw new Error(`manifest: env ${envName} 为 list 时必须声明 items`)
-  }
-  if (value.length > maxEnvColumns) {
-    throw new Error(`manifest: env ${envName} 的 items 不能超过 ${maxEnvColumns} 列`)
-  }
-  const seen = new Set<string>()
-  return value.map((item, index) => {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      throw new Error(`manifest: env ${envName} 的 items[${index}] 无效`)
-    }
-    const record = item as Record<string, unknown>
-    const name = textOf(record.name)
-    if (!envNamePattern.test(name)) {
-      throw new Error(`manifest: env ${envName} 的 items[${index}].name 无效`)
-    }
-    const key = name.toUpperCase()
-    if (seen.has(key)) throw new Error(`manifest: env ${envName} 的 items.name 重复: ${name}`)
-    seen.add(key)
-    const label = textOf(record.label)
-    if ([...label].length > 64)
-      throw new Error(`manifest: env ${envName} 的 items.label 不能超过 64 字`)
-    return { name, label, secret: boolOf(record.secret), required: boolOf(record.required) }
-  })
 }
 
 function assertRelPath(value: string, label: string): void {
@@ -253,8 +124,4 @@ function numberOf(value: unknown): number {
   const parsed = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(parsed)) throw new Error('manifest: maxSteps 无效')
   return parsed
-}
-
-function boolOf(value: unknown): boolean {
-  return value === true
 }

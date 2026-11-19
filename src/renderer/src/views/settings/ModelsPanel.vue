@@ -524,7 +524,7 @@ function removeModel(item: LlmModel): void {
           :class="
             item.key === selectedRow?.key
               ? 'border-transparent bg-[color-mix(in_srgb,var(--ec-accent)_16%,transparent)]'
-              : 'border-[var(--ec-border)] bg-[var(--ec-canvas)]'
+              : 'border-[var(--ec-border)] bg-[var(--ec-canvas)] hover:border-[var(--border-strong)]'
           "
         >
           <button
@@ -546,7 +546,7 @@ function removeModel(item: LlmModel): void {
         <li>
           <button
             type="button"
-            class="flex w-full items-center gap-2.5 rounded-xl border border-dashed border-[var(--border-strong)] px-3 py-2.5 text-left text-sm font-medium"
+            class="flex w-full items-center gap-2.5 rounded-xl border border-dashed border-[var(--border-strong)] px-3 py-2.5 text-left text-sm font-medium hover:bg-[var(--surface-hover)]"
             @click="openCustom()"
           >
             <span
@@ -644,7 +644,7 @@ function removeModel(item: LlmModel): void {
       <div class="mt-3.5 flex min-w-0 items-center gap-3">
         <button
           type="button"
-          class="inline-flex shrink-0 items-center gap-1.5 rounded-[10px] border border-[var(--border-strong)] bg-[var(--ec-canvas)] px-3.5 py-2 text-[13px] disabled:opacity-60"
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-[10px] border border-[var(--border-strong)] bg-[var(--ec-canvas)] px-3.5 py-2 text-[13px] hover:bg-[var(--surface-hover)] disabled:opacity-60"
           :disabled="currentTest?.testing || (!!selected && !selected.editable)"
           @click="testProvider"
         >
@@ -671,7 +671,7 @@ function removeModel(item: LlmModel): void {
         <button
           v-if="formEditable"
           type="button"
-          class="inline-flex items-center gap-1 px-0.5 text-[13px] text-[var(--ec-accent)]"
+          class="inline-flex items-center gap-1 px-0.5 text-[13px] text-[var(--ec-accent)] hover:underline"
           @click="openModelDialog()"
         >
           <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">

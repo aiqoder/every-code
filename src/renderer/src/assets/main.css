@@ -48,6 +48,10 @@ html[data-theme='github-dark'] {
   --radius-lg: 16px;
   --shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
   --ec-nav: #09090b;
+  /* 三栏层级：图标栏最暗 → 列表 → 正文最亮 */
+  --ec-rail: #08080a;
+  --ec-rail-active: rgba(255, 255, 255, 0.1);
+  --ec-list: #0f0f12;
 }
 
 html[data-theme='github-light'] {
@@ -85,6 +89,9 @@ html[data-theme='github-light'] {
   --radius-lg: 16px;
   --shadow: 0 8px 28px rgba(17, 17, 19, 0.08);
   --ec-nav: #f7f7f7;
+  --ec-rail: #ececee;
+  --ec-rail-active: rgba(17, 17, 19, 0.08);
+  --ec-list: #f7f7f8;
 }
 
 :root {
@@ -141,12 +148,11 @@ summary:disabled {
   cursor: not-allowed;
 }
 
-button:not(:disabled):hover,
-summary:hover,
-label:has(input[type='checkbox']):hover,
-label:has(input[type='radio']):hover {
-  background-image: linear-gradient(var(--surface-hover), var(--surface-hover));
-}
+/*
+ * 悬停只由承载元素自己声明。
+ * 这里不提供 button/summary/label 的全局 hover：
+ * 行/卡片外层已经做了悬停高亮，内层控件再加一层就会叠出双重悬停。
+ */
 
 .select-text {
   user-select: text;
@@ -193,5 +199,11 @@ html[data-theme='github-light'] .ec-nav .conv-active {
 
 .ec-stage {
   background-color: var(--ec-canvas-subtle);
+  color: var(--ec-fg);
+}
+
+/* 三栏中的二级列表底：比正文暗一档，比图标栏亮一档 */
+.ec-list {
+  background-color: var(--ec-list);
   color: var(--ec-fg);
 }

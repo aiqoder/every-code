@@ -8,6 +8,8 @@ export async function syncInstalledPackages(): Promise<{ changed: boolean; error
   let changed = false
   let error = ''
   for (const pkg of packages) {
+    // 随软件自带的内置包只提供工具实现；对应的智能体由管理员在服务端配置，不再登记。
+    if (pkg.builtin) continue
     try {
       const remoteId = await syncPackageAgent(pkg)
       changed = true

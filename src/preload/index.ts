@@ -1,57 +1,77 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
-import type { LoopAgentHome, LoopInventory, LoopMessage, LoopPackage } from '../shared/loop'
 import type {
-  ScheduleDraft,
-  ScheduleFire,
-  ScheduleRun,
-  ScheduleRunPatch,
-  ScheduleState,
-  ScheduledTask
-} from '../shared/schedule'
+  LoopAgentHome,
+  LoopInventory,
+  LoopMessage,
+  LoopPackage,
+  LoopProxyFrame,
+  WorkspaceEntry
+} from '../shared/loop'
 import type { UpdateCheckResult, UpdateStatus } from '../shared/updater'
+import type { LegacyScheduleRead } from '../shared/schedule'
 
 const api = {
   loop: {
     dispatch: (message: LoopMessage): Promise<LoopMessage> =>
       ipcRenderer.invoke('loop:dispatch', message),
+    /**
+     * 代发一次隧道 HTTP 请求。帧经 onHttpProxyFrame 逐条回传，
+     * done 为 true 时表示本次调用结束。返回 promise 只表示请求已开始。
+     */
+    startHttpProxy: (
+      key: string,
+      payload: { url: string; method: string; headers?: Record<string, string>; body?: string }
+    ): Promise<void> => ipcRenderer.invoke('loop:http-proxy-start', key, payload),
+    cancelHttpProxy: (key: string): void => ipcRenderer.send('loop:http-proxy-cancel', key),
+    onHttpProxyFrame: (
+      cb: (key: string, frame: LoopProxyFrame | null, done: boolean) => void
+    ): (() => void) => {
+      const listener = (
+        _event: IpcRendererEvent,
+        key: string,
+        frame: LoopProxyFrame | null,
+        done: boolean
+      ): void => {
+        cb(key, frame, done)
+      }
+      ipcRenderer.on('loop:http-proxy-frame', listener)
+      return () => {
+        ipcRenderer.removeListener('loop:http-proxy-frame', listener)
+      }
+    },
     getWorkspace: (): Promise<string> => ipcRenderer.invoke('loop:get-workspace'),
+    defaultWorkspace: (): Promise<string> => ipcRenderer.invoke('loop:default-workspace'),
+    listWorkspaceEntries: (): Promise<WorkspaceEntry[]> =>
+      ipcRenderer.invoke('loop:list-workspace-entries'),
     setWorkspace: (path: string): Promise<string> => ipcRenderer.invoke('loop:set-workspace', path),
-    pickWorkspace: (): Promise<string> => ipcRenderer.invoke('loop:pick-workspace'),
+    setWorkspaceName: (path: string, name: string): Promise<WorkspaceEntry[]> =>
+      ipcRenderer.invoke('loop:set-workspace-name', path, name),
+    clearWorkspace: (): Promise<void> => ipcRenderer.invoke('loop:clear-workspace'),
+    pickDirectory: (): Promise<string> => ipcRenderer.invoke('loop:pick-directory'),
+    isDirectory: (path: string): Promise<boolean> => ipcRenderer.invoke('loop:is-directory', path),
     listInventory: (): Promise<LoopInventory> => ipcRenderer.invoke('loop:list-inventory'),
     listAgentHome: (): Promise<LoopAgentHome> => ipcRenderer.invoke('loop:list-agent-home'),
     installPackage: (filePath?: string): Promise<LoopPackage | null> =>
       ipcRenderer.invoke('loop:install-package', filePath),
     uninstallPackage: (id: string): Promise<void> =>
       ipcRenderer.invoke('loop:uninstall-package', id),
+    getPackageEnv: (id: string): Promise<Record<string, string>> =>
+      ipcRenderer.invoke('loop:package-env-get', id),
     savePackageEnv: (id: string, values: Record<string, string>): Promise<LoopPackage> =>
       ipcRenderer.invoke('loop:save-package-env', id, values),
+    clearPackageEnv: (id: string): Promise<LoopPackage> =>
+      ipcRenderer.invoke('loop:clear-package-env', id),
     setPackageRemoteId: (id: string, remoteId: number): Promise<LoopPackage> =>
       ipcRenderer.invoke('loop:set-package-remote', id, remoteId),
     openToolsDir: (): Promise<void> => ipcRenderer.invoke('loop:open-tools-dir')
   },
-  schedule: {
-    state: (): Promise<ScheduleState> => ipcRenderer.invoke('schedule:state'),
-    save: (draft: ScheduleDraft): Promise<ScheduledTask> =>
-      ipcRenderer.invoke('schedule:save', draft),
-    remove: (ids: string[]): Promise<void> => ipcRenderer.invoke('schedule:remove', ids),
-    setEnabled: (id: string, enabled: boolean): Promise<ScheduledTask> =>
-      ipcRenderer.invoke('schedule:enabled', id, enabled),
-    tick: (): Promise<ScheduleFire[]> => ipcRenderer.invoke('schedule:tick'),
-    run: (id: string): Promise<ScheduleFire> => ipcRenderer.invoke('schedule:run', id),
-    finish: (runId: string, patch: ScheduleRunPatch): Promise<ScheduleRun> =>
-      ipcRenderer.invoke('schedule:finish', runId, patch),
-    reap: (): Promise<void> => ipcRenderer.invoke('schedule:reap'),
-    removeRuns: (ids: string[]): Promise<void> => ipcRenderer.invoke('schedule:remove-runs', ids),
-    archiveRuns: (ids: string[], archived: boolean): Promise<void> =>
-      ipcRenderer.invoke('schedule:archive-runs', ids, archived),
-    getNotify: (): Promise<boolean> => ipcRenderer.invoke('schedule:notify'),
-    setNotify: (value: boolean): Promise<boolean> =>
-      ipcRenderer.invoke('schedule:set-notify', value),
-    pickDirectory: (): Promise<string> => ipcRenderer.invoke('schedule:pick-directory')
-  },
   files: {
     pathForFile: (file: File): string => webUtils.getPathForFile(file)
+  },
+  schedule: {
+    /** 只读旧版本本机 schedules.json，用于一次性迁移到服务端。 */
+    legacyTasks: (): Promise<LegacyScheduleRead> => ipcRenderer.invoke('schedule:legacy-tasks')
   },
   updater: {
     version: (): Promise<string> => ipcRenderer.invoke('updater:version'),

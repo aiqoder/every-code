@@ -42,6 +42,8 @@ export const scheduleTemplates: ScheduleTemplate[] = [
 export function draftFromTemplate(
   template: ScheduleTemplate,
   extras: {
+    kind?: ScheduleDraft['kind']
+    workspaceId?: number
     agentId: string
     agentName: string
     modelId: number | null
@@ -49,6 +51,8 @@ export function draftFromTemplate(
   }
 ): ScheduleDraft {
   const draft = blankDraft()
+  draft.kind = extras.kind || 'scheduled'
+  if (extras.workspaceId !== undefined) draft.workspaceId = extras.workspaceId
   draft.name = template.name
   draft.prompt = template.prompt
   draft.agentId = extras.agentId

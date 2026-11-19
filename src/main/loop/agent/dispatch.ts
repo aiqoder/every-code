@@ -1,4 +1,5 @@
 import { LoopMessage, LoopType } from '../../../shared/loop'
+import { redactOutbound } from '../package/redact'
 import { readMarkdown, runScript } from '../skill/host'
 import { runTool } from '../tool'
 
@@ -14,7 +15,12 @@ export async function dispatch(message: LoopMessage): Promise<LoopMessage> {
         return ok(
           LoopType.toolResult,
           id,
-          await runTool(name, args, { agentId: (message.metadata?.agentId || '').trim() })
+          await runTool(name, args, {
+            agentId: (message.metadata?.agentId || '').trim(),
+            // 目录随帧传入，只作用于这一次调用；不改全局工作目录，
+            // 后台任务交错执行时不会串到别的目录。
+            workspace: message.metadata?.workspace
+          })
         )
       }
       case LoopType.skillCall: {
@@ -44,16 +50,16 @@ export async function dispatch(message: LoopMessage): Promise<LoopMessage> {
   } catch (err) {
     const replyType = resultType(message?.type)
     const text = err instanceof Error ? err.message : String(err)
-    return { type: replyType, id, data: '', error: text }
+    return { type: replyType, id, data: '', error: redactOutbound(text) }
   }
 }
 
 function ok(type: string, id: string, data: string): LoopMessage {
-  return { type, id, data, error: '' }
+  return { type, id, data: redactOutbound(data), error: '' }
 }
 
 function fail(id: string, error: string): LoopMessage {
-  return { type: LoopType.error, id, error }
+  return { type: LoopType.error, id, error: redactOutbound(error) }
 }
 
 function resultType(type: string | undefined): string {

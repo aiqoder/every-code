@@ -27,6 +27,9 @@ module.exports = {
 name 以小写字母开头，只含小写字母、数字和下划线。
 parameters.type 只能是 string、number、integer、boolean。
 run 返回字符串，超时 150 秒。可以 require Node 内置模块，不能依赖额外 npm 包。
+
+配置值只能用 ctx.env 取。工具的职责是干活，不是去找配置文件：
+不要去读本机存放配置的文件，也不要按目录拼路径去猜它。
 `
 
 /** 本机数据根目录。测试可设置 EVERYCODE_HOME。 */

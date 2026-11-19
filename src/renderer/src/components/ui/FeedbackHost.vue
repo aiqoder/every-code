@@ -109,6 +109,10 @@ async function confirm(): Promise<void> {
   cursor: pointer;
 }
 
+.toast:hover {
+  filter: brightness(1.12);
+}
+
 .toast.success {
   border-color: color-mix(in srgb, var(--success) 50%, var(--border));
   background: color-mix(in srgb, var(--success) 14%, var(--bg-elevated));

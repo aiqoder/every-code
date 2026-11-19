@@ -3,12 +3,44 @@ import { existsSync, readFileSync, readdirSync, renameSync, rmSync, mkdirSync } 
 import { join, extname, resolve } from 'path'
 import type { LoopPackage } from '../../../shared/loop'
 import { assertJsToolFile } from '../tool/jsTool'
-import { assertClientVersion, parseManifest, type Manifest } from './manifest'
+import { assertClientVersion, parseManifest, PROMPT_FILE, type Manifest } from './manifest'
+import { readEnv } from './envFile'
 import { packageDir, packagesRoot } from './paths'
-import { findRecord, removeRecord, saveRecordEnv, setRecordRemoteId, upsertRecord } from './store'
+import {
+  clearRecordEnv,
+  findRecord,
+  removeRecord,
+  saveRecordEnv,
+  setRecordRemoteId,
+  upsertRecord
+} from './store'
 import { packageView } from './view'
 import { extractPackage, readPackageZip, zipText } from './zip'
 import { compareVersions } from './version'
+
+const maxUiBytes = 8 * 1024 * 1024
+const uiTypes = new Set([
+  'html',
+  'htm',
+  'css',
+  'js',
+  'mjs',
+  'json',
+  'map',
+  'txt',
+  'svg',
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'ico',
+  'woff',
+  'woff2',
+  'ttf',
+  'otf',
+  'wasm'
+])
 
 /** 安装或升级 .cpk / .agent。reserved 是已占用的工具名，插件不能再用。 */
 export function installPackageFile(filePath: string, reserved: Iterable<string>): LoopPackage {
@@ -18,16 +50,17 @@ export function installPackageFile(filePath: string, reserved: Iterable<string>)
   const files = readPackageZip(readFileSync(target))
   const manifest = parseManifest(zipText(files, 'manifest.yaml'))
   assertClientVersion(manifest.minClientVersion, clientVersion())
-  if (!files.has(manifest.systemPrompt)) {
-    throw new Error(`包内缺少系统提示词文件: ${manifest.systemPrompt}`)
-  }
-  if (manifest.avatar && !files.has(manifest.avatar)) {
-    throw new Error(`包内缺少头像文件: ${manifest.avatar}`)
+  if (!files.has(PROMPT_FILE)) {
+    throw new Error(`包内缺少系统提示词文件: ${PROMPT_FILE}`)
   }
   assertSkills(files, manifest)
-  assertToolPaths(files)
+  assertToolPaths()
+  assertUi(files)
 
   const previous = findRecord(manifest.id)
+  if (previous?.builtin) {
+    throw new Error(`「${previous.id}」是软件内置智能体，随软件升级，不能用安装包覆盖`)
+  }
   if (previous && compareVersions(manifest.version, previous.version) < 0) {
     throw new Error(`已安装更高版本 ${previous.version}，不允许回退到 ${manifest.version}`)
   }
@@ -52,9 +85,9 @@ export function installPackageFile(filePath: string, reserved: Iterable<string>)
     id: manifest.id,
     version: manifest.version,
     remoteId: previous?.remoteId ?? null,
-    env: keepEnv(previous?.env, manifest),
     installedAt: previous?.installedAt || now,
-    updatedAt: now
+    updatedAt: now,
+    builtin: false
   })
   const view = packageView(manifest.id)
   if (!view) throw new Error('安装后没有读到插件')
@@ -63,17 +96,29 @@ export function installPackageFile(filePath: string, reserved: Iterable<string>)
 
 export function uninstallInstalledPackage(id: string): void {
   const trimmed = id.trim()
-  const removed = removeRecord(trimmed)
-  if (!removed) throw new Error('插件未安装')
+  const record = findRecord(trimmed)
+  if (!record) throw new Error('插件未安装')
+  if (record.builtin) throw new Error('内置智能体不能卸载')
+  removeRecord(trimmed)
   rmSync(join(packagesRoot(), trimmed), { recursive: true, force: true })
 }
 
+/** 配置界面的插件读自己的值。除了这个入口，宿主不会把明文下发到渲染进程。 */
+export function installedEnv(id: string): Record<string, string> {
+  const record = findRecord(id.trim())
+  if (!record) throw new Error('插件未安装')
+  return readEnv(record.id)
+}
+
 export function saveInstalledEnv(id: string, values: Record<string, unknown>): LoopPackage {
-  const clean: Record<string, string> = {}
-  for (const [key, value] of Object.entries(values || {})) {
-    clean[key] = value == null ? '' : String(value)
-  }
-  const record = saveRecordEnv(id.trim(), clean)
+  const record = saveRecordEnv(id.trim(), values || {})
+  const view = packageView(record.id)
+  if (!view) throw new Error('插件未安装')
+  return view
+}
+
+export function clearInstalledEnv(id: string): LoopPackage {
+  const record = clearRecordEnv(id.trim())
   const view = packageView(record.id)
   if (!view) throw new Error('插件未安装')
   return view
@@ -104,13 +149,31 @@ function discoveredSkills(files: Map<string, Uint8Array>): string[] {
   return [...found]
 }
 
-function assertToolPaths(files: Map<string, Uint8Array>): void {
-  for (const name of files.keys()) {
-    if (!name.startsWith('tools/')) continue
-    const rest = name.slice('tools/'.length)
-    if (!rest || rest.includes('/')) throw new Error(`工具文件必须直接放在 tools/ 下: ${name}`)
-    if (!rest.endsWith('.js')) throw new Error(`工具只能使用 .js 文件定义: ${name}`)
+function assertToolPaths(): void {
+  // tools/ 下只识别根目录的 .js 工具文件，子目录（如 tools/lib/）与非 .js 文件一律忽略。
+}
+
+/**
+ * 配置界面约定：包内 ui/index.html 是入口，其余文件都是它引用的静态资源。
+ * 只允许相对路径，宿主通过 ecpkg:// 协议按需读取，不执行任何包内代码在主进程。
+ */
+function assertUi(files: Map<string, Uint8Array>): void {
+  let total = 0
+  let hasUi = false
+  for (const [name, bytes] of files) {
+    if (name !== 'ui' && !name.startsWith('ui/')) continue
+    hasUi = true
+    total += bytes.byteLength
+    if (name.endsWith('/')) continue
+    const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
+    if (name.lastIndexOf('.') <= name.lastIndexOf('/')) {
+      throw new Error(`ui 目录里不能有没后缀的文件: ${name}`)
+    }
+    if (!uiTypes.has(ext)) throw new Error(`ui 目录不支持 .${ext} 文件: ${name}`)
   }
+  if (!hasUi) return
+  if (total > maxUiBytes) throw new Error('ui 目录超过 8MB')
+  if (!files.has('ui/index.html')) throw new Error('包内有 ui 目录时必须提供 ui/index.html')
 }
 
 function assertToolModules(dir: string, reserved: Set<string>): void {
@@ -119,11 +182,9 @@ function assertToolModules(dir: string, reserved: Set<string>): void {
     a.name.localeCompare(b.name, 'zh')
   )
   for (const entry of entries) {
-    if (entry.name === '.DS_Store') continue
-    if (!entry.isFile() || !entry.name.endsWith('.js')) {
-      throw new Error(`工具只能使用 .js 文件定义: tools/${entry.name}`)
-    }
+    if (!entry.isFile() || !entry.name.endsWith('.js')) continue
     const name = assertJsToolFile(join(dir, entry.name), reserved)
+    if (name === null) continue
     reserved.add(name)
   }
 }
@@ -134,15 +195,6 @@ function removeOtherVersions(id: string, version: string): void {
     if (name === version || name.startsWith('.')) continue
     rmSync(join(root, name), { recursive: true, force: true })
   }
-}
-
-function keepEnv(
-  prev: Record<string, string> | undefined,
-  manifest: Manifest
-): Record<string, string> {
-  const env: Record<string, string> = {}
-  for (const field of manifest.env) env[field.name] = prev?.[field.name] ?? ''
-  return env
 }
 
 const localRequire = createRequire(import.meta.url)

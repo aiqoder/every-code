@@ -316,7 +316,7 @@ async function submit(): Promise<void> {
           </div>
           <button
             type="button"
-            class="justify-self-start rounded-md border border-[var(--ec-border)] px-2 py-1 text-xs text-[var(--ec-fg-muted)]"
+            class="justify-self-start rounded-md border border-[var(--ec-border)] px-2 py-1 text-xs text-[var(--ec-fg-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ec-fg)]"
             @click="addReasoningOption"
           >
             追加选项

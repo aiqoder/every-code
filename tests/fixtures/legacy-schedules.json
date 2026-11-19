@@ -1,0 +1,110 @@
+{
+  "tasks": [
+    {
+      "id": "legacy-ok-weekly",
+      "name": "每周工作周报",
+      "prompt": "根据本周改动生成周报",
+      "agentId": "coding-agent",
+      "agentName": "编程助手",
+      "modelId": 12,
+      "workspace": "/Users/mock/EveryBuddy",
+      "rule": {
+        "repeat": "weekly",
+        "intervalMinutes": 60,
+        "time": "17:00",
+        "onceAt": "",
+        "weekdays": [5],
+        "monthDays": [1],
+        "month": 1,
+        "day": 1,
+        "startDate": "",
+        "endDate": ""
+      },
+      "enabled": true,
+      "anchorDate": "",
+      "createdAt": "2025-10-01T02:00:00.000Z",
+      "updatedAt": "2025-10-02T02:00:00.000Z",
+      "nextRunAt": "2025-10-03T09:00:00.000Z",
+      "lastRunAt": "2025-10-02T09:00:00.000Z",
+      "lastStatus": "success",
+      "lastError": ""
+    },
+    {
+      "id": "legacy-daily",
+      "name": "每日资讯",
+      "prompt": "汇总今天的行业新闻",
+      "agentId": "coding-agent",
+      "agentName": "编程助手",
+      "modelId": null,
+      "workspace": "/Users/mock/EveryBuddy/",
+      "rule": {
+        "repeat": "daily",
+        "intervalMinutes": 60,
+        "time": "08:30",
+        "onceAt": "",
+        "weekdays": [],
+        "monthDays": [],
+        "month": 1,
+        "day": 1,
+        "startDate": "",
+        "endDate": ""
+      },
+      "enabled": false,
+      "anchorDate": "",
+      "createdAt": "2025-09-01T00:00:00.000Z",
+      "updatedAt": "2025-09-02T00:00:00.000Z",
+      "nextRunAt": null,
+      "lastRunAt": null,
+      "lastStatus": "failed",
+      "lastError": "错过执行时间"
+    },
+    { "name": "没有 id 的脏任务", "prompt": "x", "rule": { "repeat": "daily" } },
+    {
+      "id": "legacy-bad-rule",
+      "name": "规则无法识别",
+      "prompt": "x",
+      "agentId": "coding-agent",
+      "workspace": "/Users/mock/EveryBuddy",
+      "rule": { "repeat": "sometimes", "time": "10:00" }
+    },
+    {
+      "id": "legacy-clamped",
+      "name": "字段越界",
+      "prompt": "x",
+      "agentId": "coding-agent",
+      "agentName": 42,
+      "modelId": 0,
+      "workspace": "/Users/mock/other",
+      "rule": {
+        "repeat": "monthly",
+        "intervalMinutes": 1,
+        "time": "25:99",
+        "weekdays": [0, 1, 9, "3"],
+        "monthDays": [0, 31, 40],
+        "month": 99,
+        "day": -3,
+        "startDate": "2025-01-01",
+        "endDate": "2025-12-31"
+      },
+      "enabled": "yes",
+      "lastStatus": "unknown"
+    }
+  ],
+  "runs": [
+    {
+      "id": "run-1",
+      "taskId": "legacy-ok-weekly",
+      "status": "success",
+      "trigger": "schedule",
+      "startedAt": "2025-10-02T09:00:00.000Z"
+    },
+    {
+      "id": "run-2",
+      "taskId": "legacy-daily",
+      "status": "failed",
+      "trigger": "manual",
+      "startedAt": "2025-10-02T10:00:00.000Z"
+    }
+  ],
+  "notify": true
+}

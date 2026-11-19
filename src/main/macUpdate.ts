@@ -45,7 +45,7 @@ function currentAppBundle(): string {
   const bundle = resolve(app.getPath('exe'), '..', '..', '..')
   if (!bundle.endsWith('.app')) throw new Error('无法定位当前应用')
   if (bundle.includes(`${sep}AppTranslocation${sep}`)) {
-    throw new Error('请先把 Every Code 拖到「应用程序」文件夹，再安装更新')
+    throw new Error('请先把 Every Buddy 拖到「应用程序」文件夹，再安装更新')
   }
   return bundle
 }
@@ -57,7 +57,7 @@ async function run(command: string, args: string[]): Promise<void> {
     const stderr =
       error && typeof error === 'object' && 'stderr' in error ? String(error.stderr).trim() : ''
     const message = error instanceof Error ? error.message : '命令失败'
-    throw new Error(stderr || message)
+    throw new Error(stderr || message, { cause: error })
   }
 }
 
@@ -72,7 +72,7 @@ async function stageApp(zipPath: string): Promise<string> {
       await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', staged])
     } catch (error) {
       const message = error instanceof Error ? error.message : '签名无效'
-      throw new Error(`更新包签名无效：${message}`)
+      throw new Error(`更新包签名无效：${message}`, { cause: error })
     }
     return staged
   } catch (error) {
@@ -130,7 +130,7 @@ export async function installDownloadedMacApp(): Promise<void> {
     try {
       await access(resolve(bundle, '..'), constants.W_OK)
     } catch {
-      throw new Error('没有权限替换当前应用。请把 Every Code 移到「应用程序」文件夹后再更新')
+      throw new Error('没有权限替换当前应用。请把 Every Buddy 移到「应用程序」文件夹后再更新')
     }
     const staged = await stageApp(await newestZip(updaterPendingDir()))
     await scheduleSwap(bundle, staged)

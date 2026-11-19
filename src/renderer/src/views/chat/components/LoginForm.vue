@@ -60,7 +60,7 @@ function onSubmit(): void {
 
 <template>
   <form class="w-full max-w-sm" @submit.prevent="onSubmit">
-    <p class="text-xs tracking-[0.22em] text-[var(--ec-accent)] uppercase">Every Code</p>
+    <p class="text-xs tracking-[0.22em] text-[var(--ec-accent)] uppercase">Every Buddy</p>
     <h1 id="login-dialog-title" class="mt-3 text-2xl font-semibold tracking-tight text-[var(--ec-fg)]">
       密钥
     </h1>

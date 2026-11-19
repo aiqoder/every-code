@@ -1,0 +1,24 @@
+{
+  "finish": {
+    "manual": {
+      "status": "success",
+      "summary": "ok",
+      "hasNextRunAt": false
+    },
+    "scheduledWithNext": {
+      "status": "success",
+      "hasNextRunAt": true,
+      "nextRunAtIsEmpty": false
+    },
+    "scheduledExhausted": {
+      "status": "failed",
+      "hasNextRunAt": true,
+      "nextRunAtIsEmpty": true
+    }
+  },
+  "enable": {
+    "enabledWithNext": { "enabled": true, "hasNextRunAt": true, "nextRunAtIsEmpty": false },
+    "disabled": { "enabled": false, "hasNextRunAt": true, "nextRunAtIsEmpty": true },
+    "omitted": { "enabled": true, "hasNextRunAt": false }
+  }
+}

@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { readApiBase, readApiKey } from '@/lib/sessionConfig'
+import { triggerNetworkError } from '@/lib/networkGuard'
 
 const request = axios.create({
   timeout: 15000
@@ -32,6 +33,10 @@ request.interceptors.response.use(
   },
   (error) => {
     const msg = error?.response?.data?.msg || error?.message || '网络错误'
+    // 请求没有到达服务器（断网/超时/连接拒绝）时，弹出全局网络错误弹窗
+    if (!error?.response) {
+      triggerNetworkError(msg)
+    }
     return Promise.reject(new Error(msg))
   }
 )

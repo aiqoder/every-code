@@ -53,6 +53,10 @@ function toggle(): void {
   background: var(--accent);
 }
 
+.ui-switch:not(:disabled):hover {
+  filter: brightness(1.12);
+}
+
 .ui-switch.small {
   width: 28px;
   height: 16px;

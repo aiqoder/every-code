@@ -34,6 +34,7 @@ export const useSessionStore = defineStore('session', () => {
     const normalized = normalizeApiBase(base)
     rememberApiBase(normalized)
     saveSession(normalized, secret)
+    user.value = null
     apiBase.value = normalized
     try {
       const me = await getMe()
