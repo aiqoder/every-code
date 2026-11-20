@@ -37,6 +37,10 @@ export interface LoopToolInfo {
   name: string
   description: string
   source: LoopToolSource
+  /** source=package 时所属插件 id。 */
+  packageId?: string
+  /** source=package 时插件版本。 */
+  version?: string
 }
 
 export interface LoopSkillInfo {
@@ -78,13 +82,17 @@ export interface LoopPackage {
   remoteId: number | null
   skills: LoopPackageSkill[]
   tools: LoopPackageTool[]
+  /**
+   * 包声明选装的服务端预定义工具名（read/edit 这类）。
+   * 这些工具的实现随软件发布，不属于包，同步时只建立绑定。
+   * undefined 表示 manifest 没声明，交服务端用默认名单。
+   */
+  predefinedTools?: string[]
   /** 包内带 ui/index.html：有自定义配置界面。 */
   hasUi: boolean
   /** 本机已保存过配置值。是否填全由插件界面自己判断。 */
   configured: boolean
   installDir: string
-  /** 随软件打包的内置智能体：不能卸载、不能用安装包覆盖，随软件升级。 */
-  builtin: boolean
 }
 
 export interface LoopAgentHome {
@@ -117,8 +125,15 @@ export const LoopType = {
   httpProxyChunk: 'http_proxy_chunk',
   ping: 'ping',
   pong: 'pong',
-  error: 'error'
+  error: 'error',
+  /** 上线后与本机工具变化时上报清单，服务端据此决定暴露哪些客户端执行工具。 */
+  clientInventory: 'client_inventory'
 } as const
+
+/** 本机工具清单上报载荷。与 protocol.ClientInventoryPayload 对齐。 */
+export interface ClientInventoryPayload {
+  tools: { name: string; source?: string; packageId?: string; version?: string }[]
+}
 
 /** 服务端下发的隧道请求；body 为 base64 编码。 */
 export interface HTTPProxyRequestPayload {

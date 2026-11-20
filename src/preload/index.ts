@@ -52,8 +52,8 @@ const api = {
     isDirectory: (path: string): Promise<boolean> => ipcRenderer.invoke('loop:is-directory', path),
     listInventory: (): Promise<LoopInventory> => ipcRenderer.invoke('loop:list-inventory'),
     listAgentHome: (): Promise<LoopAgentHome> => ipcRenderer.invoke('loop:list-agent-home'),
-    installPackage: (filePath?: string): Promise<LoopPackage | null> =>
-      ipcRenderer.invoke('loop:install-package', filePath),
+    installPackage: (filePath?: string, extraReserved?: string[]): Promise<LoopPackage | null> =>
+      ipcRenderer.invoke('loop:install-package', filePath, extraReserved),
     uninstallPackage: (id: string): Promise<void> =>
       ipcRenderer.invoke('loop:uninstall-package', id),
     getPackageEnv: (id: string): Promise<Record<string, string>> =>
@@ -64,6 +64,8 @@ const api = {
       ipcRenderer.invoke('loop:clear-package-env', id),
     setPackageRemoteId: (id: string, remoteId: number): Promise<LoopPackage> =>
       ipcRenderer.invoke('loop:set-package-remote', id, remoteId),
+    setPackagePredefinedTools: (id: string, names?: string[]): Promise<LoopPackage> =>
+      ipcRenderer.invoke('loop:set-package-predefined', id, names),
     openToolsDir: (): Promise<void> => ipcRenderer.invoke('loop:open-tools-dir')
   },
   files: {

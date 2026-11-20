@@ -52,8 +52,8 @@ export function createMockApi() {
     // 第二个账号用于验证换账号后旧身份数据不会混入。
     otherUser: { id: 2, username: 'tester-2', name: 'Tester 2', role: 'admin' },
     workspaces: [
-      { id: 1, name: '空间A', description: '这是空间 A', icon: '🚀' },
-      { id: 2, name: '空间B', description: '这是空间 B', icon: '💡' }
+      { id: 1, name: '空间A', description: '这是空间 A', icon: 'rocket' },
+      { id: 2, name: '空间B', description: '这是空间 B', icon: 'bulb' }
     ],
     nextWorkspaceId: 3,
     models: [
@@ -263,7 +263,7 @@ export function createMockApi() {
         id: state.nextWorkspaceId++,
         name: String(body?.name || ''),
         description: String(body?.description || ''),
-        icon: String(body?.icon || '📁')
+        icon: String(body?.icon || 'folder')
       }
       state.workspaces.push(created)
       return send(res, created)

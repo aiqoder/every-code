@@ -15,21 +15,6 @@ export interface WorkspaceInput {
   icon: string
 }
 
-export const workspaceIcons = [
-  '📁',
-  '💻',
-  '🚀',
-  '💡',
-  '🎨',
-  '📚',
-  '🔬',
-  '🌱',
-  '🎯',
-  '🏠',
-  '🛠️',
-  '✨'
-]
-
 export async function listWorkspaces(): Promise<Workspace[]> {
   const data = (await request.get('/workspaces')) as unknown as { list?: Workspace[] }
   return data.list || []

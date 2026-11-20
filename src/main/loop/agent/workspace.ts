@@ -2,6 +2,7 @@ import { app } from 'electron'
 import { basename, join, resolve } from 'path'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs'
 import type { WorkspaceEntry } from '../../../shared/loop'
+import { defaultWorkspaceDirName } from '../../channel'
 
 const fileName = 'loop-workspace.json'
 
@@ -43,9 +44,9 @@ function recordHistory(abs: string): void {
   history = [abs, ...history.filter((item) => item !== abs)]
 }
 
-/** 从未选择过工作目录时使用的系统默认目录。 */
+/** 从未选择过工作目录时使用的系统默认目录。开发版用单独的目录，不与正式版混在一起。 */
 export function defaultWorkspace(): string {
-  return resolve(join(app.getPath('home'), 'EveryBuddy'))
+  return resolve(join(app.getPath('home'), defaultWorkspaceDirName()))
 }
 
 export function getWorkspace(): string {

@@ -11,6 +11,7 @@ import {
   findRecord,
   removeRecord,
   saveRecordEnv,
+  setRecordPredefinedTools,
   setRecordRemoteId,
   upsertRecord
 } from './store'
@@ -58,9 +59,6 @@ export function installPackageFile(filePath: string, reserved: Iterable<string>)
   assertUi(files)
 
   const previous = findRecord(manifest.id)
-  if (previous?.builtin) {
-    throw new Error(`「${previous.id}」是软件内置智能体，随软件升级，不能用安装包覆盖`)
-  }
   if (previous && compareVersions(manifest.version, previous.version) < 0) {
     throw new Error(`已安装更高版本 ${previous.version}，不允许回退到 ${manifest.version}`)
   }
@@ -86,8 +84,7 @@ export function installPackageFile(filePath: string, reserved: Iterable<string>)
     version: manifest.version,
     remoteId: previous?.remoteId ?? null,
     installedAt: previous?.installedAt || now,
-    updatedAt: now,
-    builtin: false
+    updatedAt: now
   })
   const view = packageView(manifest.id)
   if (!view) throw new Error('安装后没有读到插件')
@@ -98,7 +95,6 @@ export function uninstallInstalledPackage(id: string): void {
   const trimmed = id.trim()
   const record = findRecord(trimmed)
   if (!record) throw new Error('插件未安装')
-  if (record.builtin) throw new Error('内置智能体不能卸载')
   removeRecord(trimmed)
   rmSync(join(packagesRoot(), trimmed), { recursive: true, force: true })
 }
@@ -126,6 +122,14 @@ export function clearInstalledEnv(id: string): LoopPackage {
 
 export function setInstalledRemoteId(id: string, remoteId: number): LoopPackage {
   const record = setRecordRemoteId(id.trim(), remoteId)
+  const view = packageView(record.id)
+  if (!view) throw new Error('插件未安装')
+  return view
+}
+
+/** 保存选装的服务端预定义工具。names 为 undefined 表示恢复默认。 */
+export function setInstalledPredefinedTools(id: string, names?: string[]): LoopPackage {
+  const record = setRecordPredefinedTools(id.trim(), names)
   const view = packageView(record.id)
   if (!view) throw new Error('插件未安装')
   return view

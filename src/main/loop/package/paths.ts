@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
 import { join, resolve } from 'path'
+import { localDataDirName } from '../../channel'
 
 const readmeName = 'README.txt'
 
@@ -32,11 +33,11 @@ run 返回字符串，超时 150 秒。可以 require Node 内置模块，不能
 不要去读本机存放配置的文件，也不要按目录拼路径去猜它。
 `
 
-/** 本机数据根目录。测试可设置 EVERYCODE_HOME。 */
+/** 本机数据根目录。测试可设置 EVERYCODE_HOME；开发版与正式版各用各的目录。 */
 export function dataRoot(): string {
   const override = (process.env.EVERYCODE_HOME || '').trim()
   if (override) return resolve(override)
-  return join(homedir(), '.every-code')
+  return join(homedir(), localDataDirName())
 }
 
 export function packagesRoot(): string {

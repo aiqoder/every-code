@@ -1,6 +1,13 @@
 import request from '@/utils/request'
 
-/** 与 chengzi-agent-server SaveAgentReq / ToolInput / SkillInput 对齐。PUT 会整表替换工具和技能。 */
+/**
+ * @deprecated 旧的内联保存契约，已不再被任何调用方使用。
+ *
+ * 服务端 SaveAgentReq 现在只接受 toolIds / skillIds（工具与技能是独立库条目 +
+ * 绑定关系），继续发内联 tools / skills 数组会被静默忽略，工具与技能全部丢失。
+ * 插件包同步请改用 `@/api/packages` 的 syncPackage / removePackage。
+ * 这里只保留读取与类型，写入函数已加护栏，避免误用后静默丢数据。
+ */
 
 export interface AgentHttpHeader {
   key: string
@@ -111,9 +118,10 @@ export async function getAgent(id: number): Promise<AgentDetail> {
   return normalizeAgent(data, id)
 }
 
-export async function createAgent(body: AgentSaveBody): Promise<AgentDetail> {
-  const data = (await request.post('/agents', body)) as Partial<AgentDetail> | null
-  return normalizeAgent(data, 0)
+export async function createAgent(_body: AgentSaveBody): Promise<AgentDetail> {
+  throw new Error(
+    '内联保存智能体已下线：服务端只接受 toolIds / skillIds，请改用 @/api/packages 的 syncPackage'
+  )
 }
 
 function normalizeAgent(data: Partial<AgentDetail> | null, fallbackId: number): AgentDetail {
@@ -133,8 +141,12 @@ function normalizeAgent(data: Partial<AgentDetail> | null, fallbackId: number): 
   }
 }
 
-export function updateAgent(id: number, body: AgentSaveBody): Promise<AgentDetail> {
-  return request.put(`/agents/${id}`, body) as unknown as Promise<AgentDetail>
+export function updateAgent(_id: number, _body: AgentSaveBody): Promise<AgentDetail> {
+  return Promise.reject(
+    new Error(
+      '内联保存智能体已下线：服务端只接受 toolIds / skillIds，请改用 @/api/packages 的 syncPackage'
+    )
+  )
 }
 
 /** 把 GET 结果映射回 PUT 体，并在末尾追加新技能。已有工具原样带回，不新增本地工具。 */

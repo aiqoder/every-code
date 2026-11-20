@@ -4,6 +4,7 @@ import { onClickOutside } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { useAnchoredPop } from '@/components/ui/useAnchoredPop'
 import UiAvatar from '@/components/ui/UiAvatar.vue'
+import WorkspaceIcon from '@/components/WorkspaceIcon.vue'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabsStore'
@@ -41,7 +42,7 @@ const spaceTabs = computed(() =>
     .map((item) => ({
       key: `space-${item.id}`,
       label: item.name || `工作空间 #${item.id}`,
-      icon: item.icon || '📁',
+      icon: item.icon,
       workspaceId: item.id
     }))
 )
@@ -242,7 +243,10 @@ async function checkUpdate(): Promise<void> {
             @keydown="onTabKeydown($event, index)"
             @click="openSpace(tab.workspaceId)"
           >
-            <span class="shrink-0 text-xs leading-none" aria-hidden="true">{{ tab.icon }}</span>
+            <WorkspaceIcon
+              :icon="tab.icon"
+              class="h-3.5 w-3.5 shrink-0 text-[var(--ec-fg-muted)]"
+            />
             <span class="max-w-40 truncate">{{ tab.label }}</span>
           </button>
           <button

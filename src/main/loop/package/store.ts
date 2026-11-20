@@ -1,7 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { parseManifest, type Manifest } from './manifest'
-import { builtinPackages, findBuiltinPackage } from './builtin'
 import { clearEnv, hasEnv, mergeEnv, migrateEnv, readEnv } from './envFile'
 import { packageDir, packagesRoot } from './paths'
 
@@ -11,12 +10,16 @@ export interface PackageRecord {
   remoteId: number | null
   installedAt: string
   updatedAt: string
-  /** 随软件打包的内置包：不落安装目录，不能卸载或用安装包覆盖。 */
-  builtin: boolean
+  /**
+   * 用户在客户端勾选的服务端预定义工具，覆盖 manifest 的声明。
+   * undefined = 没改过，沿用 manifest（manifest 也没写就交服务端默认名单）；
+   * [] = 用户明确表示一个都不装。
+   */
+  predefinedTools?: string[]
 }
 
-/** 老索引里还带着 env，读一次就搬到 env 文件，之后索引里不再出现。 */
-interface LegacyRecord extends Omit<PackageRecord, 'builtin'> {
+/** 老索引里还带着 env 和 builtin，读一次就搬到 env 文件，之后索引里不再出现。 */
+interface LegacyRecord extends PackageRecord {
   builtin?: boolean
   env?: Record<string, string>
 }
@@ -29,79 +32,18 @@ function indexFile(): string {
   return join(packagesRoot(), 'index.json')
 }
 
-/** 已安装 + 内置的完整列表。内置包始终以软件自带版本为准。 */
+/** 本机已安装的插件包列表。 */
 export function listRecords(): PackageRecord[] {
-  return mergeBuiltins(readIndex().packages)
+  return readIndex().packages
 }
 
 export function findRecord(id: string): PackageRecord | undefined {
   return listRecords().find((item) => item.id === id)
 }
 
-/** 包所在目录：内置包读软件资源，用户包读 ~/.every-code/packages/<id>/<版本>。 */
+/** 包所在目录：~/.every-buddy/packages/<id>/<版本>。 */
 export function recordRoot(record: PackageRecord): string {
-  if (record.builtin) {
-    const builtin = findBuiltinPackage(record.id)
-    if (builtin) return builtin.root
-  }
   return packageDir(record.id, record.version)
-}
-
-/**
- * 内置包只保留一条记录：索引里若有用户装过的同名包，沿用 installedAt，
- * 版本换成软件自带的版本。旧安装目录保留，不再用于加载。
- *
- * 内置智能体现在由服务端硬编码，客户端只留它的工具执行代码，不再同步成服务器
- * 智能体，所以 remoteId 一律清空。
- */
-function mergeBuiltins(records: PackageRecord[]): PackageRecord[] {
-  const builtins = builtinPackages()
-  if (builtins.length === 0) return records
-  const ids = new Set(builtins.map((item) => item.id))
-  const kept = records.filter((item) => !ids.has(item.id))
-  const byId = new Map(records.map((item) => [item.id, item]))
-  for (const builtin of builtins) {
-    const legacy = byId.get(builtin.id)
-    kept.push({
-      id: builtin.id,
-      version: builtin.manifest.version,
-      remoteId: null,
-      installedAt: legacy?.installedAt || '',
-      updatedAt: legacy?.updatedAt || '',
-      builtin: true
-    })
-  }
-  kept.sort((a, b) => a.id.localeCompare(b.id, 'zh'))
-  return kept
-}
-
-/**
- * 启动时把同名用户包的索引提升为内置记录，并清掉旧的 remoteId。
- * 旧目录可能包含用户修改，不能在软件升级时自动删除；加载始终使用内置资源。
- */
-export function migrateBuiltins(): void {
-  const builtins = builtinPackages()
-  if (builtins.length === 0) return
-  const byId = new Map(builtins.map((item) => [item.id, item]))
-  for (const item of readIndex().packages) {
-    const builtin = byId.get(item.id)
-    if (!builtin) continue
-    if (
-      item.builtin === true &&
-      item.version === builtin.manifest.version &&
-      item.remoteId === null
-    ) {
-      continue
-    }
-    upsertRecord({
-      id: item.id,
-      version: builtin.manifest.version,
-      remoteId: null,
-      installedAt: item.installedAt,
-      updatedAt: item.updatedAt,
-      builtin: true
-    })
-  }
 }
 
 export function readInstalledManifest(record: PackageRecord): Manifest {
@@ -143,6 +85,31 @@ export function clearRecordEnv(id: string): PackageRecord {
   return next
 }
 
+/**
+ * 保存用户勾选的预定义工具。传 undefined 表示恢复成「按 manifest / 服务端默认」。
+ * 空数组要原样存下来，它和 undefined 语义不同。
+ */
+export function setRecordPredefinedTools(id: string, names?: string[]): PackageRecord {
+  const record = findRecord(id)
+  if (!record) throw new Error('插件未安装')
+  const next: PackageRecord = { ...record, updatedAt: new Date().toISOString() }
+  if (names === undefined) {
+    delete next.predefinedTools
+  } else {
+    const seen = new Set<string>()
+    next.predefinedTools = names
+      .map((name) => String(name ?? '').trim())
+      .filter((name) => {
+        const key = name.toLowerCase()
+        if (!name || seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+  }
+  upsertRecord(next)
+  return next
+}
+
 export function setRecordRemoteId(id: string, remoteId: number): PackageRecord {
   const record = findRecord(id)
   if (!record) throw new Error('插件未安装')
@@ -177,15 +144,19 @@ function readIndex(): IndexFile {
       }
       migrated = true
     }
-    const builtin = (item as Partial<PackageRecord>).builtin === true
-    packages.push({
+    const record: PackageRecord = {
       id: item.id,
       version: item.version,
       remoteId: item.remoteId ?? null,
       installedAt: typeof item.installedAt === 'string' ? item.installedAt : '',
-      updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : '',
-      builtin
-    })
+      updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : ''
+    }
+    // 选装名单要区分「没存过」和「存了空数组」，所以只在字段真实存在时带上。
+    const picked = (item as PackageRecord).predefinedTools
+    if (Array.isArray(picked)) {
+      record.predefinedTools = picked.filter((name): name is string => typeof name === 'string')
+    }
+    packages.push(record)
   }
   if (migrated) {
     try {

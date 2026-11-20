@@ -59,18 +59,12 @@ function initPageScript({ apiBase, defaultDir, toolsDir, packages }) {
       `everycode.workspace-dirs:${apiBase}:1:mock-client:1`,
       JSON.stringify(['/mock/space-a', '/mock/shared-path'])
     )
-    localStorage.setItem(
-      `everycode.workspace-current:${apiBase}:1:mock-client:1`,
-      '/mock/space-a'
-    )
+    localStorage.setItem(`everycode.workspace-current:${apiBase}:1:mock-client:1`, '/mock/space-a')
     localStorage.setItem(
       `everycode.workspace-dirs:${apiBase}:1:mock-client:2`,
       JSON.stringify(['/mock/space-b', '/mock/shared-path'])
     )
-    localStorage.setItem(
-      `everycode.workspace-current:${apiBase}:1:mock-client:2`,
-      '/mock/space-b'
-    )
+    localStorage.setItem(`everycode.workspace-current:${apiBase}:1:mock-client:2`, '/mock/space-b')
   } catch {
     /* about:blank 之类的早期文档没有 localStorage，忽略 */
   }
@@ -133,7 +127,7 @@ function initPageScript({ apiBase, defaultDir, toolsDir, packages }) {
     listAgentHome: async () => {
       note('listAgentHome')
       // 主进程会过滤内置包：内置智能体由服务端硬编码，客户端只保留工具执行代码。
-      return { toolsDir, packages: packages.filter((item) => !item.builtin), toolNotes: [] }
+      return { toolsDir, packages, toolNotes: [] }
     },
     installPackage: async () => null,
     uninstallPackage: async () => {
@@ -364,7 +358,7 @@ async function main() {
     await page.getByRole('dialog').getByText('新建工作空间').waitFor()
     await page.getByPlaceholder('例如：产品官网').fill('新空间C')
     await page.getByPlaceholder('这个工作空间用来做什么（可选）').fill('这是新空间 C 的描述')
-    await page.getByRole('dialog').getByRole('button', { name: '🎨' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: '设计' }).click()
     await page.getByRole('dialog').getByRole('button', { name: '创建' }).click()
 
     await page.waitForFunction(() => location.hash.includes('workspaceId=3'))
@@ -372,11 +366,11 @@ async function main() {
       .slice(stateBefore)
       .find((item) => item.method === 'POST' && item.path === '/workspaces')
     check(
-      '创建空间提交 名称/描述/emoji',
+      '创建空间提交 名称/描述/图标',
       Boolean(createReq) &&
         createReq.body.name === '新空间C' &&
         createReq.body.description === '这是新空间 C 的描述' &&
-        createReq.body.icon === '🎨',
+        createReq.body.icon === 'palette',
       JSON.stringify(createReq?.body)
     )
     const created = mock.state.workspaces.find((item) => item.name === '新空间C')

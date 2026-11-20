@@ -1,31 +1,19 @@
 import { spawn } from 'child_process'
 import { openSync, readSync, closeSync, statSync } from 'fs'
 import { isAbsolute, join, resolve, sep } from 'path'
-import { builtinAgentsRoot } from '../package/builtin'
 import { envForSkillFolder, withRuntimeEnv } from '../package/redact'
 
 const maxReadBytes = 1 << 20
 const maxOutput = 64 * 1024
 
-/** 服务端下发的内置技能目录前缀：builtin:<包>/<技能>。 */
-const builtinFolderPrefix = 'builtin:'
-
 /**
- * 内置技能的 markdown 由服务端直接返回，客户端只执行技能脚本。
- * 虚拟目录指向随软件发布的资源目录；普通目录原样返回。
+ * 技能目录一律用本机真实路径。客户端不再携带内置技能资源，
+ * 服务端下发的技能正文只用于展示，脚本由服务端指定本机目录执行。
  */
 export function resolveSkillFolder(folder: string): string {
   const trimmed = (folder || '').trim()
-  if (!trimmed.startsWith(builtinFolderPrefix)) return trimmed
-  const parts = trimmed
-    .slice(builtinFolderPrefix.length)
-    .split('/')
-    .filter((part) => part && part !== '.')
-  if (parts.length !== 2 || parts.some((part) => part === '..')) {
-    throw new Error('内置技能目录无效')
-  }
-  const [pkg, skill] = parts
-  return join(builtinAgentsRoot(), pkg, 'skills', skill)
+  if (trimmed.startsWith('builtin:')) throw new Error('客户端没有内置技能，目录无效')
+  return trimmed
 }
 
 /** 读取技能目录内的 markdown。file 为空时读 SKILL.md。 */
@@ -87,7 +75,9 @@ export async function runScript(
             return
           }
           const trimmed = text.trim()
-          reject(new Error(trimmed ? `执行 ${script} 失败: ${clip(trimmed)}` : `执行 ${script} 失败`))
+          reject(
+            new Error(trimmed ? `执行 ${script} 失败: ${clip(trimmed)}` : `执行 ${script} 失败`)
+          )
         })
         if (stdin) child.stdin.write(stdin)
         child.stdin.end()

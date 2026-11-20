@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import UiButton from '@/components/ui/UiButton.vue'
 import WorkspaceEditorDialog from '@/components/WorkspaceEditorDialog.vue'
+import WorkspaceIcon from '@/components/WorkspaceIcon.vue'
 import { type Workspace } from '@/api/workspaces'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
@@ -187,10 +188,9 @@ function onCreated(workspace: Workspace): void {
           >
             <div class="flex items-start gap-3">
               <span
-                class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[var(--ec-canvas-inset)] text-xl leading-none"
-                aria-hidden="true"
+                class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[var(--ec-canvas-inset)]"
               >
-                {{ workspace.icon || '📁' }}
+                <WorkspaceIcon :icon="workspace.icon" class="h-5 w-5 text-[var(--ec-fg-muted)]" />
               </span>
               <div class="min-w-0 flex-1">
                 <p

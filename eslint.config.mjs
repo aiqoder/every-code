@@ -44,15 +44,5 @@ export default defineConfig(
       '@typescript-eslint/no-require-imports': 'off'
     }
   },
-  {
-    // 内置智能体包里的工具/技能脚本按插件格式发布，原样打包给客户机执行。
-    files: ['resources/builtin-agents/**/*.js'],
-    rules: {
-      '@typescript-eslint/explicit-function-return-type': 'off',
-      '@typescript-eslint/no-require-imports': 'off',
-      '@typescript-eslint/no-unused-vars': 'off',
-      'preserve-caught-error': 'off'
-    }
-  },
   eslintConfigPrettier
 )

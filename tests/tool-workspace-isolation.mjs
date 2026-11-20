@@ -9,7 +9,7 @@
  * 3. 帧上没有 workspace（旧服务端）时回退到全局工作目录；
  * 4. 技能的 metadata.folder 仍只表示技能目录，不被当成工具 cwd。
  *
- * 不触碰真实 userData、真实 ~/.every-code：EVERYCODE_HOME 与 Electron userData
+ * 不触碰真实 userData、真实 ~/.every-buddy：EVERYCODE_HOME 与 Electron userData
  * 都指向临时目录。用 Vite SSR 管线加载 main 进程 TS 模块，electron 用本地替身。
  */
 /* eslint-disable @typescript-eslint/explicit-function-return-type */

@@ -3,12 +3,14 @@ import { computed, onMounted, ref, watch } from 'vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import { useMessage } from '@/components/ui/feedback'
 import { listAgents, usableAgentId, type AgentItem } from '@/api/catalog'
+import { removePackage, listPredefinedTools } from '@/api/packages'
 import { useSessionStore } from '@/stores/sessionStore'
 import type { LoopPackage } from '@shared/loop'
 import { syncPackageAgent } from '@/views/chat/syncPackage'
 import AgentIcon from '@/views/chat/components/icons/AgentIcon.vue'
 import InstallPackagePanel from './components/InstallPackagePanel.vue'
 import PackageUiDialog from './components/PackageUiDialog.vue'
+import PredefinedToolsDialog from './components/PredefinedToolsDialog.vue'
 import { syncInstalledPackages } from './syncInstalled'
 
 const session = useSessionStore()
@@ -27,6 +29,8 @@ const installError = ref('')
 const palette = ['#3557f5', '#0a7a56', '#c2410c', '#6d5bd0', '#e11d48', '#0e7490']
 const query = ref('')
 const uiPkg = ref<LoopPackage | null>(null)
+/** 正在选装服务端预定义工具的插件。 */
+const toolsPkg = ref<LoopPackage | null>(null)
 /** 二级栏当前分区：本机已安装 / 服务端配置的可见智能体（含管理员配置的全局项）。 */
 const scope = ref<'installed' | 'server'>('installed')
 
@@ -36,7 +40,7 @@ const linkedIds = computed(
 )
 
 const installedPackages = computed(() =>
-  packages.value.filter((item) => !item.builtin && hit(item.name, item.description))
+  packages.value.filter((item) => hit(item.name, item.description))
 )
 
 const shownAgents = computed(() =>
@@ -158,10 +162,18 @@ async function onInstallFiles(files: File[]): Promise<void> {
   packageBusy.value = true
   installError.value = ''
   try {
+    // 服务端预定义工具名也算占用：包要用 read/edit 应当选装，而不是自带同名工具。
+    // 拉不到清单（未登录/断网）时退回只校验本机内置名，不阻断安装。
+    let reserved: string[] = []
+    try {
+      reserved = (await listPredefinedTools()).map((tool) => tool.name)
+    } catch {
+      reserved = []
+    }
     for (const file of accepted) {
       const filePath = window.api.files.pathForFile(file)
       if (!filePath) throw new Error('没有读到插件路径')
-      const installed = await window.api.loop.installPackage(filePath)
+      const installed = await window.api.loop.installPackage(filePath, reserved)
       if (!installed) continue
       replacePackage(installed)
       if (session.loggedIn) await publishPackage(installed, true)
@@ -233,11 +245,23 @@ async function onReregister(id: string): Promise<void> {
 async function onUninstallPackage(id: string): Promise<void> {
   if (!window.api?.loop?.uninstallPackage || actionId.value || packageBusy.value) return
   const pkg = packages.value.find((item) => item.id === id)
-  if (pkg?.builtin) return
-  if (!window.confirm('卸载这个智能体插件？本机文件会删除，服务器上已同步的智能体仍保留。')) return
+  if (!pkg) return
+  if (
+    !window.confirm(
+      '卸载这个智能体插件？本机文件会删除，服务器上由它同步的智能体与包内工具也会一并清理（你在控制台手动绑定的工具不受影响）。'
+    )
+  )
+    return
   actionId.value = id
   errorText.value = ''
   try {
+    // 先清服务端投影，再删本机文件：服务端失败时本机还留着，用户可以重试。
+    try {
+      await removePackage(id)
+    } catch (err) {
+      errorText.value = err instanceof Error ? err.message : '清理服务器上的插件登记失败'
+      return
+    }
     await window.api.loop.uninstallPackage(id)
     packages.value = packages.value.filter((item) => item.id !== id)
     if (uiPkg.value?.id === id) uiPkg.value = null
@@ -258,6 +282,33 @@ function onUiShow(open: boolean): void {
 
 function onPackageEnvSaved(pkg: LoopPackage): void {
   replacePackage(pkg)
+}
+
+function openPackageTools(item: LoopPackage): void {
+  toolsPkg.value = item
+}
+
+function onToolsShow(open: boolean): void {
+  if (!open) toolsPkg.value = null
+}
+
+/**
+ * 选装保存后立刻同步一次：服务端按 packageId 重建绑定，幂等，
+ * 用户不必再手动点「重新注册」。未登录时只留本机记录。
+ */
+async function onPredefinedSaved(pkg: LoopPackage): Promise<void> {
+  replacePackage(pkg)
+  if (!session.loggedIn) return
+  actionId.value = pkg.id
+  errorText.value = ''
+  try {
+    await publishPackage(pkg, false)
+    message.success(`「${pkg.name}」的服务端工具已更新`)
+  } catch (err) {
+    errorText.value = err instanceof Error ? err.message : '同步选装失败'
+  } finally {
+    actionId.value = ''
+  }
 }
 
 async function onOpenToolsDir(): Promise<void> {
@@ -296,9 +347,7 @@ async function onOpenToolsDir(): Promise<void> {
           @click="scope = 'installed'"
         >
           <span class="min-w-0 flex-1 truncate">已安装</span>
-          <span class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">{{
-            packages.filter((item) => !item.builtin).length
-          }}</span>
+          <span class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">{{ packages.length }}</span>
         </button>
         <button
           type="button"
@@ -407,9 +456,18 @@ async function onOpenToolsDir(): Promise<void> {
               </button>
               <div class="mt-2 flex items-center justify-end gap-1">
                 <button
+                  type="button"
+                  title="选装服务端工具"
+                  class="mr-auto rounded-md px-1 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)] disabled:opacity-40"
+                  :disabled="packageBusy || actionId !== ''"
+                  @click="openPackageTools(item)"
+                >
+                  选装工具
+                </button>
+                <button
                   v-if="item.hasUi"
                   type="button"
-                  class="mr-auto rounded-md px-1 text-xs hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]"
+                  class="rounded-md px-1 text-xs hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]"
                   :class="
                     item.configured
                       ? 'text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]'
@@ -541,6 +599,13 @@ async function onOpenToolsDir(): Promise<void> {
       :pkg="uiPkg"
       @update:show="onUiShow"
       @changed="onPackageEnvSaved"
+    />
+
+    <PredefinedToolsDialog
+      :show="toolsPkg != null"
+      :pkg="toolsPkg"
+      @update:show="onToolsShow"
+      @changed="onPredefinedSaved"
     />
   </div>
 </template>

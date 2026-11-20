@@ -7,12 +7,32 @@
 - 不支持任何单独使用tools、skills
 - 他还只是一个孩子
 
+## 单实例与开发版隔离
+
+同一台电脑上，每个通道（开发版 / 正式版）全局只能运行一个实例：再次启动会退出并唤起已经打开的窗口。两个通道之间互不干扰，可以同时运行。
+
+| 项目             | 正式版（打包后）                               | 开发版（`electron-vite dev` / `preview`） |
+| ---------------- | ---------------------------------------------- | ----------------------------------------- |
+| 应用名           | Every Buddy                                    | Every Buddy Dev                           |
+| `userData`       | `应用数据目录/Every Buddy`（单实例锁也在这里） | `应用数据目录/Every Buddy Dev`            |
+| 插件与配置       | `~/.every-buddy`                               | `~/.every-buddy-dev`                      |
+| 默认工作目录     | `~/EveryBuddy`                                 | `~/EveryBuddy-Dev`                        |
+| Windows 应用编号 | `com.everycode.desktop`                        | `com.everycode.desktop.dev`               |
+
+- 单实例锁跟着 `userData` 走，两个通道各锁各的，所以开发版和正式版可以同时打开；同一通道的第二个实例会被拒绝。
+- 第一次以开发版启动时，会把旧开发版的数据（`应用数据目录/desktop` 里的登录态、界面偏好、工作目录记录）复制一份到新目录。旧的默认目录 `~/EveryBuddy` 会被丢掉，开发版回落到 `~/EveryBuddy-Dev`；迁移只发生一次，之后两边各管各的。
+- 需要临时固定通道时，可以设置环境变量 `EVERYCODE_CHANNEL=dev|prod`。
+- 本机数据根目录从 `~/.every-code` 改名为 `~/.every-buddy`：第一次启动时把旧目录复制过来，旧目录保留不删；开发版的旧目录是 `~/.every-code-dev`。
+- `EVERYCODE_HOME` 仍然优先级最高，测试和自定义目录不受通道影响。
+- 开发时默认 `npm run dev` **不 watch 主进程**，改了 `src/main` 代码后自己重启查看；重启会照常显示窗口，并沿用上次的窗口位置和最大化状态。
+- 需要主进程热重启时用 `npm run dev:watch`。它会随 `src/main` 改动自动重启整个应用，窗口也会重新弹出——这是热重启的代价，按需使用。
+
 ## 工作空间
 
 顶部有「主窗口 / 智能体 / 设置」三个页签。工作空间在主窗口里管理，对话和任务都挂在工作空间下。
 
 - 空间在上，目录在下：一个空间可以登记多个本机目录，并从中选一个作为当前目录。目录只是空间内部的分组，不是空间本身。
-- 空间名称、描述和图标保存在服务端，登录后各设备看到的是同一份。
+- 空间名称、描述和图标保存在服务端，登录后各设备看到的是同一份。图标存的是标识（`folder`、`code` 等），界面由 `WorkspaceIcon.vue` 统一渲染成线性 SVG；旧版本存的 emoji 会在读取时自动换算，不需要迁移数据。
 - 每个空间有独立的编号。对话、任务按空间隔离，切换空间只看到本空间的数据；对话在空间内再按目录分组。
 - 空间与本机目录的对应关系只存在本机，不上传服务端；同一空间在不同电脑上可以对应不同目录，同一目录也可以出现在多个空间里。
 - 旧版本按单个目录保存的数据会迁移成该空间下的一个目录，不会为每个目录新建空间。
@@ -22,7 +42,7 @@
 
 ## 工具
 
-软件自带编程助手，它的读文件、改代码、执行命令工具位于 `resources/builtin-agents/coding-agent/`，随软件发布，启动时自动加载。内置智能体的提示词和技能正文由服务端硬编码，客户端只执行它的工具调用。用户也可以把同样格式的 `.js` 直接放进 `~/.every-code/tools/`。
+软件自带一组内置工具（read / write / edit / find / grep / webfetch / shell_exec / write_stdin），用 TypeScript 写在 `src/main/loop/tool/builtin/`：`tools/*.ts` 只声明工具名、描述和参数，实现放在 `lib/`，随主进程一起编译进 `out/main`，不占资源目录、也不在运行期读脚本。客户端不再携带内置智能体包：提示词和技能正文都由服务端提供，客户端只执行工具调用。用户仍可以把 `.js` 直接放进 `~/.every-buddy/tools/`。
 
 ## 自定义工具
 
@@ -32,9 +52,7 @@
 module.exports = {
   name: 'echo',
   description: '回显文本',
-  parameters: [
-    { name: 'text', type: 'string', description: '要回显的内容', required: true }
-  ],
+  parameters: [{ name: 'text', type: 'string', description: '要回显的内容', required: true }],
   async run(args, ctx) {
     return String(args.text ?? '')
   }
@@ -45,10 +63,10 @@ module.exports = {
 - `parameters[].type` 只能是 `string`、`number`、`integer`、`boolean`。
 - `run` 返回字符串，超时 150 秒。`ctx.workspace` 是当前工作目录，`ctx.env` 是本插件的配置值，`ctx.agentId` 是本次调用的智能体编号，`ctx.packageDir` 是插件目录。
 - 可以 `require` Node 内置模块。不要依赖额外的 npm 包。
-- 文件直接放在 `~/.every-code/tools/`。子目录、`.ts` 和其他后缀不会加载。
+- 文件直接放在 `~/.every-buddy/tools/`。子目录、`.ts` 和其他后缀不会加载。
 - 配置值只能用 `ctx.env`（或运行期注入的同名环境变量）取。工具不负责读配置文件：不要去找它、也不要按目录拼路径猜它。
 
-插件包里的 `tools/*.js` 使用同一格式，安装后和用户目录里的工具一起注册。同名时保留用户目录里的定义。
+插件包里的 `tools/*.js` 使用同一格式，安装后和用户目录里的工具一起注册。内置工具先加载，用户和插件都不能用同名文件把 `read`、`shell_exec` 这类内置工具换掉。
 
 ## 智能体插件
 
@@ -63,17 +81,16 @@ ui/index.html          # 可选：配置界面入口
 ui/…                   # 可选：界面用到的 css / js / 图片 / 字体
 ```
 
-安装到 `~/.every-code/packages/`。登录后会把提示词、技能和工具同步到服务器。技能和工具都走 websocket，由这台电脑读取技能目录并执行 `.js` 工具。
+安装到 `~/.every-buddy/packages/`。登录后会把提示词、技能和工具同步到服务器。技能和工具都走 websocket，由这台电脑读取技能目录并执行 `.js` 工具。
 
-### 内置智能体
+### 内置工具
 
-内置智能体由服务端硬编码（`chengzi-agent-server/internal/builtinagent`），标识统一以 `eb_agent_` 开头，当前有一个编程助手 `eb_agent_coding_agent`：
+内置工具随软件发布，不占用户安装目录，也不能被安装包或用户工具覆盖：
 
-- 提示词、技能清单和技能正文都由服务端提供，不落库、不随请求下发；只有工具调用和技能脚本经 WebSocket 发到在线客户端执行。
-- 用户在自己的客户端看不到内置智能体：不出现在「智能体」页，也不在对话页的智能体下拉里。没有选择智能体时，聊天默认使用内置编程助手。
+- 工具在 `src/main/loop/tool/builtin/tools/*.ts`，公共实现放在同级的 `lib/`，与主进程一起编译进 `out/main`，启动即注册，不读磁盘、不 `require` 外部文件。
+- 客户端不携带内置智能体：提示词、技能清单和技能正文都由服务端（`chengzi-agent-server/internal/builtinagent`）提供。没有选择智能体时，聊天默认使用服务端的内置编程助手。
 - `eb_agent_` 前缀和旧版本同步出去的 `coding-agent` 都保留给内置智能体，用户不能创建同标识的智能体；服务器上已经存在的同名旧记录会在列表里隐藏。
-- 客户端只保留工具执行代码，位于 `resources/builtin-agents/coding-agent/`，打包后从 `app.asar.unpacked/resources/builtin-agents/` 读取（`electron-builder.yml` 的 `asarUnpack: resources/**`），工具模块保持为真实文件。
-- 客户端不再为内置智能体保存服务器编号；旧索引里的编号会在启动迁移时清掉，旧安装目录保留但不参与加载。
+- 本机索引里旧的内置包记录不再合并展示；同名旧安装目录保留但不参与加载。
 
 ### 配置界面
 
@@ -103,6 +120,6 @@ ecpkg.onSave(fn)             // 用户点宿主的「保存」时回调 fn
 
 ### 配置值放在哪
 
-- 值存 `~/.every-code/env/<插件 id>.json`，权限 600，**不在插件目录里**。
+- 值存 `~/.every-buddy/env/<插件 id>.json`，权限 600，**不在插件目录里**。
 - 工具只能通过 `ctx.env` / 同名环境变量取自己那份，不同插件的值互不可见。
 - 工具结果回给上游之前，已保存的值会被替换成 `***`。

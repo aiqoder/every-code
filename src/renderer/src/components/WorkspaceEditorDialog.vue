@@ -5,7 +5,14 @@ import UiButton from '@/components/ui/UiButton.vue'
 import UiField from '@/components/ui/UiField.vue'
 import UiTextarea from '@/components/ui/UiTextarea.vue'
 import { useMessage } from '@/components/ui/feedback'
-import { workspaceIcons, type Workspace } from '@/api/workspaces'
+import WorkspaceIcon from '@/components/WorkspaceIcon.vue'
+import type { Workspace } from '@/api/workspaces'
+import {
+  WORKSPACE_ICONS,
+  DEFAULT_WORKSPACE_ICON,
+  normalizeWorkspaceIcon,
+  type WorkspaceIconKey
+} from '@/lib/workspaceIcon'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import FolderIcon from '@/views/chat/components/icons/FolderIcon.vue'
 
@@ -29,7 +36,7 @@ const message = useMessage()
 
 const name = ref('')
 const description = ref('')
-const icon = ref(workspaceIcons[0])
+const icon = ref<WorkspaceIconKey>(DEFAULT_WORKSPACE_ICON)
 /** 空间下的本地目录：一个空间可以挂多个目录，目录只是空间里的分组。 */
 const directories = ref<string[]>([])
 const originalDirectories = ref<string[]>([])
@@ -71,7 +78,7 @@ watch(
     const target = props.workspace
     name.value = target?.name || ''
     description.value = target?.description || ''
-    icon.value = target?.icon || workspaceIcons[0]
+    icon.value = normalizeWorkspaceIcon(target?.icon)
     directories.value = []
     originalDirectories.value = []
     if (target) void loadDirectories(target.id)
@@ -142,20 +149,21 @@ async function submit(): Promise<void> {
         <span class="text-xs text-[var(--ec-fg-muted)]">图标</span>
         <div class="mt-1 flex flex-wrap gap-1.5">
           <button
-            v-for="item in workspaceIcons"
-            :key="item"
+            v-for="item in WORKSPACE_ICONS"
+            :key="item.key"
             type="button"
-            class="grid h-9 w-9 place-items-center rounded-lg border text-lg leading-none transition-colors"
+            class="grid h-9 w-9 place-items-center rounded-lg border text-[var(--ec-fg-muted)] transition-colors"
             :class="
-              icon === item
-                ? 'border-[var(--ec-accent)] bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)]'
-                : 'border-[var(--ec-border)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]'
+              icon === item.key
+                ? 'border-[var(--ec-accent)] bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)] text-[var(--ec-accent)]'
+                : 'border-[var(--ec-border)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]'
             "
-            :aria-pressed="icon === item"
-            :title="item"
-            @click="icon = item"
+            :aria-pressed="icon === item.key"
+            :aria-label="item.label"
+            :title="item.label"
+            @click="icon = item.key"
           >
-            {{ item }}
+            <WorkspaceIcon :icon="item.key" class="h-4 w-4" />
           </button>
         </div>
       </div>

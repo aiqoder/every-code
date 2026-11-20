@@ -10,6 +10,7 @@ import {
   type WorkspaceInput
 } from '@/api/workspaces'
 import { useSessionStore } from './sessionStore'
+import { DEFAULT_WORKSPACE_ICON } from '@/lib/workspaceIcon'
 
 /**
  * 本机目录与工作空间的归属：
@@ -271,7 +272,7 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
     const target = await createWorkspace({
       name: '默认工作空间',
       description: '升级时自动建立，用于归置旧版本按目录保存的对话和任务',
-      icon: '📁'
+      icon: DEFAULT_WORKSPACE_ICON
     })
     if (current !== generation) return
     items.value = [...items.value, target]

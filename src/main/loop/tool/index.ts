@@ -1,9 +1,10 @@
 import { resolve } from 'path'
 import { getWorkspace } from '../agent/workspace'
+import { listRecords } from '../package/store'
 import { callJsTool, inspectJsTools } from './jsTool'
 import type { LoopToolInfo } from '../../../shared/loop'
 
-/** 读文件、改代码和执行命令由内置包与用户安装包的 tools/*.js 提供。 */
+/** 读文件、改代码和执行命令由随软件发布的内置工具、用户目录和已安装包的 tools/*.js 提供。 */
 export function listTools(): string[] {
   return inspectJsTools().tools.map((tool) => tool.name)
 }
@@ -12,8 +13,16 @@ export function listToolCatalog(): LoopToolInfo[] {
   return inspectJsTools().tools.map((tool) => ({
     name: tool.name,
     description: tool.description,
-    source: tool.source
+    source: tool.source,
+    packageId: tool.packageId || undefined,
+    version: tool.packageId ? packageVersionOf(tool.packageId) : undefined
   }))
+}
+
+/** 上报清单时带上包版本，服务端可据此提示「服务端记录的包版本与本机不一致」。 */
+function packageVersionOf(packageId: string): string | undefined {
+  const record = listRecords().find((item) => item.id === packageId)
+  return record?.version || undefined
 }
 
 export function toolNotes(): string[] {

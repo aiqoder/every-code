@@ -1,5 +1,10 @@
 import { readApiBase, readApiKey } from '@/lib/sessionConfig'
-import { LoopType, type HTTPProxyRequestPayload, type LoopMessage } from '../../../shared/loop'
+import {
+  LoopType,
+  type ClientInventoryPayload,
+  type HTTPProxyRequestPayload,
+  type LoopMessage
+} from '../../../shared/loop'
 
 export type SocketStatus = 'idle' | 'open' | 'connecting' | 'closed'
 
@@ -34,6 +39,9 @@ export function openClientSocket(
     ws.onopen = () => {
       retry = 2000
       onStatus('open')
+      // 上线即上报本机工具清单：服务端据此决定暴露哪些客户端执行工具，
+      // 避免把本机没有实现的工具交给模型后才报「未知工具」。
+      void reportInventory(ws)
     }
     ws.onclose = () => {
       cancelProxy(ws)
@@ -63,6 +71,29 @@ export function openClientSocket(
       socket = null
       onStatus('closed')
     }
+  }
+}
+
+/**
+ * 上报本机工具清单。失败不影响连接：服务端没收到清单时按「在线即可用」处理，
+ * 与旧客户端行为一致。
+ */
+async function reportInventory(ws: WebSocket): Promise<void> {
+  const api = window.api?.loop
+  if (!api?.listInventory) return
+  try {
+    const inventory = await api.listInventory()
+    const payload: ClientInventoryPayload = {
+      tools: (inventory.tools ?? []).map((tool) => ({
+        name: tool.name,
+        source: tool.source,
+        packageId: tool.packageId,
+        version: tool.version
+      }))
+    }
+    send(ws, { type: LoopType.clientInventory, payload })
+  } catch {
+    // 清单读不到就沿用服务端的兼容行为，不阻断工具调用。
   }
 }
 

@@ -1,5 +1,4 @@
 import { resolve, sep } from 'path'
-import { builtinPackages } from './builtin'
 import { packagesRoot } from './paths'
 import { findRecord, listRecords, packageEnv } from './store'
 
@@ -108,13 +107,7 @@ function packageIdFromFolder(folder: string): string {
   const trimmed = folder.trim()
   if (!trimmed) return ''
   const abs = resolve(trimmed)
-  const fromUser = idUnder(abs, resolve(packagesRoot()))
-  if (fromUser) return fromUser
-  // 内置包的技能目录在软件资源里，不在 packagesRoot 下
-  for (const builtin of builtinPackages()) {
-    if (isUnder(abs, resolve(builtin.root))) return builtin.id
-  }
-  return ''
+  return idUnder(abs, resolve(packagesRoot()))
 }
 
 function idUnder(folder: string, root: string): string {

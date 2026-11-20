@@ -17,6 +17,11 @@ export interface Manifest {
   avatar: string
   maxSteps: number
   skills: string[]
+  /**
+   * 选装的服务端预定义工具名（read/edit/grep...）。
+   * undefined 表示没声明，交服务端用默认名单；空数组表示一个都不装。
+   */
+  predefinedTools?: string[]
 }
 
 /**
@@ -50,6 +55,9 @@ export function parseManifest(text: string): Manifest {
     avatar: textOf(record.avatar),
     maxSteps: numberOf(record.maxSteps),
     skills: stringList(record.skills)
+  }
+  if (record.predefinedTools != null) {
+    manifest.predefinedTools = stringList(record.predefinedTools)
   }
   validateManifest(manifest)
   return manifest
@@ -88,6 +96,15 @@ function validateManifest(manifest: Manifest): void {
     }
     if (seenSkills.has(skill)) throw new Error(`manifest: 技能目录重复: ${skill}`)
     seenSkills.add(skill)
+  }
+  const seenPredefined = new Set<string>()
+  for (const name of manifest.predefinedTools ?? []) {
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name)) {
+      throw new Error(`manifest: predefinedTools 名称无效: ${name}`)
+    }
+    const key = name.toLowerCase()
+    if (seenPredefined.has(key)) throw new Error(`manifest: predefinedTools 重复: ${name}`)
+    seenPredefined.add(key)
   }
 }
 

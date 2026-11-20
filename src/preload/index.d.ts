@@ -31,12 +31,14 @@ export interface DesktopApi {
     isDirectory: (path: string) => Promise<boolean>
     listInventory: () => Promise<LoopInventory>
     listAgentHome: () => Promise<LoopAgentHome>
-    installPackage: (filePath?: string) => Promise<LoopPackage | null>
+    installPackage: (filePath?: string, extraReserved?: string[]) => Promise<LoopPackage | null>
     uninstallPackage: (id: string) => Promise<void>
     getPackageEnv: (id: string) => Promise<Record<string, string>>
     savePackageEnv: (id: string, values: Record<string, string>) => Promise<LoopPackage>
     clearPackageEnv: (id: string) => Promise<LoopPackage>
     setPackageRemoteId: (id: string, remoteId: number) => Promise<LoopPackage>
+    /** 保存选装的服务端预定义工具；不传 names 表示恢复默认名单。 */
+    setPackagePredefinedTools: (id: string, names?: string[]) => Promise<LoopPackage>
     openToolsDir: () => Promise<void>
   }
   files: {

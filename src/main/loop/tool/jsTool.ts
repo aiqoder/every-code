@@ -4,9 +4,12 @@ import { join } from 'path'
 import { userToolsDir } from '../package/paths'
 import { withRuntimeEnv } from '../package/redact'
 import { findRecord, listRecords, packageEnv, recordRoot } from '../package/store'
+import { builtinTools } from './builtin'
+import type { JsToolParam, ToolRunContext, ToolSource } from './types'
 
 /**
- * 自定义工具只认这一种 .js 格式（CommonJS，一个文件一个工具）：
+ * 工具分两路：内置工具在主进程里静态注册（见 ./builtin），用户和插件工具按下面的
+ * .js 格式（CommonJS，一个文件一个工具）在运行期从磁盘加载：
  *
  * module.exports = {
  *   name: 'echo',
@@ -36,28 +39,15 @@ const runTimeoutMs = 150_000
 const maxResult = 100_000
 const maxFileBytes = 1024 * 1024
 
-export interface ToolRunContext {
-  workspace: string
-  env: Record<string, string>
-  agentId: string
-  packageDir: string
-}
-
-export interface JsToolParam {
-  name: string
-  type: string
-  description: string
-  required: boolean
-}
-
 export interface JsTool {
   name: string
   description: string
   parameters: JsToolParam[]
-  /** builtin 来自随软件发布的包，用户不能卸载或替换它所在的包。 */
-  source: 'builtin' | 'user' | 'package'
+  /** builtin 来自主进程内置注册表，用户和插件都不能用同名工具替换。 */
+  source: ToolSource
   packageId: string
   packageDir: string
+  /** 内置工具记作 builtin:<name>，其余是磁盘上的文件路径。 */
   file: string
   run: (args: Record<string, unknown>, ctx: ToolRunContext) => Promise<unknown>
 }
@@ -90,6 +80,20 @@ export function inspectJsTools(): JsToolScan {
   const tools: JsTool[] = []
   const seen = new Map<string, string>()
   const live = new Set<string>()
+  // 内置工具先占住名字：用户和插件包里的同名文件只会被忽略并记一条 note。
+  for (const def of builtinTools) {
+    tools.push({
+      name: def.name,
+      description: def.description,
+      parameters: def.parameters,
+      source: 'builtin',
+      packageId: '',
+      packageDir: '',
+      file: `builtin:${def.name}`,
+      run: async (args, ctx) => def.run(args, ctx)
+    })
+    seen.set(def.name, '内置工具')
+  }
   for (const source of sources()) {
     let entries
     try {
@@ -182,7 +186,7 @@ function sources(): SourceDir[] {
     const root = recordRoot(record)
     list.push({
       dir: join(root, 'tools'),
-      source: record.builtin ? 'builtin' : 'package',
+      source: 'package',
       packageId: record.id,
       packageDir: root
     })

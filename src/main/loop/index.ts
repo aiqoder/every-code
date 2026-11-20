@@ -16,18 +16,16 @@ import {
   installPackageFile,
   installedEnv,
   saveInstalledEnv,
+  setInstalledPredefinedTools,
   setInstalledRemoteId,
   uninstallInstalledPackage
 } from './package/install'
 import { listPackageViews } from './package/view'
-import { migrateBuiltins } from './package/store'
 import { userToolsDir } from './package/paths'
 import { registerHttpProxy } from './proxy'
 import { builtinToolNames, toolNotes } from './tool'
 
 export function registerLoop(): void {
-  // 先处理内置包：用户以前单独装过的 coding-agent 等要换成随软件自带的版本
-  migrateBuiltins()
   ipcMain.handle('loop:dispatch', async (_event, message: LoopMessage) => dispatch(message))
   registerHttpProxy()
   ipcMain.handle('loop:list-inventory', async () => listInventory())
@@ -43,16 +41,23 @@ export function registerLoop(): void {
   ipcMain.handle('loop:is-directory', (_event, path: string) => isDirectoryPath(path))
   ipcMain.handle('loop:list-agent-home', () => ({
     toolsDir: userToolsDir(),
-    // 内置智能体由服务端硬编码，客户端只保留它的工具执行代码，不出现在智能体列表里。
-    packages: listPackageViews().filter((item) => !item.builtin),
+    packages: listPackageViews(),
     toolNotes: toolNotes()
   }))
-  ipcMain.handle('loop:install-package', async (event, filePath?: string) => {
-    const target = await pickPackage(event.sender, filePath)
-    if (!target) return null
-    // 内置包的工具名不让新装的包占用，避免把自己的读文件/执行命令换掉。
-    return installPackageFile(target, builtinToolNames())
-  })
+  ipcMain.handle(
+    'loop:install-package',
+    async (event, filePath?: string, extraReserved?: string[]) => {
+      const target = await pickPackage(event.sender, filePath)
+      if (!target) return null
+      // 内置工具名 + 服务端预定义工具名都不让新装的包占用：
+      // 前者会换掉本机的读文件/执行命令，后者应当通过「选装」而不是自带同名工具。
+      const reserved = new Set(builtinToolNames())
+      for (const name of Array.isArray(extraReserved) ? extraReserved : []) {
+        if (typeof name === 'string' && name.trim()) reserved.add(name.trim())
+      }
+      return installPackageFile(target, reserved)
+    }
+  )
   ipcMain.handle('loop:uninstall-package', (_event, id: string) => {
     uninstallInstalledPackage(typeof id === 'string' ? id : '')
   })
@@ -67,6 +72,12 @@ export function registerLoop(): void {
   })
   ipcMain.handle('loop:set-package-remote', (_event, id: string, remoteId: number) => {
     return setInstalledRemoteId(typeof id === 'string' ? id : '', Number(remoteId))
+  })
+  ipcMain.handle('loop:set-package-predefined', (_event, id: string, names?: string[]) => {
+    // 传 null/undefined 表示恢复默认（按 manifest 或服务端默认名单）；
+    // 传空数组表示一个都不装，两者不能混。
+    const list = Array.isArray(names) ? names.filter((n) => typeof n === 'string') : undefined
+    return setInstalledPredefinedTools(typeof id === 'string' ? id : '', list)
   })
   ipcMain.handle('loop:open-tools-dir', async () => {
     const opened = await shell.openPath(userToolsDir())

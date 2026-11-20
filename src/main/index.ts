@@ -7,15 +7,23 @@ import { registerLoop } from './loop'
 import { registerScheduleLegacy } from './schedule'
 import { registerUiProtocol, registerUiScheme } from './loop/package/uiProtocol'
 import { registerUpdater } from './updater'
+import { appUserModelId, prepareAppPaths } from './channel'
+import { readWindowState, trackWindowState } from './windowState'
+
+// 通道身份要在读 userData 和申请单实例锁之前定下来：
+// 开发版与正式版用不同的 app 名和 userData 目录，单实例锁因此互不干扰。
+prepareAppPaths()
 
 // 插件配置界面走自定义协议，特权声明必须在 app ready 之前完成。
 registerUiScheme()
 
 function createWindow(): void {
+  const state = readWindowState()
   // Create the browser window.
   const mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 900,
+    ...(state.bounds ?? {}),
+    width: state.bounds?.width ?? 1440,
+    height: state.bounds?.height ?? 900,
     minWidth: 1080,
     minHeight: 560,
     show: false,
@@ -35,8 +43,14 @@ function createWindow(): void {
     }
   })
 
+  // 主进程改动不会热重启（`npm run dev` 不带 --watch），重启都是用户主动做的，
+  // 所以窗口照常显示；位置沿用上一次。
+  trackWindowState(mainWindow)
+
   mainWindow.on('ready-to-show', () => {
+    if (state.maximized) mainWindow.maximize()
     mainWindow.show()
+    mainWindow.focus()
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
@@ -74,7 +88,7 @@ if (!hasSingleInstanceLock) {
   })
 
   app.whenReady().then(() => {
-    electronApp.setAppUserModelId('com.everycode.desktop')
+    electronApp.setAppUserModelId(appUserModelId())
     // 程序坞按整张图画布铺满。mac 图标内容只占 824/1024，四周留透明边，否则会比系统图标大一圈。
     if (process.platform === 'darwin') app.dock?.setIcon(macDockIcon)
 
@@ -98,8 +112,12 @@ if (!hasSingleInstanceLock) {
     createWindow()
 
     app.on('activate', () => {
-      // macOS 关闭窗口后应用仍在。点 Dock 时如果没有窗口，再开一个。
-      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+      // macOS 关闭窗口后应用仍在。点 Dock 时没有窗口就再开一个，有窗口就唤到前面。
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow()
+        return
+      }
+      revealMainWindow()
     })
   })
 
