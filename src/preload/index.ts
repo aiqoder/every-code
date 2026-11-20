@@ -50,6 +50,8 @@ const api = {
     clearWorkspace: (): Promise<void> => ipcRenderer.invoke('loop:clear-workspace'),
     pickDirectory: (): Promise<string> => ipcRenderer.invoke('loop:pick-directory'),
     isDirectory: (path: string): Promise<boolean> => ipcRenderer.invoke('loop:is-directory', path),
+    /** 目录的 Git 远端地址；没装 git 或不是仓库时返回空串。 */
+    gitRemote: (path: string): Promise<string> => ipcRenderer.invoke('loop:git-remote', path),
     listInventory: (): Promise<LoopInventory> => ipcRenderer.invoke('loop:list-inventory'),
     listAgentHome: (): Promise<LoopAgentHome> => ipcRenderer.invoke('loop:list-agent-home'),
     installPackage: (filePath?: string, extraReserved?: string[]): Promise<LoopPackage | null> =>

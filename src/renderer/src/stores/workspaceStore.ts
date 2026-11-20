@@ -2,9 +2,13 @@ import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { getMe } from '@/api/auth'
 import {
+  archiveWorkspace,
   createWorkspace,
   importWorkspaceDirectories,
+  listWorkspaceDirectories,
   listWorkspaces,
+  setWorkspaceDirectories,
+  unarchiveWorkspace,
   updateWorkspace,
   type Workspace,
   type WorkspaceInput
@@ -15,11 +19,17 @@ import { DEFAULT_WORKSPACE_ICON } from '@/lib/workspaceIcon'
 /**
  * 本机目录与工作空间的归属：
  * 工作空间在上，一个空间可以挂多个本机目录；目录只属于一个空间。
- * 归属只存本机，不上传服务端；服务端只保存空间本身和会话/任务的 workspaceId。
+ * 归属关系保存在服务端（workspace_directories，按用户 + 客户端隔离），
+ * localStorage 只作离线缓存：登录加载时以服务端为准覆盖本地，
+ * 本地未同步的旧数据/离线改动在加载时一次性上传；目录变更时双写。
+ * 会话/任务的归属仍由服务端 workspaceId + 本机路径表达。
  */
 export const useWorkspaceStore = defineStore('workspaces', () => {
   const session = useSessionStore()
   const items = ref<Workspace[]>([])
+  /** 已归档的空间。只在用户主动展开「已归档」时加载，平时不占列表。 */
+  const archivedItems = ref<Workspace[]>([])
+  const archivedLoading = ref(false)
   const loading = ref(false)
   const error = ref('')
   const migrationWarning = ref('')
@@ -28,12 +38,17 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
   let importing: Promise<void> | null = null
   let legacyLoaded = false
   let defaultDir = ''
+  /** 待上传的目录列表（key 为空间 ID，值为最新期望状态），失败时下次加载重试。 */
+  const dirSyncPending = new Map<number, string[]>()
+  let dirSyncRunning = false
 
   watch(
     () => [session.apiBase, session.apiKey],
     () => {
       generation += 1
       items.value = []
+      archivedItems.value = []
+      archivedLoading.value = false
       error.value = ''
       migrationWarning.value = ''
       loading.value = false
@@ -41,6 +56,7 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
       importing = null
       legacyLoaded = false
       defaultDir = ''
+      dirSyncPending.clear()
     },
     { flush: 'sync' }
   )
@@ -60,6 +76,42 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
 
   function currentKey(id: number): string {
     return `everycode.workspace-current:${scopeKey()}:${id}`
+  }
+
+  /** 目录列表是否已成功同步到服务端。缺省表示本地有未上传的状态。 */
+  function syncedKey(id: number): string {
+    return `everycode.workspace-dirs-synced:${scopeKey()}:${id}`
+  }
+
+  function isSynced(id: number): boolean {
+    try {
+      return localStorage.getItem(syncedKey(id)) === '1'
+    } catch {
+      return false
+    }
+  }
+
+  function markSynced(id: number, synced: boolean): void {
+    try {
+      if (synced) localStorage.setItem(syncedKey(id), '1')
+      else localStorage.removeItem(syncedKey(id))
+    } catch {
+      // 存储失败只影响下次加载的同步判断，按未同步处理是安全侧。
+    }
+  }
+
+  /** 本机是否记录过该空间的目录列表（区别于「同步后为空」）。 */
+  function hasLocalDirs(id: number): boolean {
+    try {
+      return localStorage.getItem(dirsKey(id)) !== null || !!localStorage.getItem(legacyKey(id))
+    } catch {
+      return false
+    }
+  }
+
+  /** 目录路径 → Git 远端地址。只存本机，和目录绑定一样不上传服务端。 */
+  function gitKey(id: number): string {
+    return `everycode.workspace-git:${scopeKey()}:${id}`
   }
 
   async function systemDefault(): Promise<string> {
@@ -94,7 +146,8 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
     return saved
   }
 
-  function writeDirs(id: number, paths: string[]): void {
+  /** 只写本地缓存，不动同步标记；服务端拉取覆盖和本地变更共用。 */
+  function cacheDirs(id: number, paths: string[]): string[] {
     const list = normalize(paths)
     try {
       localStorage.setItem(dirsKey(id), JSON.stringify(list))
@@ -103,6 +156,156 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
     } catch {
       // localStorage 不可用时本次只在内存里生效；刷新后由默认目录兜底。
     }
+    return list
+  }
+
+  /** 本地变更：写缓存、标记未同步并排队上传服务端。 */
+  function writeDirs(id: number, paths: string[]): void {
+    const list = cacheDirs(id, paths)
+    markSynced(id, false)
+    scheduleDirSync(id, list)
+  }
+
+  /** 排队上传目录列表；同一空间只保留最新期望状态，串行提交。 */
+  function scheduleDirSync(id: number, paths: string[]): void {
+    if (!id || !session.loggedIn) return
+    dirSyncPending.set(id, normalize(paths))
+    void flushDirSync()
+  }
+
+  async function flushDirSync(): Promise<void> {
+    if (dirSyncRunning) return
+    dirSyncRunning = true
+    const current = generation
+    try {
+      while (dirSyncPending.size > 0) {
+        const next = dirSyncPending.entries().next().value as [number, string[]]
+        const [id, paths] = next
+        dirSyncPending.delete(id)
+        if (current !== generation) return
+        try {
+          await setWorkspaceDirectories(id, session.clientId, paths)
+          // 上传期间又有新变更时不能标记已同步，留待下一轮。
+          if (!dirSyncPending.has(id)) markSynced(id, true)
+        } catch {
+          // 离线/服务失败：本地缓存仍是最新，保持未同步标记，下次加载或变更时重试。
+        }
+      }
+    } finally {
+      dirSyncRunning = false
+    }
+  }
+
+  /**
+   * 登录加载时同步目录归属：
+   * - 本地没有记录或已同步过 → 以服务端为准覆盖本地缓存（含被别的设备清空的情况）；
+   * - 本地有未同步的记录（旧版本数据/离线改动）→ 一次性上传，服务端为准之前先保住本地状态。
+   * 失败不阻塞空间列表加载，离线时继续用本地缓存。
+   */
+  async function syncDirectories(workspaces: Workspace[], current: number): Promise<void> {
+    let bindings
+    try {
+      bindings = await listWorkspaceDirectories(session.clientId)
+    } catch {
+      return
+    }
+    if (current !== generation) return
+    const grouped = new Map<number, string[]>()
+    for (const binding of bindings) {
+      const list = grouped.get(binding.workspaceId) || []
+      list.push(binding.path)
+      grouped.set(binding.workspaceId, list)
+    }
+    // 归档空间的绑定也一并缓存，恢复归档时目录原样可用。
+    const ids = new Set<number>([...workspaces.map((item) => item.id), ...grouped.keys()])
+    for (const id of ids) {
+      if (current !== generation) return
+      const serverPaths = grouped.get(id) || []
+      if (!hasLocalDirs(id) || isSynced(id)) {
+        cacheDirs(id, serverPaths)
+        markSynced(id, true)
+        continue
+      }
+      try {
+        await setWorkspaceDirectories(id, session.clientId, readDirs(id))
+        if (current !== generation) return
+        markSynced(id, true)
+      } catch {
+        // 上传失败保持未同步，下次加载重试。
+      }
+    }
+  }
+
+  /**
+   * 目录的 Git 远端地址表（key 为目录路径）。
+   * 探测结果只在本机保留，服务端不存这份数据。
+   */
+  function readGit(id: number): Record<string, string> {
+    try {
+      const raw = localStorage.getItem(gitKey(id))
+      if (!raw) return {}
+      const parsed = JSON.parse(raw) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      const out: Record<string, string> = {}
+      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof key !== 'string' || typeof value !== 'string') continue
+        const path = key.trim()
+        const remote = value.trim()
+        if (path && remote) out[path] = remote
+      }
+      return out
+    } catch {
+      return {}
+    }
+  }
+
+  function writeGit(id: number, map: Record<string, string>): void {
+    try {
+      const keys = Object.keys(map)
+      if (!keys.length) localStorage.removeItem(gitKey(id))
+      else localStorage.setItem(gitKey(id), JSON.stringify(map))
+    } catch {
+      // localStorage 不可用时只影响本次展示，下次进入会重新探测。
+    }
+  }
+
+  /** 当前空间下所有已记录的 Git 地址。 */
+  function gitUrls(id: number): Record<string, string> {
+    return readGit(id)
+  }
+
+  function gitUrl(id: number, path: string): string {
+    return readGit(id)[path.trim()] || ''
+  }
+
+  /** 新增目录后探测 Git 远端并写入目录表；没有 git / 不是仓库时不写。 */
+  async function rememberGit(id: number, paths: string[]): Promise<Record<string, string>> {
+    const list = normalize(paths)
+    const bridge = window.api?.loop
+    if (!id || !list.length || !bridge?.gitRemote) return readGit(id)
+    const map = readGit(id)
+    let changed = false
+    for (const path of list) {
+      if (!path || map[path]) continue
+      const remote = await bridge.gitRemote(path).catch(() => '')
+      if (!remote) continue
+      map[path] = remote
+      changed = true
+    }
+    if (changed) writeGit(id, map)
+    return map
+  }
+
+  /** 移除登记时顺手清掉对应的 Git 地址。 */
+  function forgetGit(id: number, paths: string[]): void {
+    const map = readGit(id)
+    let changed = false
+    for (const path of normalize(paths)) {
+      if (!map[path]) continue
+      delete map[path]
+      changed = true
+    }
+    if (changed) writeGit(id, map)
   }
 
   /** 空间下的全部本机目录。 */
@@ -117,16 +320,20 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
   }
 
   function removeDirectory(id: number, path: string): string[] {
-    const next = readDirs(id).filter((item) => item !== path.trim())
+    const target = path.trim()
+    const next = readDirs(id).filter((item) => item !== target)
     writeDirs(id, next)
-    if (currentDirectory(id) === path.trim()) setCurrentDirectory(id, next[0] || '')
+    forgetGit(id, [target])
+    if (currentDirectory(id) === target) setCurrentDirectory(id, next[0] || '')
     return next
   }
 
   /** 覆盖空间下的目录列表，用于编辑空间时批量保存。 */
   function setDirectories(id: number, paths: string[]): string[] {
     const next = normalize(paths)
+    const removed = readDirs(id).filter((path) => !next.includes(path))
     writeDirs(id, next)
+    if (removed.length) forgetGit(id, removed)
     if (!next.includes(currentDirectory(id))) setCurrentDirectory(id, next[0] || '')
     return next
   }
@@ -197,9 +404,11 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
           if (current !== generation) return
           session.user = user
         }
-        const result = await listWorkspaces()
+        const result = await listWorkspaces(session.clientId)
         if (current !== generation) return
         items.value = result
+        // 目录归属以服务端为准；失败时静默降级为本地缓存，不阻塞空间列表。
+        await syncDirectories(result, current)
       } catch (err) {
         if (current !== generation) return
         error.value = err instanceof Error ? err.message : '读取工作空间失败'
@@ -217,7 +426,7 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
 
   async function create(input: WorkspaceInput, paths: string[] = []): Promise<Workspace> {
     const current = generation
-    const saved = await createWorkspace(input)
+    const saved = await createWorkspace(input, session.clientId)
     if (current !== generation) throw new Error('账号已变更，请重新操作')
     items.value = [...items.value, saved]
     if (paths.length) {
@@ -229,9 +438,55 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
 
   async function update(id: number, input: WorkspaceInput): Promise<Workspace> {
     const current = generation
-    const saved = await updateWorkspace(id, input)
+    const saved = await updateWorkspace(id, input, session.clientId)
     if (current !== generation) throw new Error('账号已变更，请重新操作')
     items.value = items.value.map((item) => (item.id === id ? saved : item))
+    return saved
+  }
+
+  /**
+   * 拉取已归档空间。归档不是删除：服务和会话/任务归属都还在，
+   * 只有用户展开「已归档」时才请求，平时不进主列表。
+   */
+  async function loadArchived(): Promise<void> {
+    if (!session.loggedIn) {
+      archivedItems.value = []
+      return
+    }
+    const current = generation
+    archivedLoading.value = true
+    try {
+      const result = await listWorkspaces(session.clientId, 'archived')
+      if (current !== generation) return
+      archivedItems.value = result
+    } catch (err) {
+      // 归档列表是次要信息，失败不污染主列表的错误提示，由调用方决定怎么提示。
+      if (current !== generation) return
+      throw err
+    } finally {
+      if (current === generation) archivedLoading.value = false
+    }
+  }
+
+  /** 归档空间。从主列表移入已归档列表，本机目录绑定保持不动。 */
+  async function archive(id: number): Promise<Workspace> {
+    const current = generation
+    const saved = await archiveWorkspace(id, session.clientId)
+    if (current !== generation) throw new Error('账号已变更，请重新操作')
+    items.value = items.value.filter((item) => item.id !== id)
+    archivedItems.value = [...archivedItems.value.filter((item) => item.id !== id), saved]
+    return saved
+  }
+
+  /** 恢复归档空间。回到主列表，目录绑定原样可用。 */
+  async function unarchive(id: number): Promise<Workspace> {
+    const current = generation
+    const saved = await unarchiveWorkspace(id, session.clientId)
+    if (current !== generation) throw new Error('账号已变更，请重新操作')
+    archivedItems.value = archivedItems.value.filter((item) => item.id !== id)
+    items.value = [...items.value.filter((item) => item.id !== id), saved].sort(
+      (a, b) => a.id - b.id
+    )
     return saved
   }
 
@@ -269,11 +524,14 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
     if (!paths.length) return
     // 空间已由用户创建时不再往任意空间里塞旧数据，交由用户在空间内导入。
     if (items.value.length > 0) return
-    const target = await createWorkspace({
-      name: '默认工作空间',
-      description: '升级时自动建立，用于归置旧版本按目录保存的对话和任务',
-      icon: DEFAULT_WORKSPACE_ICON
-    })
+    const target = await createWorkspace(
+      {
+        name: '默认工作空间',
+        description: '升级时自动建立，用于归置旧版本按目录保存的对话和任务',
+        icon: DEFAULT_WORKSPACE_ICON
+      },
+      session.clientId
+    )
     if (current !== generation) return
     items.value = [...items.value, target]
     writeDirs(
@@ -296,16 +554,24 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
 
   return {
     items,
+    archivedItems,
+    archivedLoading,
     loading,
     error,
     migrationWarning,
     load,
+    loadArchived,
     create,
     update,
+    archive,
+    unarchive,
     directories,
     addDirectory,
     removeDirectory,
     setDirectories,
+    gitUrls,
+    gitUrl,
+    rememberGit,
     currentDirectory,
     setCurrentDirectory,
     systemDefault,

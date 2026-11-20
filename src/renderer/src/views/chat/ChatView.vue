@@ -9,6 +9,8 @@ import {
   type ModelItem
 } from '@/api/catalog'
 import { answerQuestion, streamChat } from '@/api/chat'
+import { getAgent } from '@/api/agents'
+import type { SkillOption } from './skillSlash'
 import { syncInstalledPackages } from '@/views/agents/syncInstalled'
 import {
   createConversation,
@@ -44,6 +46,9 @@ const route = useRoute()
 const router = useRouter()
 const agents = ref<AgentItem[]>([])
 const models = ref<ModelItem[]>([])
+/** 当前智能体绑定的技能，供输入框「/」选择。 */
+const agentSkills = ref<SkillOption[]>([])
+const skillsCache = new Map<number, SkillOption[]>()
 const conversations = ref<Conversation[]>([])
 const activeId = ref<number | null>(null)
 const agentId = ref(localStorage.getItem('everycode.agentId') || '')
@@ -55,6 +60,8 @@ const directories = ref<string[]>([])
 const workspaceNames = ref<Record<string, string>>({})
 const workspaceDialogOpen = ref(false)
 const workspaceDialogSeed = ref('')
+const workspaceDialogMode = ref<'create' | 'edit'>('create')
+const workspaceDialogName = ref('')
 const renameTarget = ref<Conversation | null>(null)
 const renameOpen = ref(false)
 const renaming = ref(false)
@@ -109,6 +116,50 @@ watch(agentId, (value) => localStorage.setItem('everycode.agentId', value))
 watch(modelId, (value) => {
   if (value) localStorage.setItem('everycode.modelId', String(value))
 })
+
+/** 当前选中的智能体（未选时服务端用默认项，这里同样回落到默认）。 */
+const currentAgentDbId = computed(() => {
+  const hit =
+    agents.value.find((item) => item.agentId === agentId.value) ||
+    agents.value.find((item) => item.isDefault) ||
+    agents.value[0]
+  return hit?.id ?? null
+})
+
+watch(
+  currentAgentDbId,
+  (id) => {
+    void loadAgentSkills(id)
+  },
+  { immediate: true }
+)
+
+/** 拉取智能体绑定的技能；结果按智能体缓存，force 时跳过缓存。 */
+async function loadAgentSkills(id: number | null, force = false): Promise<void> {
+  if (!id) {
+    agentSkills.value = []
+    return
+  }
+  const cached = force ? undefined : skillsCache.get(id)
+  if (cached) {
+    agentSkills.value = cached
+    return
+  }
+  try {
+    const detail = await getAgent(id)
+    const seen = new Set<string>()
+    const list = detail.skills.flatMap((skill) => {
+      const name = (skill.name ?? '').trim()
+      if (!name || seen.has(name)) return []
+      seen.add(name)
+      return [{ name, description: (skill.description ?? '').trim() }]
+    })
+    skillsCache.set(id, list)
+    if (currentAgentDbId.value === id) agentSkills.value = list
+  } catch {
+    if (currentAgentDbId.value === id) agentSkills.value = []
+  }
+}
 
 onMounted(() => {
   if (session.loggedIn) void initialize()
@@ -203,6 +254,8 @@ function bindSocket(): void {
 async function boot(generation: number): Promise<void> {
   bindSocket()
   errorText.value = ''
+  // 插件同步可能改动智能体绑定的技能，缓存整体作废。
+  skillsCache.clear()
   const [agentList, modelList, conversationList] = await Promise.all([
     listAgents().catch(() => []),
     listModels().catch(() => []),
@@ -218,7 +271,10 @@ async function boot(generation: number): Promise<void> {
   try {
     const synced = await syncInstalledPackages()
     if (synced.error) errorText.value = synced.error
-    if (synced.changed) agents.value = await listAgents().catch(() => agents.value)
+    if (synced.changed) {
+      agents.value = await listAgents().catch(() => agents.value)
+      await loadAgentSkills(currentAgentDbId.value, true)
+    }
   } catch (err) {
     errorText.value = err instanceof Error ? err.message : '同步智能体失败'
   }
@@ -391,6 +447,7 @@ function directoryTouched(path: string, requested: string): void {
   spaces.setCurrentDirectory(id, key)
   if (!spaces.directories(id).includes(key)) {
     directories.value = spaces.addDirectory(id, key)
+    void spaces.rememberGit(id, [key])
   } else {
     directories.value = spaces.directories(id)
   }
@@ -464,13 +521,6 @@ async function onSelectDirectory(path: string): Promise<void> {
   startNew()
 }
 
-/** 在指定目录下新建对话：先切过去，再清空视图。 */
-async function onCreateInDirectory(path: string): Promise<void> {
-  if (sending.value) return
-  await selectDirectory(path)
-  startNew()
-}
-
 /** 把目录加入当前空间（不切换空间）。 */
 async function onAddDirectory(seed = ''): Promise<void> {
   if (!workspaceId.value) return
@@ -487,6 +537,8 @@ async function onAddDirectory(seed = ''): Promise<void> {
     return
   }
   directories.value = spaces.addDirectory(workspaceId.value, path)
+  // 新加入的目录如果是 Git 仓库，记下远端地址（只存本机）。
+  void spaces.rememberGit(workspaceId.value, [path])
   await refreshWorkspaces()
   await selectDirectory(path)
   startNew()
@@ -602,12 +654,35 @@ async function openWorkspaceDialog(seed = ''): Promise<void> {
     }
   }
   workspaceDialogSeed.value = preset
+  workspaceDialogMode.value = 'create'
+  workspaceDialogName.value = ''
   workspaceDialogOpen.value = true
 }
 
-/** 新建目录完成：把它加入当前空间并切过去。 */
+/** 打开编辑目录弹窗：只改显示名，不动本机目录绑定。 */
+function openWorkspaceEdit(path: string): void {
+  if (!window.api?.loop) {
+    errorText.value = '工作目录只能在桌面端编辑'
+    return
+  }
+  const target = path.trim()
+  if (!target) return
+  workspaceDialogSeed.value = target
+  workspaceDialogMode.value = 'edit'
+  workspaceDialogName.value = workspaceNames.value[target] || ''
+  workspaceDialogOpen.value = true
+}
+
+/** 目录弹窗确认：已登记的目录只刷新名称，新目录再加入空间并切过去。 */
 async function onWorkspaceCreated(entry: { path: string }): Promise<void> {
   await refreshWorkspaces()
+  const id = workspaceId.value
+  if (!id) return
+  if (spaces.directories(id).includes(entry.path)) {
+    // 编辑已有目录时顺手补一次 Git 地址，之前没探测到也不会被覆盖。
+    void spaces.rememberGit(id, [entry.path])
+    return
+  }
   await onAddDirectory(entry.path)
 }
 
@@ -827,7 +902,7 @@ function numberOrNull(value: string | null): number | null {
       :default-workspace="defaultWorkspace"
       :workspace-names="workspaceNames"
       @select="onSelectDirectory"
-      @create="onCreateInDirectory"
+      @edit="openWorkspaceEdit"
       @add-directory="openWorkspaceDialog()"
       @add-folder="openWorkspaceDialog"
       @drop-directory="onDropDirectory"
@@ -861,6 +936,7 @@ function numberOrNull(value: string | null): number | null {
         :agent-locked="activeId !== null || sending"
         :models="models"
         :sending="sending"
+        :skills="agentSkills"
         :seed="composerSeed"
         :seed-key="composerSeedKey"
         :workspace="workspace"
@@ -891,6 +967,8 @@ function numberOrNull(value: string | null): number | null {
     <WorkspaceDialog
       v-model:show="workspaceDialogOpen"
       :initial-path="workspaceDialogSeed"
+      :initial-name="workspaceDialogName"
+      :mode="workspaceDialogMode"
       :default-workspace="defaultWorkspace"
       @created="onWorkspaceCreated"
     />

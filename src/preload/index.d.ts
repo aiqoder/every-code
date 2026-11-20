@@ -29,6 +29,7 @@ export interface DesktopApi {
     clearWorkspace: () => Promise<void>
     pickDirectory: () => Promise<string>
     isDirectory: (path: string) => Promise<boolean>
+    gitRemote: (path: string) => Promise<string>
     listInventory: () => Promise<LoopInventory>
     listAgentHome: () => Promise<LoopAgentHome>
     installPackage: (filePath?: string, extraReserved?: string[]) => Promise<LoopPackage | null>

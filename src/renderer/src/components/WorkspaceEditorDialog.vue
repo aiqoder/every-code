@@ -40,6 +40,8 @@ const icon = ref<WorkspaceIconKey>(DEFAULT_WORKSPACE_ICON)
 /** 空间下的本地目录：一个空间可以挂多个目录，目录只是空间里的分组。 */
 const directories = ref<string[]>([])
 const originalDirectories = ref<string[]>([])
+/** 目录路径 → Git 远端地址；只用于展示和本机记录。 */
+const gitMap = ref<Record<string, string>>({})
 const advancedOpen = ref(false)
 const saving = ref(false)
 const touched = ref(false)
@@ -66,6 +68,7 @@ async function loadDirectories(id: number): Promise<void> {
   if (!props.show || props.workspace?.id !== id) return
   directories.value = value
   originalDirectories.value = value.slice()
+  gitMap.value = store.gitUrls(id)
 }
 
 watch(
@@ -81,6 +84,7 @@ watch(
     icon.value = normalizeWorkspaceIcon(target?.icon)
     directories.value = []
     originalDirectories.value = []
+    gitMap.value = {}
     if (target) void loadDirectories(target.id)
   }
 )
@@ -95,6 +99,12 @@ async function addDirectory(): Promise<void> {
   if (!path || directories.value.includes(path)) return
   directories.value = [...directories.value, path]
   advancedOpen.value = true
+  // 新增目录时探测 Git 地址并记到当前空间的目录表里（只存本机）。
+  if (props.workspace) {
+    const id = props.workspace.id
+    const map = await store.rememberGit(id, [path])
+    if (props.show && props.workspace?.id === id) gitMap.value = map
+  }
 }
 
 function removeDirectory(path: string): void {
@@ -119,10 +129,14 @@ async function submit(): Promise<void> {
       const changed =
         before.length !== after.length || before.some((path, index) => path !== after[index])
       if (changed) store.setDirectories(saved.id, after)
+      if (after.length) gitMap.value = await store.rememberGit(saved.id, after)
       message.success('工作空间已更新')
       emit('updated', saved)
     } else {
       const saved = await store.create(input, directories.value)
+      if (directories.value.length) {
+        gitMap.value = await store.rememberGit(saved.id, directories.value)
+      }
       message.success('工作空间已创建')
       emit('created', saved)
     }
@@ -219,7 +233,16 @@ async function submit(): Promise<void> {
           </p>
           <div v-for="path in directories" :key="path" class="flex items-center gap-2 py-1">
             <FolderIcon class="h-4 w-4 shrink-0 text-[var(--ec-fg-muted)]" />
-            <span class="min-w-0 flex-1 truncate text-sm" :title="path">{{ path }}</span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-sm" :title="path">{{ path }}</span>
+              <span
+                v-if="gitMap[path]"
+                class="block truncate text-[11px] text-[var(--ec-fg-muted)]"
+                :title="gitMap[path]"
+              >
+                {{ gitMap[path] }}
+              </span>
+            </span>
             <button
               type="button"
               class="shrink-0 rounded-md px-2 py-1 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-danger)]"

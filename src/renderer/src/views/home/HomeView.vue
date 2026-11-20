@@ -5,17 +5,25 @@ import UiButton from '@/components/ui/UiButton.vue'
 import WorkspaceEditorDialog from '@/components/WorkspaceEditorDialog.vue'
 import WorkspaceIcon from '@/components/WorkspaceIcon.vue'
 import { type Workspace } from '@/api/workspaces'
+import { useDialog, useMessage } from '@/components/ui/feedback'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { useWorkspaceTabsStore } from '@/stores/workspaceTabsStore'
 import FolderIcon from '@/views/chat/components/icons/FolderIcon.vue'
 import PlusIcon from '@/views/chat/components/icons/PlusIcon.vue'
 
 const router = useRouter()
 const session = useSessionStore()
 const store = useWorkspaceStore()
+const tabs = useWorkspaceTabsStore()
+const message = useMessage()
+const dialog = useDialog()
 
 const editorOpen = ref(false)
 const editing = ref<Workspace | null>(null)
+/** 已归档区默认收起，展开时才拉取已归档空间。 */
+const archivedOpen = ref(false)
+const archivedBusy = ref(false)
 /** 首帧尚未发起加载时也按加载中展示，避免闪一下空状态。 */
 const booted = ref(false)
 
@@ -92,6 +100,60 @@ async function retry(): Promise<void> {
 
 function onCreated(workspace: Workspace): void {
   enter(workspace)
+}
+
+/** 展开/收起已归档区。展开时按需拉取，避免每次进首页都多一次请求。 */
+async function toggleArchived(): Promise<void> {
+  archivedOpen.value = !archivedOpen.value
+  if (!archivedOpen.value) return
+  archivedBusy.value = true
+  try {
+    await store.loadArchived()
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : '读取已归档空间失败')
+  } finally {
+    archivedBusy.value = false
+  }
+}
+
+/**
+ * 归档空间。工作空间没有删除：归档只把它从列表里隐去，
+ * 对话、任务和本机目录绑定都原样保留，随时可以恢复。
+ */
+function onArchive(workspace: Workspace): void {
+  dialog.warning({
+    title: '归档工作空间',
+    content: `归档后「${workspace.name}」会从空间列表里消失，但对话、任务和目录都不会被删除，可以随时恢复。`,
+    positiveText: '归档',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await store.archive(workspace.id)
+        tabs.close(workspace.id)
+        message.success('已归档')
+        if (archivedOpen.value) await store.loadArchived().catch(() => undefined)
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : '归档失败')
+      }
+    }
+  })
+}
+
+function onUnarchive(workspace: Workspace): void {
+  dialog.warning({
+    title: '恢复工作空间',
+    content: `恢复后「${workspace.name}」会重新出现在空间列表里，原来的对话、任务和目录都还在。`,
+    positiveText: '恢复',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await store.unarchive(workspace.id)
+        message.success('已恢复')
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : '恢复失败')
+      }
+    }
+  })
 }
 </script>
 
@@ -212,16 +274,89 @@ function onCreated(workspace: Workspace): void {
               <span class="truncate">点击进入对话</span>
             </div>
           </button>
-          <button
-            type="button"
-            class="absolute right-3 top-3 rounded-md px-2 py-1 text-xs text-[var(--ec-fg-muted)] opacity-0 transition-opacity hover:bg-[color-mix(in_srgb,var(--ec-fg)_10%,transparent)] hover:text-[var(--ec-fg)] focus-visible:opacity-100 group-hover:opacity-100"
-            :aria-label="`编辑 ${workspace.name}`"
-            @click="openEdit(workspace)"
+          <div
+            class="absolute right-2 top-2 flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100"
           >
-            编辑
-          </button>
+            <button
+              type="button"
+              class="rounded-md px-2 py-1 text-xs text-[var(--ec-fg-muted)] transition-colors hover:bg-[color-mix(in_srgb,var(--ec-fg)_10%,transparent)] hover:text-[var(--ec-fg)]"
+              :aria-label="`编辑 ${workspace.name}`"
+              @click="openEdit(workspace)"
+            >
+              编辑
+            </button>
+            <button
+              type="button"
+              class="rounded-md px-2 py-1 text-xs text-[var(--ec-fg-muted)] transition-colors hover:bg-[color-mix(in_srgb,var(--ec-fg)_10%,transparent)] hover:text-[var(--ec-fg)]"
+              :aria-label="`归档 ${workspace.name}`"
+              @click="onArchive(workspace)"
+            >
+              归档
+            </button>
+          </div>
         </li>
       </ul>
+
+      <!-- 已归档：工作空间没有删除，归档只是从列表隐去，这里可以随时恢复 -->
+      <section v-if="session.loggedIn" class="mt-8">
+        <button
+          type="button"
+          class="flex items-center gap-1.5 text-xs text-[var(--ec-fg-muted)] transition-colors hover:text-[var(--ec-fg)]"
+          :aria-expanded="archivedOpen"
+          @click="toggleArchived"
+        >
+          <span
+            aria-hidden="true"
+            class="inline-block transition-transform"
+            :class="archivedOpen ? 'rotate-90' : ''"
+          >
+            ▸
+          </span>
+          <span>
+            已归档空间{{ store.archivedItems.length ? `（${store.archivedItems.length}）` : '' }}
+          </span>
+        </button>
+
+        <div
+          v-if="archivedOpen"
+          class="mt-3 overflow-hidden rounded-xl border border-[var(--ec-border)]"
+        >
+          <p v-if="archivedBusy" class="px-4 py-3 text-xs text-[var(--ec-fg-muted)]">加载中…</p>
+          <p
+            v-else-if="!store.archivedItems.length"
+            class="px-4 py-3 text-xs text-[var(--ec-fg-muted)]"
+          >
+            还没有已归档的空间。
+          </p>
+          <ul v-else class="divide-y divide-[var(--ec-border)]">
+            <li
+              v-for="item in store.archivedItems"
+              :key="item.id"
+              class="flex items-center gap-3 px-4 py-3"
+            >
+              <span
+                class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[var(--ec-canvas-inset)]"
+              >
+                <WorkspaceIcon :icon="item.icon" class="h-4 w-4 text-[var(--ec-fg-muted)]" />
+              </span>
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-sm text-[var(--ec-fg)]">{{ item.name }}</p>
+                <p class="mt-0.5 text-xs text-[var(--ec-fg-muted)]">
+                  归档于 {{ item.archivedAt || '未知时间' }}
+                </p>
+              </div>
+              <button
+                type="button"
+                class="shrink-0 rounded-md px-2 py-1 text-xs text-[var(--ec-accent)] transition-colors hover:bg-[color-mix(in_srgb,var(--ec-accent)_12%,transparent)]"
+                :aria-label="`恢复 ${item.name}`"
+                @click="onUnarchive(item)"
+              >
+                恢复
+              </button>
+            </li>
+          </ul>
+        </div>
+      </section>
 
       <p
         v-if="store.error && spaces.length"

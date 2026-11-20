@@ -689,7 +689,12 @@ function openRunConversation(run: ScheduleRun): void {
         @remove-run="confirmRemoveRun"
         @refresh="reload"
       />
-      <div v-else class="window-drag flex min-h-0 flex-1 items-center justify-center">
+      <!--
+        这里不能标 window-drag：这块空白几乎铺满右侧，标记后整片都会变成窗口拖拽区，
+        落在它上面的弹窗、下拉、提示条会被系统吞掉鼠标事件，表现为「弹窗点什么都没反应」。
+        拖拽窗口交给顶部导航条，本页已有的 window-drag 条幅足够用。
+      -->
+      <div v-else class="flex min-h-0 flex-1 items-center justify-center">
         <p class="text-sm text-[var(--ec-fg-muted)]">点击左侧任务名称查看详情</p>
       </div>
 

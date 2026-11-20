@@ -1,6 +1,7 @@
 import { BrowserWindow, dialog, ipcMain, shell, type WebContents } from 'electron'
 import type { LoopMessage } from '../../shared/loop'
 import { dispatch } from './agent/dispatch'
+import { gitRemoteOf } from './agent/git'
 import {
   clearWorkspace,
   defaultWorkspace,
@@ -39,6 +40,7 @@ export function registerLoop(): void {
   ipcMain.handle('loop:clear-workspace', () => clearWorkspace())
   ipcMain.handle('loop:pick-directory', (event) => pickDirectory(event.sender))
   ipcMain.handle('loop:is-directory', (_event, path: string) => isDirectoryPath(path))
+  ipcMain.handle('loop:git-remote', (_event, path: string) => gitRemoteOf(path))
   ipcMain.handle('loop:list-agent-home', () => ({
     toolsDir: userToolsDir(),
     packages: listPackageViews(),

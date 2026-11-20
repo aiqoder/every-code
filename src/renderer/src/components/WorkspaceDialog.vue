@@ -12,10 +12,14 @@ const props = withDefaults(
     show: boolean
     /** 拖入或外部指定的文件夹，打开时直接预填。 */
     initialPath?: string
+    /** 编辑已有目录时带上的名称。 */
+    initialName?: string
+    /** create：新建目录；edit：编辑已有目录的名称。 */
+    mode?: 'create' | 'edit'
     /** 系统默认目录，名称固定显示为「默认目录」。 */
     defaultWorkspace?: string
   }>(),
-  { initialPath: '', defaultWorkspace: '' }
+  { initialPath: '', initialName: '', mode: 'create', defaultWorkspace: '' }
 )
 
 const emit = defineEmits<{
@@ -31,6 +35,9 @@ const saving = ref(false)
 const isDefault = computed(
   () => Boolean(path.value) && path.value === (props.defaultWorkspace || '').trim()
 )
+const editing = computed(() => props.mode === 'edit')
+const title = computed(() => (editing.value ? '编辑目录' : '新建目录'))
+const chooseLabel = computed(() => (path.value ? '选择其他文件夹' : '选择文件夹'))
 const canSave = computed(() => Boolean(path.value.trim() && name.value.trim()) && !saving.value)
 
 /** 默认名称取末级文件夹名；系统默认目录固定叫「默认目录」。 */
@@ -49,12 +56,7 @@ async function chooseFolder(): Promise<void> {
     return
   }
   const picked = await window.api.loop.pickDirectory().catch(() => '')
-  if (picked) {
-    fill(picked)
-    return
-  }
-  // 还没选到文件夹就取消了，直接收起空弹窗。
-  if (!path.value) emit('update:show', false)
+  if (picked) fill(picked)
 }
 
 async function confirm(): Promise<void> {
@@ -83,12 +85,15 @@ watch(
     if (!show) return
     saving.value = false
     const preset = (props.initialPath || '').trim()
-    if (preset) fill(preset)
-    else {
-      path.value = ''
-      name.value = ''
-      void chooseFolder()
+    if (preset) {
+      fill(preset)
+      const given = (props.initialName || '').trim()
+      if (given) name.value = given
+      return
     }
+    // 新建目录只打开本弹窗，由用户点「选择文件夹」，不再自动拉起系统选择器。
+    path.value = ''
+    name.value = ''
   }
 )
 </script>
@@ -96,7 +101,7 @@ watch(
 <template>
   <UiDialog
     :show="show"
-    title="新建目录"
+    :title="title"
     width="30rem"
     :mask-closable="!saving"
     :close-on-esc="!saving"
@@ -117,11 +122,12 @@ watch(
             {{ path || '还没有选择文件夹' }}
           </span>
           <button
+            v-if="!editing"
             type="button"
             class="shrink-0 rounded-md px-2 py-1 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
             @click="chooseFolder"
           >
-            选择其他文件夹
+            {{ chooseLabel }}
           </button>
         </div>
       </div>

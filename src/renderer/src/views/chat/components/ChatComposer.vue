@@ -1,11 +1,19 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import UiAvatar from '@/components/ui/UiAvatar.vue'
 import UiSelect from '@/components/ui/UiSelect.vue'
 import UiTextarea from '@/components/ui/UiTextarea.vue'
 import WorkspaceMenu from './WorkspaceMenu.vue'
+import SkillSlashMenu from './SkillSlashMenu.vue'
 import type { SelectOption } from '@/components/ui/types'
 import { agentLabel, type AgentItem, type ModelItem } from '@/api/catalog'
+import {
+  applySkillPick,
+  filterSkills,
+  findSlashToken,
+  type SkillOption,
+  type SlashToken
+} from '../skillSlash'
 
 const props = defineProps<{
   agents: AgentItem[]
@@ -16,6 +24,8 @@ const props = defineProps<{
   sending: boolean
   seed?: string
   seedKey?: number
+  /** 当前智能体绑定的技能，输入「/」时供选择 */
+  skills?: SkillOption[]
   /** 当前目录 */
   workspace?: string
   /** 当前空间下的全部目录 */
@@ -73,11 +83,105 @@ const modelOptions = computed<SelectOption[]>(() =>
 function submit(): void {
   const text = draft.value.trim()
   if (!text || props.sending) return
+  slashToken.value = null
   emit('send', text)
   draft.value = ''
 }
 
+// ---- 「/」选技能 ----
+const areaRef = ref<InstanceType<typeof UiTextarea> | null>(null)
+const slashToken = ref<SlashToken | null>(null)
+const slashActive = ref(0)
+/** Esc 关闭后，同一个 token 不再自动弹出；继续输入或换个位置才恢复。 */
+const slashDismissed = ref(false)
+/** 选中替换后、光标落位前，忽略 keyup 触发的重算，避免菜单闪回。 */
+const slashPicking = ref(false)
+
+const slashItems = computed<SkillOption[]>(() => {
+  const token = slashToken.value
+  if (!token || slashDismissed.value) return []
+  return filterSkills(props.skills || [], token.query)
+})
+
+const slashOpen = computed(() => slashItems.value.length > 0)
+
+watch(
+  () => slashItems.value.length,
+  (count) => {
+    if (slashActive.value >= count) slashActive.value = Math.max(0, count - 1)
+  }
+)
+
+function textareaEl(): HTMLTextAreaElement | null {
+  const el = areaRef.value?.$el as HTMLTextAreaElement | undefined
+  return el && el.tagName === 'TEXTAREA' ? el : null
+}
+
+/** 输入、点击、方向键移动光标后重算斜杠 token。 */
+function refreshSlash(): void {
+  if (slashPicking.value) return
+  const el = textareaEl()
+  if (!el || document.activeElement !== el || el.selectionStart !== el.selectionEnd) {
+    slashToken.value = null
+    return
+  }
+  const token = findSlashToken(el.value, el.selectionStart)
+  const prev = slashToken.value
+  if (!token || !prev || token.start !== prev.start || token.query !== prev.query) {
+    slashDismissed.value = false
+    slashActive.value = 0
+  }
+  slashToken.value = token
+}
+
+function moveSlashActive(delta: number): void {
+  const count = slashItems.value.length
+  if (!count) return
+  slashActive.value = (slashActive.value + delta + count) % count
+}
+
+function pickSkill(index: number): void {
+  const token = slashToken.value
+  const item = slashItems.value[index]
+  const el = textareaEl()
+  if (!token || !item || !el) return
+  const result = applySkillPick(el.value, token, item.name)
+  draft.value = result.text
+  slashToken.value = null
+  slashDismissed.value = false
+  slashPicking.value = true
+  void nextTick(() => {
+    el.focus()
+    el.setSelectionRange(result.caret, result.caret)
+    slashPicking.value = false
+  })
+}
+
 function onKeydown(event: KeyboardEvent): void {
+  // 输入法组合中的 Enter 是确认候选词，不能触发发送或选中。
+  if (event.isComposing || event.keyCode === 229) return
+  if (slashOpen.value) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      moveSlashActive(1)
+      return
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      moveSlashActive(-1)
+      return
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault()
+      pickSkill(slashActive.value)
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      slashDismissed.value = true
+      return
+    }
+  }
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
     submit()
@@ -100,14 +204,27 @@ function onModelChange(value: string | number | null): void {
 
 <template>
   <form class="px-4 pt-2 pb-4" @submit.prevent="submit">
-    <div class="composer-card mx-auto max-w-3xl rounded-2xl border px-3 pt-1 pb-2">
+    <div class="composer-card relative mx-auto max-w-3xl rounded-2xl border px-3 pt-1 pb-2">
+      <SkillSlashMenu
+        v-if="slashOpen"
+        :items="slashItems"
+        :active="slashActive"
+        @pick="pickSkill"
+        @hover="(index) => (slashActive = index)"
+      />
       <UiTextarea
+        ref="areaRef"
         v-model="draft"
         :rows="2"
         :bordered="false"
-        placeholder="想干什么就告诉我？"
+        placeholder="想干什么就告诉我？输入 / 选择技能"
         class="select-text"
         @keydown="onKeydown"
+        @input="refreshSlash"
+        @keyup="refreshSlash"
+        @click="refreshSlash"
+        @focus="refreshSlash"
+        @blur="slashToken = null"
       />
       <div class="mt-1 flex items-center gap-1">
         <div

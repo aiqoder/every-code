@@ -11,6 +11,8 @@ import AgentIcon from '@/views/chat/components/icons/AgentIcon.vue'
 import InstallPackagePanel from './components/InstallPackagePanel.vue'
 import PackageUiDialog from './components/PackageUiDialog.vue'
 import PredefinedToolsDialog from './components/PredefinedToolsDialog.vue'
+import LibraryToolsPanel from './components/library/LibraryToolsPanel.vue'
+import LibrarySkillsPanel from './components/library/LibrarySkillsPanel.vue'
 import { syncInstalledPackages } from './syncInstalled'
 
 const session = useSessionStore()
@@ -31,8 +33,11 @@ const query = ref('')
 const uiPkg = ref<LoopPackage | null>(null)
 /** 正在选装服务端预定义工具的插件。 */
 const toolsPkg = ref<LoopPackage | null>(null)
-/** 二级栏当前分区：本机已安装 / 服务端配置的可见智能体（含管理员配置的全局项）。 */
-const scope = ref<'installed' | 'server'>('installed')
+/** 二级栏当前分区：本机已安装 / 服务端智能体 / 服务端工具库 / 服务端技能库。 */
+const scope = ref<'installed' | 'server' | 'tools' | 'skills'>('installed')
+/** 工具库 / 技能库条目数，由面板加载后回报。 */
+const toolsCount = ref(0)
+const skillsCount = ref(0)
 
 const linkedIds = computed(
   () =>
@@ -365,6 +370,38 @@ async function onOpenToolsDir(): Promise<void> {
             shownAgents.length
           }}</span>
         </button>
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm"
+          :class="
+            scope === 'tools'
+              ? 'bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)] font-medium text-[var(--ec-fg)]'
+              : 'text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]'
+          "
+          :aria-current="scope === 'tools' ? 'page' : undefined"
+          @click="scope = 'tools'"
+        >
+          <span class="min-w-0 flex-1 truncate">工具库</span>
+          <span v-if="session.loggedIn" class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">{{
+            toolsCount
+          }}</span>
+        </button>
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm"
+          :class="
+            scope === 'skills'
+              ? 'bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)] font-medium text-[var(--ec-fg)]'
+              : 'text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]'
+          "
+          :aria-current="scope === 'skills' ? 'page' : undefined"
+          @click="scope = 'skills'"
+        >
+          <span class="min-w-0 flex-1 truncate">技能库</span>
+          <span v-if="session.loggedIn" class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">{{
+            skillsCount
+          }}</span>
+        </button>
       </nav>
       <footer class="shrink-0 border-t border-[var(--ec-border)] p-2">
         <button
@@ -379,212 +416,227 @@ async function onOpenToolsDir(): Promise<void> {
     </aside>
 
     <section class="ec-stage flex min-w-0 flex-1 flex-col">
-      <div
-        class="window-drag flex shrink-0 items-center gap-2 border-b border-[var(--ec-border)] px-5 py-2.5"
-      >
-        <p class="min-w-0 flex-1 truncate text-sm font-medium">
-          {{ scope === 'installed' ? '本机已安装' : '服务器智能体' }}
+      <template v-if="scope === 'installed' || scope === 'server'">
+        <div
+          class="window-drag flex shrink-0 items-center gap-2 border-b border-[var(--ec-border)] px-5 py-2.5"
+        >
+          <p class="min-w-0 flex-1 truncate text-sm font-medium">
+            {{ scope === 'installed' ? '本机已安装' : '服务器智能体' }}
+          </p>
+          <input
+            v-model="query"
+            type="search"
+            placeholder="搜索智能体"
+            aria-label="搜索智能体"
+            class="h-7 w-52 rounded-md border border-[var(--ec-field-border)] bg-[var(--ec-field)] px-2 text-sm text-[var(--ec-fg)] outline-none"
+          />
+        </div>
+        <p
+          v-if="errorText"
+          class="mx-5 mt-3 rounded-md border border-[color-mix(in_srgb,var(--ec-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--ec-danger)_12%,transparent)] px-3 py-2 text-sm text-[var(--ec-danger)]"
+        >
+          {{ errorText }}
         </p>
-        <input
-          v-model="query"
-          type="search"
-          placeholder="搜索智能体"
-          aria-label="搜索智能体"
-          class="h-7 w-52 rounded-md border border-[var(--ec-field-border)] bg-[var(--ec-field)] px-2 text-sm text-[var(--ec-fg)] outline-none"
-        />
-      </div>
-      <p
-        v-if="errorText"
-        class="mx-5 mt-3 rounded-md border border-[color-mix(in_srgb,var(--ec-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--ec-danger)_12%,transparent)] px-3 py-2 text-sm text-[var(--ec-danger)]"
-      >
-        {{ errorText }}
-      </p>
-      <div class="mt-3 min-h-0 flex-1 overflow-auto px-5 pb-4">
-        <template v-if="scope === 'installed'">
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            <article
-              v-for="item in visiblePackages"
-              :key="item.id"
-              class="flex flex-col rounded-xl border px-3 py-3"
-              :class="
-                packageActive(item)
-                  ? 'border-[var(--ec-accent)] bg-[color-mix(in_srgb,var(--ec-accent)_12%,transparent)]'
-                  : 'border-[var(--ec-border)] ec-skin-raised'
-              "
-            >
-              <button
-                type="button"
-                class="flex w-full items-start gap-2 rounded-lg text-left"
-                @click="onSelectPackage(item.id)"
+        <div class="mt-3 min-h-0 flex-1 overflow-auto px-5 pb-4">
+          <template v-if="scope === 'installed'">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              <article
+                v-for="item in visiblePackages"
+                :key="item.id"
+                class="flex flex-col rounded-xl border px-3 py-3"
+                :class="
+                  packageActive(item)
+                    ? 'border-[var(--ec-accent)] bg-[color-mix(in_srgb,var(--ec-accent)_12%,transparent)]'
+                    : 'border-[var(--ec-border)] ec-skin-raised'
+                "
               >
-                <img
-                  v-if="item.avatar"
-                  :src="item.avatar"
-                  alt=""
-                  class="h-9 w-9 shrink-0 rounded-full object-cover"
-                />
+                <button
+                  type="button"
+                  class="flex w-full items-start gap-2 rounded-lg text-left"
+                  @click="onSelectPackage(item.id)"
+                >
+                  <img
+                    v-if="item.avatar"
+                    :src="item.avatar"
+                    alt=""
+                    class="h-9 w-9 shrink-0 rounded-full object-cover"
+                  />
+                  <span
+                    v-else
+                    class="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-medium text-white"
+                    :style="{ background: colorOf(item.name) }"
+                  >
+                    {{ initial(item.name) }}
+                  </span>
+                  <span class="min-w-0 flex-1">
+                    <span class="flex items-baseline gap-2">
+                      <span class="truncate text-sm">{{ item.name }}</span>
+                      <span class="shrink-0 text-xs text-[var(--ec-fg-muted)]">{{
+                        item.version
+                      }}</span>
+                    </span>
+                    <span class="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--ec-fg-muted)]">
+                      {{ item.description || '暂无简介' }}
+                    </span>
+                    <span
+                      v-if="!item.remoteId"
+                      class="mt-0.5 block text-xs text-[var(--ec-attention)]"
+                    >
+                      未同步
+                    </span>
+                    <span
+                      v-else-if="item.hasUi && !item.configured"
+                      class="mt-0.5 block text-xs text-[var(--ec-attention)]"
+                    >
+                      还没配置
+                    </span>
+                  </span>
+                </button>
+                <div class="mt-2 flex items-center justify-end gap-1">
+                  <button
+                    type="button"
+                    title="选装服务端工具"
+                    class="mr-auto rounded-md px-1 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)] disabled:opacity-40"
+                    :disabled="packageBusy || actionId !== ''"
+                    @click="openPackageTools(item)"
+                  >
+                    选装工具
+                  </button>
+                  <button
+                    v-if="item.hasUi"
+                    type="button"
+                    class="rounded-md px-1 text-xs hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]"
+                    :class="
+                      item.configured
+                        ? 'text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]'
+                        : 'text-[var(--ec-attention)]'
+                    "
+                    @click="openPackageEnv(item)"
+                  >
+                    配置
+                  </button>
+                  <button
+                    type="button"
+                    title="重新注册"
+                    aria-label="重新注册"
+                    class="grid h-7 w-7 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)] disabled:opacity-40"
+                    :disabled="packageBusy || actionId !== ''"
+                    @click="onReregister(item.id)"
+                  >
+                    <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
+                      <path
+                        d="M13.5 8a5.5 5.5 0 0 1-9.4 3.9M2.5 8a5.5 5.5 0 0 1 9.4-3.9"
+                        stroke="currentColor"
+                        stroke-width="1.4"
+                        stroke-linecap="round"
+                      />
+                      <path
+                        d="M13.6 3.2v3.1H10.5M2.4 12.8V9.7h3.1"
+                        stroke="currentColor"
+                        stroke-width="1.4"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    title="卸载"
+                    aria-label="卸载"
+                    class="grid h-7 w-7 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-danger)] disabled:opacity-40"
+                    :disabled="packageBusy || actionId !== ''"
+                    @click="onUninstallPackage(item.id)"
+                  >
+                    <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
+                      <path
+                        d="M3.5 4.5h9M6.5 4.5V3.2h3V4.5M4.5 4.5l.6 8.2h5.8l.6-8.2"
+                        stroke="currentColor"
+                        stroke-width="1.4"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  </button>
+                </div>
+              </article>
+            </div>
+            <p v-if="visiblePackages.length === 0" class="py-3 text-xs text-[var(--ec-fg-muted)]">
+              {{ query.trim() ? '没有匹配的智能体' : '还没有安装插件' }}
+            </p>
+          </template>
+
+          <template v-else>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              <button
+                v-for="item in shownAgents"
+                :key="item.id"
+                type="button"
+                class="flex items-start gap-2 rounded-xl border px-3 py-3 text-left"
+                :class="
+                  item.agentId && item.agentId === agentId
+                    ? 'border-[var(--ec-accent)] bg-[color-mix(in_srgb,var(--ec-accent)_12%,transparent)]'
+                    : 'border-[var(--ec-border)] ec-skin-raised hover:bg-[color-mix(in_srgb,var(--ec-fg)_6%,transparent)]'
+                "
+                @click="onSelectServerAgent(item)"
+              >
                 <span
-                  v-else
                   class="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-medium text-white"
                   :style="{ background: colorOf(item.name) }"
                 >
                   {{ initial(item.name) }}
                 </span>
-                <span class="min-w-0 flex-1">
-                  <span class="flex items-baseline gap-2">
+                <span class="min-w-0">
+                  <span class="flex items-baseline gap-1.5">
                     <span class="truncate text-sm">{{ item.name }}</span>
-                    <span class="shrink-0 text-xs text-[var(--ec-fg-muted)]">{{
-                      item.version
-                    }}</span>
+                    <span
+                      v-if="item.isDefault"
+                      class="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--ec-accent)_18%,transparent)] px-1.5 text-[11px] text-[var(--ec-accent)]"
+                      >默认</span
+                    >
+                    <span
+                      v-else-if="item.isGlobal"
+                      class="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--ec-fg)_10%,transparent)] px-1.5 text-[11px] text-[var(--ec-fg-muted)]"
+                      >全局</span
+                    >
                   </span>
                   <span class="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--ec-fg-muted)]">
                     {{ item.description || '暂无简介' }}
                   </span>
-                  <span
-                    v-if="!item.remoteId"
-                    class="mt-0.5 block text-xs text-[var(--ec-attention)]"
-                  >
-                    未同步
-                  </span>
-                  <span
-                    v-else-if="item.hasUi && !item.configured"
-                    class="mt-0.5 block text-xs text-[var(--ec-attention)]"
-                  >
-                    还没配置
-                  </span>
                 </span>
               </button>
-              <div class="mt-2 flex items-center justify-end gap-1">
-                <button
-                  type="button"
-                  title="选装服务端工具"
-                  class="mr-auto rounded-md px-1 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)] disabled:opacity-40"
-                  :disabled="packageBusy || actionId !== ''"
-                  @click="openPackageTools(item)"
-                >
-                  选装工具
-                </button>
-                <button
-                  v-if="item.hasUi"
-                  type="button"
-                  class="rounded-md px-1 text-xs hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]"
-                  :class="
-                    item.configured
-                      ? 'text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]'
-                      : 'text-[var(--ec-attention)]'
-                  "
-                  @click="openPackageEnv(item)"
-                >
-                  配置
-                </button>
-                <button
-                  type="button"
-                  title="重新注册"
-                  aria-label="重新注册"
-                  class="grid h-7 w-7 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)] disabled:opacity-40"
-                  :disabled="packageBusy || actionId !== ''"
-                  @click="onReregister(item.id)"
-                >
-                  <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
-                    <path
-                      d="M13.5 8a5.5 5.5 0 0 1-9.4 3.9M2.5 8a5.5 5.5 0 0 1 9.4-3.9"
-                      stroke="currentColor"
-                      stroke-width="1.4"
-                      stroke-linecap="round"
-                    />
-                    <path
-                      d="M13.6 3.2v3.1H10.5M2.4 12.8V9.7h3.1"
-                      stroke="currentColor"
-                      stroke-width="1.4"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  title="卸载"
-                  aria-label="卸载"
-                  class="grid h-7 w-7 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-danger)] disabled:opacity-40"
-                  :disabled="packageBusy || actionId !== ''"
-                  @click="onUninstallPackage(item.id)"
-                >
-                  <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
-                    <path
-                      d="M3.5 4.5h9M6.5 4.5V3.2h3V4.5M4.5 4.5l.6 8.2h5.8l.6-8.2"
-                      stroke="currentColor"
-                      stroke-width="1.4"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                </button>
-              </div>
-            </article>
-          </div>
-          <p v-if="visiblePackages.length === 0" class="py-3 text-xs text-[var(--ec-fg-muted)]">
-            {{ query.trim() ? '没有匹配的智能体' : '还没有安装插件' }}
-          </p>
-        </template>
-
-        <template v-else>
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            <button
-              v-for="item in shownAgents"
-              :key="item.id"
-              type="button"
-              class="flex items-start gap-2 rounded-xl border px-3 py-3 text-left"
-              :class="
-                item.agentId && item.agentId === agentId
-                  ? 'border-[var(--ec-accent)] bg-[color-mix(in_srgb,var(--ec-accent)_12%,transparent)]'
-                  : 'border-[var(--ec-border)] ec-skin-raised hover:bg-[color-mix(in_srgb,var(--ec-fg)_6%,transparent)]'
-              "
-              @click="onSelectServerAgent(item)"
+            </div>
+            <p v-if="shownAgents.length === 0" class="py-3 text-xs text-[var(--ec-fg-muted)]">
+              {{
+                query.trim()
+                  ? '没有匹配的智能体'
+                  : agents.length
+                    ? '没有其他服务器智能体'
+                    : '登录后显示服务器上的智能体'
+              }}
+            </p>
+            <p
+              v-for="note in toolNotes.slice(0, 3)"
+              :key="note"
+              class="mt-4 text-xs leading-5 text-[var(--ec-attention)]"
             >
-              <span
-                class="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-medium text-white"
-                :style="{ background: colorOf(item.name) }"
-              >
-                {{ initial(item.name) }}
-              </span>
-              <span class="min-w-0">
-                <span class="flex items-baseline gap-1.5">
-                  <span class="truncate text-sm">{{ item.name }}</span>
-                  <span
-                    v-if="item.isDefault"
-                    class="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--ec-accent)_18%,transparent)] px-1.5 text-[11px] text-[var(--ec-accent)]"
-                    >默认</span
-                  >
-                  <span
-                    v-else-if="item.isGlobal"
-                    class="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--ec-fg)_10%,transparent)] px-1.5 text-[11px] text-[var(--ec-fg-muted)]"
-                    >全局</span
-                  >
-                </span>
-                <span class="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--ec-fg-muted)]">
-                  {{ item.description || '暂无简介' }}
-                </span>
-              </span>
-            </button>
-          </div>
-          <p v-if="shownAgents.length === 0" class="py-3 text-xs text-[var(--ec-fg-muted)]">
-            {{
-              query.trim()
-                ? '没有匹配的智能体'
-                : agents.length
-                  ? '没有其他服务器智能体'
-                  : '登录后显示服务器上的智能体'
-            }}
-          </p>
-          <p
-            v-for="note in toolNotes.slice(0, 3)"
-            :key="note"
-            class="mt-4 text-xs leading-5 text-[var(--ec-attention)]"
-          >
-            {{ note }}
-          </p>
-        </template>
-      </div>
+              {{ note }}
+            </p>
+          </template>
+        </div>
+      </template>
+
+      <LibraryToolsPanel
+        v-else-if="scope === 'tools'"
+        class="min-h-0 flex-1"
+        :logged-in="session.loggedIn"
+        @count="toolsCount = $event"
+      />
+      <LibrarySkillsPanel
+        v-else-if="scope === 'skills'"
+        class="min-h-0 flex-1"
+        :logged-in="session.loggedIn"
+        @count="skillsCount = $event"
+      />
     </section>
 
     <InstallPackagePanel

@@ -170,6 +170,12 @@ onBeforeUnmount(release)
   inset: 0;
   display: grid;
   place-items: center;
+  /*
+   * 页面里的 window-drag 是窗口拖拽区，系统会优先拿走落在区域内的鼠标事件。
+   * 弹窗盖在拖拽区上时必须显式声明 no-drag，否则整个弹窗（输入框、按钮、×）
+   * 看起来正常但点不动。
+   */
+  -webkit-app-region: no-drag;
 }
 
 .backdrop {

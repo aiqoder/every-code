@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>代码地图 · UI 原型</title>
+<style>
+  :root{
+    --primary:#409eff; --primary-light:#ecf5ff; --success:#67c23a; --warning:#e6a23c;
+    --danger:#f56c6c; --info:#909399; --text:#303133; --text-2:#606266; --text-3:#909399;
+    --border:#dcdfe6; --border-light:#e4e7ed; --bg:#f5f7fa; --card:#ffffff;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%}
+  body{font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--text);font-size:14px;background:var(--bg);overflow:hidden}
+  button{font-family:inherit;cursor:pointer}
+  input,select,textarea{font-family:inherit;font-size:13px;color:var(--text);outline:none}
+  ::-webkit-scrollbar{width:6px;height:6px}
+  ::-webkit-scrollbar-thumb{background:#c0c4cc;border-radius:3px}
+
+  /* ===== 顶部控制台导航 ===== */
+  .topbar{height:52px;background:#fff;border-bottom:1px solid var(--border-light);display:flex;align-items:center;padding:0 20px;gap:28px}
+  .logo{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px}
+  .logo .dot{width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#ff9a3d,#ff7a00);display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:12px;font-weight:700}
+  .nav{display:flex;gap:4px;height:100%}
+  .nav a{display:flex;align-items:center;padding:0 14px;color:var(--text-2);text-decoration:none;font-size:14px;border-bottom:2px solid transparent;height:100%}
+  .nav a.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
+  .nav a:hover{color:var(--primary)}
+  .topbar .spacer{flex:1}
+  .proto-tag{font-size:12px;color:var(--warning);background:#fdf6ec;border:1px solid #faecd8;border-radius:4px;padding:3px 8px}
+  .avatar{width:30px;height:30px;border-radius:50%;background:var(--primary-light);color:var(--primary);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600}
+
+  /* ===== 主体三栏 ===== */
+  .main{display:flex;height:calc(100vh - 52px)}
+  .sidebar{width:264px;min-width:264px;background:#fff;border-right:1px solid var(--border-light);display:flex;flex-direction:column}
+  .center{flex:1;display:flex;flex-direction:column;min-width:0;position:relative}
+  .detail{width:324px;min-width:324px;background:#fff;border-left:1px solid var(--border-light);display:flex;flex-direction:column;overflow:hidden}
+
+  /* ===== 左栏 ===== */
+  .side-sec{padding:14px 14px 10px}
+  .side-title{font-size:12px;color:var(--text-3);margin-bottom:8px;display:flex;align-items:center;justify-content:space-between}
+  .ws-select{width:100%;height:32px;border:1px solid var(--border);border-radius:4px;padding:0 8px;background:#fff}
+  .dir-item{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:6px;cursor:pointer;border:1px solid transparent;margin-bottom:4px}
+  .dir-item:hover{background:var(--bg)}
+  .dir-item.active{background:var(--primary-light);border-color:#b3d8ff}
+  .dir-item .d-icon{color:var(--text-3);flex:none}
+  .dir-item.active .d-icon{color:var(--primary)}
+  .dir-item .d-name{flex:1;min-width:0;font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dir-item .d-count{font-size:12px;color:var(--text-3);background:var(--bg);border-radius:10px;padding:1px 8px}
+  .dir-item.active .d-count{background:#d9ecff;color:var(--primary)}
+  .search-wrap{position:relative}
+  .search-input{width:100%;height:34px;border:1px solid var(--border);border-radius:4px;padding:0 30px 0 32px;transition:border-color .15s}
+  .search-input:focus{border-color:var(--primary)}
+  .search-icon{position:absolute;left:10px;top:9px;color:var(--text-3);pointer-events:none}
+  .search-clear{position:absolute;right:8px;top:8px;color:var(--text-3);cursor:pointer;display:none;font-size:14px;line-height:18px}
+  .search-results{margin-top:6px;max-height:300px;overflow:auto;border:1px solid var(--border-light);border-radius:6px;display:none}
+  .search-results.show{display:block}
+  .sr-item{padding:8px 10px;cursor:pointer;border-bottom:1px solid var(--border-light)}
+  .sr-item:last-child{border-bottom:none}
+  .sr-item:hover{background:var(--primary-light)}
+  .sr-sym{font-size:13px;font-weight:600;color:var(--text);font-family:"SF Mono",Menlo,Consolas,monospace}
+  .sr-desc{font-size:12px;color:var(--text-3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sr-dir{font-size:11px;color:var(--primary);margin-top:2px}
+  .sr-empty{padding:14px;text-align:center;color:var(--text-3);font-size:12px}
+  .health-btn{margin:6px 14px 14px;display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px solid var(--border-light);border-radius:6px;background:#fff;font-size:13px;color:var(--text-2);width:calc(100% - 28px)}
+  .health-btn:hover{border-color:var(--warning);color:var(--warning)}
+  .badge{min-width:18px;height:18px;border-radius:9px;background:var(--danger);color:#fff;font-size:11px;display:inline-flex;align-items:center;justify-content:center;padding:0 5px}
+  .badge.warn{background:var(--warning)}
+  .side-foot{margin-top:auto;padding:12px 14px;border-top:1px solid var(--border-light);font-size:12px;color:var(--text-3);line-height:1.7}
+
+  /* ===== 中栏工具栏 ===== */
+  .toolbar{height:48px;background:#fff;border-bottom:1px solid var(--border-light);display:flex;align-items:center;gap:10px;padding:0 14px;flex:none}
+  .tb-title{font-size:15px;font-weight:600;margin-right:4px;display:flex;align-items:center;gap:6px}
+  .tb-root{font-size:12px;color:var(--primary);background:var(--primary-light);border:1px solid #b3d8ff;border-radius:4px;padding:3px 8px;display:none;align-items:center;gap:6px;max-width:340px}
+  .tb-root.show{display:inline-flex}
+  .tb-root .r-name{font-family:Menlo,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tb-root .r-x{cursor:pointer;font-weight:700;color:var(--primary)}
+  .toolbar select{height:30px;border:1px solid var(--border);border-radius:4px;padding:0 6px;background:#fff}
+  .toolbar select:disabled{color:#c0c4cc;background:var(--bg);cursor:not-allowed}
+  .tb-label{font-size:12px;color:var(--text-3)}
+  .seg{display:inline-flex;border:1px solid var(--border);border-radius:4px;overflow:hidden}
+  .seg button{border:none;background:#fff;padding:6px 14px;font-size:13px;color:var(--text-2)}
+  .seg button.active{background:var(--primary);color:#fff}
+  .toolbar .spacer{flex:1}
+  .btn{height:30px;padding:0 12px;border-radius:4px;border:1px solid var(--border);background:#fff;color:var(--text-2);font-size:13px;display:inline-flex;align-items:center;gap:5px}
+  .btn:hover{color:var(--primary);border-color:#c6e2ff;background:var(--primary-light)}
+  .btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+  .btn.primary:hover{background:#66b1ff;border-color:#66b1ff}
+  .btn.small{height:26px;padding:0 9px;font-size:12px}
+  .btn.block{width:100%;justify-content:center;height:36px;font-size:14px}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+
+  /* ===== 画布 ===== */
+  .canvas-wrap{flex:1;position:relative;overflow:hidden;background:
+    radial-gradient(circle,#e4e7ed 1px,transparent 1px) 0 0/22px 22px, #fafbfc}
+  svg.graph{width:100%;height:100%;display:block;cursor:grab}
+  svg.graph.panning{cursor:grabbing}
+  .g-node{cursor:pointer}
+  .g-node rect.box{fill:#fff;stroke-width:1.5;rx:8;filter:drop-shadow(0 1px 3px rgba(0,0,0,.08))}
+  .g-node text{pointer-events:none}
+  .g-node .sym{font-size:13px;font-weight:600;fill:var(--text);font-family:Menlo,Consolas,monospace}
+  .g-node .path{font-size:10px;fill:var(--text-3);font-family:Menlo,Consolas,monospace}
+  .g-node.dim{opacity:.22}
+  .g-node.selected rect.box{stroke-width:2.5;filter:drop-shadow(0 2px 8px rgba(64,158,255,.35))}
+  .g-node.dangling rect.box{stroke-dasharray:5 4}
+  .g-edge{fill:none;stroke:#b6bcc6;stroke-width:1.6}
+  .g-edge.hl{stroke:var(--primary);stroke-width:2.4}
+  .g-edge.dim{opacity:.15}
+  .g-edge.stale{stroke-dasharray:6 4}
+  .g-edge-hit{fill:none;stroke:transparent;stroke-width:14;cursor:pointer}
+  .canvas-tools{position:absolute;right:14px;bottom:14px;display:flex;flex-direction:column;gap:6px}
+  .canvas-tools button{width:32px;height:32px;border:1px solid var(--border);background:#fff;border-radius:6px;font-size:15px;color:var(--text-2);box-shadow:0 1px 4px rgba(0,0,0,.06)}
+  .canvas-tools button:hover{color:var(--primary);border-color:var(--primary)}
+  .legend{position:absolute;left:14px;bottom:14px;background:rgba(255,255,255,.94);border:1px solid var(--border-light);border-radius:6px;padding:8px 12px;display:flex;gap:12px;font-size:12px;color:var(--text-2);box-shadow:0 1px 4px rgba(0,0,0,.05)}
+  .legend .li{display:flex;align-items:center;gap:5px}
+  .legend .sw{width:10px;height:10px;border-radius:3px}
+  .canvas-hint{position:absolute;left:14px;top:12px;font-size:12px;color:var(--text-3);background:rgba(255,255,255,.9);border:1px solid var(--border-light);padding:5px 10px;border-radius:6px}
+  .edge-tip{position:absolute;z-index:30;max-width:300px;background:#303133;color:#fff;font-size:12px;line-height:1.6;padding:8px 10px;border-radius:6px;pointer-events:none;display:none;box-shadow:0 4px 12px rgba(0,0,0,.25)}
+  .edge-tip .t-type{color:#a0cfff;font-size:11px}
+  .pulse{animation:pulse 1.2s ease-out 2}
+  @keyframes pulse{0%{stroke-width:2.5}50%{stroke-width:7}100%{stroke-width:2.5}}
+
+  /* ===== 列表视图 ===== */
+  .list-wrap{flex:1;overflow:auto;padding:14px;display:none}
+  .list-wrap.show{display:block}
+  table.el{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--border-light);border-radius:6px;overflow:hidden;font-size:13px}
+  table.el th{background:var(--bg);text-align:left;padding:10px 12px;color:var(--text-2);font-weight:600;border-bottom:1px solid var(--border-light);white-space:nowrap}
+  table.el td{padding:10px 12px;border-bottom:1px solid var(--border-light);vertical-align:top}
+  table.el tr:hover td{background:var(--primary-light)}
+  .mono{font-family:Menlo,Consolas,monospace;font-size:12px}
+  .tag{display:inline-block;font-size:11px;border-radius:4px;padding:1px 7px;border:1px solid}
+  .tag.blue{color:var(--primary);background:var(--primary-light);border-color:#b3d8ff}
+  .tag.gray{color:var(--info);background:#f4f4f5;border-color:#e9e9eb}
+  .tag.orange{color:var(--warning);background:#fdf6ec;border-color:#faecd8}
+  .link{color:var(--primary);cursor:pointer;font-size:12px;margin-right:10px;white-space:nowrap}
+  .link:hover{text-decoration:underline}
+
+  /* ===== 右栏详情 ===== */
+  .detail-head{padding:14px 16px;border-bottom:1px solid var(--border-light);display:flex;align-items:center;justify-content:space-between;flex:none}
+  .detail-head h3{font-size:14px}
+  .detail-body{flex:1;overflow:auto;padding:14px 16px}
+  .d-empty{color:var(--text-3);font-size:13px;line-height:2;padding:8px 2px}
+  .d-empty .big{font-size:32px;text-align:center;margin:26px 0 10px}
+  .d-sym{font-size:16px;font-weight:700;font-family:Menlo,Consolas,monospace;word-break:break-all}
+  .d-id{margin-top:8px;background:var(--bg);border:1px solid var(--border-light);border-radius:6px;padding:8px 10px;font-size:12px;font-family:Menlo,Consolas,monospace;color:var(--text-2);word-break:break-all;position:relative;line-height:1.6}
+  .d-id .copy{position:absolute;top:6px;right:6px}
+  .d-row{margin-top:12px}
+  .d-label{font-size:12px;color:var(--text-3);margin-bottom:5px;display:flex;justify-content:space-between;align-items:center}
+  .d-desc{font-size:13px;line-height:1.7;color:var(--text)}
+  .d-desc textarea{width:100%;min-height:64px;border:1px solid var(--border);border-radius:4px;padding:8px;line-height:1.6;resize:vertical}
+  .rel-item{border:1px solid var(--border-light);border-radius:6px;padding:8px 10px;margin-bottom:6px;cursor:pointer}
+  .rel-item:hover{border-color:var(--primary);background:var(--primary-light)}
+  .rel-sym{font-size:12px;font-weight:600;font-family:Menlo,Consolas,monospace;word-break:break-all}
+  .rel-desc{font-size:12px;color:var(--text-3);margin-top:3px;line-height:1.5}
+  .rel-none{font-size:12px;color:var(--text-3);padding:4px 2px}
+  .detail-foot{padding:12px 16px;border-top:1px solid var(--border-light);display:flex;flex-direction:column;gap:8px;flex:none}
+  .stale-note{font-size:12px;color:var(--warning);background:#fdf6ec;border:1px solid #faecd8;border-radius:4px;padding:6px 8px;margin-top:10px;line-height:1.6}
+
+  /* ===== 弹窗 ===== */
+  .mask{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:100;display:none;align-items:center;justify-content:center}
+  .mask.show{display:flex}
+  .dialog{background:#fff;border-radius:8px;width:600px;max-width:92vw;max-height:86vh;display:flex;flex-direction:column;box-shadow:0 12px 40px rgba(0,0,0,.2)}
+  .dialog-head{padding:16px 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border-light)}
+  .dialog-head h3{font-size:16px}
+  .dialog-x{border:none;background:none;font-size:18px;color:var(--text-3)}
+  .dialog-x:hover{color:var(--primary)}
+  .dialog-body{padding:16px 20px;overflow:auto}
+  .dialog-foot{padding:12px 20px;border-top:1px solid var(--border-light);display:flex;justify-content:flex-end;gap:10px;align-items:center}
+  .ai-target{background:var(--bg);border:1px solid var(--border-light);border-radius:6px;padding:10px 12px;font-size:12px;font-family:Menlo,Consolas,monospace;word-break:break-all;line-height:1.7;color:var(--text-2)}
+  .ai-req{width:100%;min-height:56px;border:1px solid var(--border);border-radius:4px;padding:8px;margin-top:6px;line-height:1.6}
+  .ai-req:focus{border-color:var(--primary)}
+  .ai-preview{width:100%;min-height:220px;border:1px solid var(--border);border-radius:4px;padding:10px;font-family:Menlo,Consolas,monospace;font-size:12px;line-height:1.7;background:#fafbfc;resize:vertical}
+  .form-label{font-size:13px;color:var(--text-2);margin:14px 0 0;font-weight:600}
+  .health-item{display:flex;align-items:flex-start;gap:10px;padding:10px 4px;border-bottom:1px solid var(--border-light);font-size:13px}
+  .health-item:last-child{border-bottom:none}
+  .health-item .h-icon{flex:none;margin-top:2px}
+  .health-item .h-body{flex:1;min-width:0}
+  .health-item .h-sym{font-family:Menlo,Consolas,monospace;font-size:12px;font-weight:600;word-break:break-all}
+  .health-item .h-desc{font-size:12px;color:var(--text-3);margin-top:3px;line-height:1.5}
+  .h-sec{font-size:13px;font-weight:700;color:var(--text-2);margin:10px 0 2px;display:flex;align-items:center;gap:6px}
+
+  .toast{position:fixed;top:64px;left:50%;transform:translateX(-50%);background:#f0f9eb;color:var(--success);border:1px solid #e1f3d8;border-radius:6px;padding:9px 18px;font-size:13px;z-index:200;display:none;box-shadow:0 4px 12px rgba(0,0,0,.08)}
+  .toast.show{display:block}
+</style>
+</head>
+<body>
+
+<!-- ===== 顶部导航 ===== -->
+<div class="topbar">
+  <div class="logo"><span class="dot">橙</span>橙子 AI 控制台</div>
+  <nav class="nav">
+    <a href="javascript:void(0)">概览</a>
+    <a href="javascript:void(0)">智能体</a>
+    <a href="javascript:void(0)" class="active">代码地图</a>
+    <a href="javascript:void(0)">工具库</a>
+    <a href="javascript:void(0)">文档</a>
+  </nav>
+  <div class="spacer"></div>
+  <span class="proto-tag">交互原型 · 示例数据</span>
+  <div class="avatar">ttw</div>
+</div>
+
+<div class="main">
+  <!-- ===== 左栏：目录 / 搜索 / 健康 ===== -->
+  <aside class="sidebar">
+    <div class="side-sec">
+      <div class="side-title">工作空间</div>
+      <select class="ws-select" id="wsSelect">
+        <option>橙子平台开发</option>
+        <option>个人实验空间</option>
+      </select>
+    </div>
+    <div class="side-sec" style="padding-top:4px">
+      <div class="side-title">所属目录 <span id="dirTotal"></span></div>
+      <div id="dirList"></div>
+    </div>
+    <div class="side-sec" style="padding-top:4px;flex:none">
+      <div class="side-title">搜索符号 / 业务语义</div>
+      <div class="search-wrap">
+        <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+        <input class="search-input" id="searchInput" placeholder="如：SendLogic 或 鉴权" autocomplete="off">
+        <span class="search-clear" id="searchClear">✕</span>
+      </div>
+      <div class="search-results" id="searchResults"></div>
+    </div>
+    <button class="health-btn" id="healthBtn">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l10 6v8l-10 6L2 16V8z"/><path d="M12 8v5M12 16.5v.5"/></svg>
+      地图健康
+      <span class="badge warn" id="healthBadge">0</span>
+    </button>
+    <div class="side-foot">
+      地图由 coding agent 在开发中自动维护：改前查影响面，改后回写链路。<br>数据按 用户 + 客户端 + 空间 隔离。
+    </div>
+  </aside>
+
+  <!-- ===== 中栏 ===== -->
+  <section class="center">
+    <div class="toolbar">
+      <span class="tb-title">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#409eff" stroke-width="2"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7.5l3.5 8M17 7.5l-3.5 8M7.5 6h9"/></svg>
+        代码地图
+      </span>
+      <span class="tb-root" id="tbRoot"><span class="r-name" id="tbRootName"></span><span class="r-x" id="tbRootClear" title="取消焦点，回到全图">✕</span></span>
+      <span class="tb-label">方向</span>
+      <select id="dirSelect" disabled title="双击节点设为焦点后生效">
+        <option value="both">上下游</option>
+        <option value="up">仅上游</option>
+        <option value="down">仅下游</option>
+      </select>
+      <span class="tb-label">深度</span>
+      <select id="depthSelect" disabled title="双击节点设为焦点后生效">
+        <option value="1">1 层</option>
+        <option value="2" selected>2 层</option>
+        <option value="3">3 层</option>
+        <option value="99">全部</option>
+      </select>
+      <div class="spacer"></div>
+      <div class="seg">
+        <button id="viewGraph" class="active">关系图</button>
+        <button id="viewList">列表</button>
+      </div>
+      <button class="btn" id="refreshBtn" title="重新拉取地图">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.6-6.3M21 3v6h-6"/></svg>
+        刷新
+      </button>
+    </div>
+
+    <div class="canvas-wrap" id="canvasWrap">
+      <svg class="graph" id="graphSvg">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="#b6bcc6"/>
+          </marker>
+          <marker id="arrowHl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="#409eff"/>
+          </marker>
+        </defs>
+        <g id="graphRoot"></g>
+      </svg>
+      <div class="canvas-hint">单击节点看详情 · 双击设为焦点 · 滚轮缩放 · 拖拽平移 · 悬停连线看链路说明</div>
+      <div class="legend" id="legend"></div>
+      <div class="canvas-tools">
+        <button id="zoomIn" title="放大">＋</button>
+        <button id="zoomOut" title="缩小">－</button>
+        <button id="zoomFit" title="适配全图">⛶</button>
+      </div>
+      <div class="edge-tip" id="edgeTip"></div>
+    </div>
+
+    <div class="list-wrap" id="listWrap"></div>
+  </section>
+
+  <!-- ===== 右栏详情 ===== -->
+  <aside class="detail">
+    <div class="detail-head"><h3>节点详情</h3><span id="detailTag"></span></div>
+    <div class="detail-body" id="detailBody"></div>
+    <div class="detail-foot" id="detailFoot" style="display:none">
+      <button class="btn primary block" id="aiBtn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l2.4 5.6L20 10l-5.6 2.4L12 18l-2.4-5.6L4 10l5.6-2.4z"/><path d="M19 15l1 2.5L22.5 18 20 19l-1 2.5L18 19l-2.5-1L18 17z"/></svg>
+        让 AI 修改这里
+      </button>
+      <button class="btn block" id="copyLocBtn">复制位置（dir + 符号 ID）</button>
+    </div>
+  </aside>
+</div>
+
+<!-- ===== 让 AI 修改 弹窗 ===== -->
+<div class="mask" id="aiMask">
+  <div class="dialog">
+    <div class="dialog-head"><h3>让 AI 修改这里</h3><button class="dialog-x" data-close="aiMask">✕</button></div>
+    <div class="dialog-body">
+      <div class="ai-target" id="aiTarget"></div>
+      <div class="form-label">修改诉求（必填）</div>
+      <textarea class="ai-req" id="aiReq" placeholder="例如：给 Send 增加每分钟 20 次的限流，超限返回 429，并补充对应错误码文档"></textarea>
+      <div class="form-label">将预填到对话的 Prompt（可编辑）</div>
+      <textarea class="ai-preview" id="aiPreview" spellcheck="false"></textarea>
+    </div>
+    <div class="dialog-foot">
+      <span style="font-size:12px;color:var(--text-3);margin-right:auto">原型演示：实际产品中将跳转对话页并预填，由你确认后发送</span>
+      <button class="btn" id="aiCopyBtn">复制 Prompt</button>
+      <button class="btn primary" id="aiGoBtn">前往对话（演示）</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 健康 弹窗 ===== -->
+<div class="mask" id="healthMask">
+  <div class="dialog">
+    <div class="dialog-head"><h3>地图健康</h3><button class="dialog-x" data-close="healthMask">✕</button></div>
+    <div class="dialog-body" id="healthBody"></div>
+    <div class="dialog-foot">
+      <span style="font-size:12px;color:var(--text-3);margin-right:auto">悬空与陈旧不会物理删除，AI 下次触及时自愈；也可让 AI 立即复核</span>
+      <button class="btn" data-close="healthMask">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* ================= 示例数据（真实产品中来自 /api/code-map/*） ================= */
+const NOW = new Date('2026-11-20T10:00:00+08:00').getTime();
+const DAY = 86400000;
+const d = (daysAgo) => new Date(NOW - daysAgo * DAY).toISOString();
+
+const DIRS = [
+  { id: 'server',  name: 'chengzi-agent-server', path: '/Users/ttw/Documents/ygcz/chengzi-agent-server' },
+  { id: 'desktop', name: 'every-code',           path: '/Users/ttw/Documents/ygcz/every-code' }
+];
+
+/* 节点说明记录（target_id 为空的 note 边） */
+const NOTES = {
+  server: [
+    { id: 'api/chengzi.api#POST /api/chat', desc: 'SSE 聊天入口：接收用户消息，建立流式响应通道', updated: d(2) },
+    { id: 'internal/handler/routes.go#RegisterHandlers', desc: '注册全部 HTTP 路由与中间件链', updated: d(2) },
+    { id: 'internal/handler/conversation/send.go#SendHandler', desc: '解析聊天请求参数，校验登录态后交给逻辑层', updated: d(2) },
+    { id: 'internal/logic/conversation/send.go#SendLogic.Send', desc: '校验会话归属，写入用户消息并触发本轮推理', updated: d(1) },
+    { id: 'internal/logic/agent/dispatch.go#Dispatch', desc: '把推理任务分发到客户端工具循环，聚合运行事件', updated: d(1) },
+    { id: 'internal/repository/conversation.go#ConversationRepo.SaveMessage', desc: '消息落库并刷新会话更新时间', updated: d(3) },
+    { id: 'internal/repository/workspace.go#WorkspaceRepo.GetByID', desc: '按 ID 查工作空间，校验用户与客户端归属', updated: d(6) },
+    { id: 'pkg/llm/client.go#Client.ChatStream', desc: '调用大模型流式推理，逐段回传 SSE', updated: d(4) },
+    { id: 'internal/middleware/auth.go#AuthMiddleware', desc: 'JWT 鉴权：解析 token，注入 userId 到上下文', updated: d(45) },
+    { id: 'internal/svc/serviceContext.go#ServiceContext', desc: '依赖容器：DB、配置、中间件、LLM 客户端', updated: d(9) }
+  ],
+  desktop: [
+    { id: 'src/renderer/src/api/chat.ts#sendChat', desc: '渲染进程发起 SSE 聊天请求', updated: d(2) },
+    { id: 'src/main/loop/proxy.ts#proxyChat', desc: '主进程代理聊天流，桥接服务端与工具循环', updated: d(2) },
+    { id: 'src/main/loop/agent/dispatch.ts#dispatchToolCall', desc: '把服务端下发的工具调用路由到本地执行器', updated: d(1) },
+    { id: 'src/main/loop/tool/index.ts#runTool', desc: '按来源（内置/用户/插件）查找并执行工具', updated: d(1) },
+    { id: 'src/main/loop/tool/builtin/tools/read.ts#readTool', desc: 'read 工具声明：参数与描述', updated: d(8) },
+    { id: 'src/main/loop/tool/builtin/lib/read.ts#readFile', desc: '读文件实现：路径守卫 + 截断 + 行号', updated: d(8) }
+  ]
+};
+
+/* 边记录 */
+const EDGES = {
+  server: [
+    { s: 'api/chengzi.api#POST /api/chat', t: 'internal/handler/conversation/send.go#SendHandler', desc: '路由声明绑定到处理器', type: 'route', updated: d(2) },
+    { s: 'internal/handler/routes.go#RegisterHandlers', t: 'internal/handler/conversation/send.go#SendHandler', desc: '挂载 /api/chat，前置 Auth 中间件', type: 'route', updated: d(2) },
+    { s: 'internal/handler/routes.go#RegisterHandlers', t: 'internal/middleware/auth.go#AuthMiddleware', desc: '所有 /api 路由先过 JWT 鉴权', type: 'call', updated: d(45) },
+    { s: 'internal/handler/conversation/send.go#SendHandler', t: 'internal/logic/conversation/send.go#SendLogic.Send', desc: '参数校验通过后进入业务逻辑', type: 'call', updated: d(2) },
+    { s: 'internal/logic/conversation/send.go#SendLogic.Send', t: 'internal/repository/workspace.go#WorkspaceRepo.GetByID', desc: '确认会话所属空间归当前用户+客户端', type: 'call', updated: d(1) },
+    { s: 'internal/logic/conversation/send.go#SendLogic.Send', t: 'internal/repository/conversation.go#ConversationRepo.SaveMessage', desc: '用户消息先落库再推理', type: 'call', updated: d(1) },
+    { s: 'internal/logic/conversation/send.go#SendLogic.Send', t: 'internal/logic/agent/dispatch.go#Dispatch', desc: '组装上下文后触发本轮推理', type: 'call', updated: d(1) },
+    { s: 'internal/logic/conversation/send.go#SendLogic.Send', t: 'internal/logic/ratelimit/check.go#CheckRateLimit', desc: '发送前限流检查（目标疑似已被移除）', type: 'call', updated: d(38) },
+    { s: 'internal/logic/agent/dispatch.go#Dispatch', t: 'pkg/llm/client.go#Client.ChatStream', desc: '携带系统提示词与技能发起流式推理', type: 'call', updated: d(1) },
+    { s: 'internal/logic/agent/dispatch.go#Dispatch', t: 'internal/svc/serviceContext.go#ServiceContext', desc: '取 LLM 客户端与运行事件通道', type: 'data', updated: d(9) },
+    { s: 'internal/repository/conversation.go#ConversationRepo.SaveMessage', t: 'internal/svc/serviceContext.go#ServiceContext', desc: '取 GORM DB 实例', type: 'data', updated: d(3) },
+    { s: 'internal/middleware/auth.go#AuthMiddleware', t: 'internal/svc/serviceContext.go#ServiceContext', desc: '读取 JWT 密钥配置', type: 'data', updated: d(45) }
+  ],
+  desktop: [
+    { s: 'src/renderer/src/api/chat.ts#sendChat', t: 'src/main/loop/proxy.ts#proxyChat', desc: 'IPC 把聊天请求交给主进程代理', type: 'call', updated: d(2) },
+    { s: 'src/main/loop/proxy.ts#proxyChat', t: 'src/main/loop/agent/dispatch.ts#dispatchToolCall', desc: '服务端下发工具调用时进入分发', type: 'call', updated: d(2) },
+    { s: 'src/main/loop/agent/dispatch.ts#dispatchToolCall', t: 'src/main/loop/tool/index.ts#runTool', desc: '按工具名路由到具体执行器', type: 'call', updated: d(1) },
+    { s: 'src/main/loop/tool/index.ts#runTool', t: 'src/main/loop/tool/builtin/tools/read.ts#readTool', desc: '内置 read 工具声明入口', type: 'call', updated: d(8) },
+    { s: 'src/main/loop/tool/builtin/tools/read.ts#readTool', t: 'src/main/loop/tool/builtin/lib/read.ts#readFile', desc: '声明与实现分离，实现负责守卫与截断', type: 'call', updated: d(8) }
+  ]
+};
+
+/* ================= 派生与工具 ================= */
+const state = { dir: 'server', view: 'graph', root: null, direction: 'both', depth: 2, selected: null, tx: 0, ty: 0, k: 1 };
+
+function nodesOf(dir) {
+  const map = new Map();
+  NOTES[dir].forEach(n => map.set(n.id, { id: n.id, desc: n.desc, updated: n.updated, dangling: false }));
+  EDGES[dir].forEach(e => {
+    [e.s, e.t].forEach(id => { if (!map.has(id)) map.set(id, { id, desc: '', updated: e.updated, dangling: true }); });
+  });
+  return map;
+}
+function splitId(id) { const i = id.indexOf('#'); return i < 0 ? { path: id, sym: '(模块)' } : { path: id.slice(0, i), sym: id.slice(i + 1) }; }
+function moduleOf(path) {
+  if (path.startsWith('api/')) return 'api';
+  if (path.startsWith('internal/handler')) return 'handler';
+  if (path.startsWith('internal/logic')) return 'logic';
+  if (path.startsWith('internal/repository')) return 'repository';
+  if (path.startsWith('internal/middleware')) return 'middleware';
+  if (path.startsWith('internal/svc') || path.startsWith('pkg/')) return 'pkg/svc';
+  if (path.startsWith('src/renderer')) return 'renderer';
+  if (path.startsWith('src/main')) return 'main';
+  return 'other';
+}
+const MODULE_COLOR = { api:'#9254de', handler:'#409eff', logic:'#67c23a', repository:'#e6a23c', middleware:'#f56c6c', 'pkg/svc':'#13c2c2', renderer:'#eb2f96', main:'#2f54eb', other:'#909399' };
+const MODULE_NAME = { api:'API 声明', handler:'Handler', logic:'Logic', repository:'Repository', middleware:'中间件', 'pkg/svc':'基础设施', renderer:'渲染进程', main:'主进程', other:'其他' };
+const TYPE_NAME = { call:'调用', route:'路由', data:'数据依赖', impl:'实现' };
+function isStale(updated) { return NOW - new Date(updated).getTime() > 30 * DAY; }
+function fmtDate(iso) { const t = new Date(iso); return `${t.getMonth()+1}-${String(t.getDate()).padStart(2,'0')}`; }
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function toast(msg) { const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
+function copyText(text, msg) {
+  const done = () => toast(msg || '已复制');
+  if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(done).catch(() => fallback()); } else fallback();
+  function fallback() { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch(e) { toast('复制失败，请手动选择复制'); } document.body.removeChild(ta); }
+}
+
+/* ================= 子图过滤（焦点 + 方向 + 深度） ================= */
+function visibleGraph() {
+  const nodes = nodesOf(state.dir);
+  let edges = EDGES[state.dir].slice();
+  if (!state.root || !nodes.has(state.root)) return { nodes: [...nodes.values()], edges };
+  const keep = new Set([state.root]);
+  const bfs = (dirKey) => {
+    let frontier = [state.root];
+    for (let step = 0; step < state.depth; step++) {
+      const next = [];
+      edges.forEach(e => {
+        const from = dirKey === 'down' ? e.s : e.t, to = dirKey === 'down' ? e.t : e.s;
+        if (frontier.includes(from) && !keep.has(to)) { keep.add(to); next.push(to); }
+      });
+      frontier = next;
+      if (!next.length) break;
+    }
+  };
+  if (state.direction === 'both' || state.direction === 'down') bfs('down');
+  if (state.direction === 'both' || state.direction === 'up') bfs('up');
+  edges = edges.filter(e => keep.has(e.s) && keep.has(e.t));
+  return { nodes: [...keep].map(id => nodes.get(id)), edges };
+}
+
+/* ================= 分层布局 ================= */
+const NW = 208, NH = 54, GX = 272, GY = 92;
+function layout(g) {
+  const ids = g.nodes.map(n => n.id);
+  const layer = {}; ids.forEach(id => layer[id] = 0);
+  const indeg = {}; ids.forEach(id => indeg[id] = 0);
+  g.edges.forEach(e => { if (e.s !== e.t) indeg[e.t] = (indeg[e.t] || 0) + 1; });
+  /* 最长路径分层：迭代松弛，轮数上限防环 */
+  for (let i = 0; i < Math.min(ids.length, 12); i++) {
+    let changed = false;
+    g.edges.forEach(e => { if (e.s !== e.t && layer[e.t] < layer[e.s] + 1) { layer[e.t] = layer[e.s] + 1; changed = true; } });
+    if (!changed) break;
+  }
+  const layers = {};
+  ids.forEach(id => { (layers[layer[id]] = layers[layer[id]] || []).push(id); });
+  const keys = Object.keys(layers).map(Number).sort((a, b) => a - b);
+  /* 层内按前驱重心排序，减少交叉 */
+  const posIdx = {};
+  keys.forEach((L, li) => {
+    const arr = layers[L];
+    if (li > 0) {
+      arr.sort((a, b) => bary(a) - bary(b));
+    }
+    arr.forEach((id, i) => posIdx[id] = i);
+  });
+  function bary(id) {
+    const preds = g.edges.filter(e => e.t === id && layer[e.s] < layer[id]).map(e => posIdx[e.s] ?? 0);
+    return preds.length ? preds.reduce((a, b) => a + b, 0) / preds.length : 0;
+  }
+  const maxRows = Math.max(...keys.map(L => layers[L].length));
+  const pos = {};
+  keys.forEach(L => {
+    const arr = layers[L];
+    const offset = (maxRows - arr.length) * GY / 2;
+    arr.forEach((id, i) => { pos[id] = { x: 60 + L * GX, y: 60 + offset + i * GY }; });
+  });
+  return pos;
+}
+
+/* ================= 图渲染 ================= */
+const svg = document.getElementById('graphSvg');
+const gRoot = document.getElementById('graphRoot');
+let currentPos = {};
+
+function renderGraph() {
+  const g = visibleGraph();
+  currentPos = layout(g);
+  const sel = state.selected;
+  const neighbor = new Set();
+  if (sel) {
+    neighbor.add(sel);
+    g.edges.forEach(e => { if (e.s === sel) neighbor.add(e.t); if (e.t === sel) neighbor.add(e.s); });
+  }
+  let html = '';
+  /* 边 */
+  g.edges.forEach((e, i) => {
+    const p1 = currentPos[e.s], p2 = currentPos[e.t];
+    if (!p1 || !p2) return;
+    const x1 = p1.x + NW, y1 = p1.y + NH / 2, x2 = p2.x, y2 = p2.y + NH / 2;
+    let pathD;
+    if (x2 > x1 + 20) {
+      const mx = (x1 + x2) / 2;
+      pathD = `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;
+    } else { /* 回边：从下方绕 */
+      const drop = 46;
+      pathD = `M${x1},${y1} C${x1 + 60},${y1 + drop} ${x2 - 60},${y2 + drop} ${x2},${y2}`;
+    }
+    const hl = sel && (e.s === sel || e.t === sel);
+    const dim = sel && !hl;
+    const stale = isStale(e.updated);
+    html += `<path class="g-edge ${hl ? 'hl' : ''} ${dim ? 'dim' : ''} ${stale ? 'stale' : ''}" d="${pathD}" marker-end="url(#${hl ? 'arrowHl' : 'arrow'})"/>`;
+    html += `<path class="g-edge-hit" data-ei="${i}" d="${pathD}"/>`;
+  });
+  /* 节点 */
+  g.nodes.forEach(n => {
+    const p = currentPos[n.id]; if (!p) return;
+    const { path, sym } = splitId(n.id);
+    const color = MODULE_COLOR[moduleOf(path)];
+    const dim = sel && !neighbor.has(n.id);
+    const selCls = sel === n.id ? 'selected' : '';
+    const shortPath = path.length > 30 ? '…' + path.slice(-29) : path;
+    const shortSym = sym.length > 24 ? sym.slice(0, 23) + '…' : sym;
+    html += `<g class="g-node ${dim ? 'dim' : ''} ${selCls} ${n.dangling ? 'dangling' : ''}" data-id="${esc(n.id)}" transform="translate(${p.x},${p.y})">
+      <rect class="box" width="${NW}" height="${NH}" rx="8" stroke="${color}"/>
+      <rect x="0" y="0" width="5" height="${NH}" rx="2.5" fill="${color}"/>
+      <text class="sym" x="14" y="22">${esc(shortSym)}</text>
+      <text class="path" x="14" y="40">${esc(shortPath)}</text>
+      ${n.dangling ? `<text x="${NW - 10}" y="18" text-anchor="end" font-size="10" fill="#e6a23c">悬空</text>` : ''}
+    </g>`;
+  });
+  gRoot.innerHTML = html;
+  applyTransform();
+  renderLegend(g);
+  /* 事件委托 */
+  gRoot.querySelectorAll('.g-node').forEach(el => {
+    el.addEventListener('click', ev => { ev.stopPropagation(); selectNode(el.dataset.id); });
+    el.addEventListener('dblclick', ev => { ev.stopPropagation(); setRoot(el.dataset.id); });
+  });
+  const tip = document.getElementById('edgeTip');
+  const wrap = document.getElementById('canvasWrap');
+  gRoot.querySelectorAll('.g-edge-hit').forEach(el => {
+    el.addEventListener('mousemove', ev => {
+      const e = g.edges[+el.dataset.ei];
+      const r = wrap.getBoundingClientRect();
+      tip.innerHTML = `<div class="t-type">${TYPE_NAME[e.type] || e.type}${isStale(e.updated) ? ' · 陈旧（>30天未更新）' : ''}</div>${esc(e.desc)}`;
+      tip.style.display = 'block';
+      tip.style.left = Math.min(ev.clientX - r.left + 14, r.width - 310) + 'px';
+      tip.style.top = (ev.clientY - r.top + 14) + 'px';
+    });
+    el.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+  });
+}
+
+function renderLegend(g) {
+  const mods = [...new Set(g.nodes.map(n => moduleOf(splitId(n.id).path)))];
+  document.getElementById('legend').innerHTML = mods.map(m =>
+    `<span class="li"><span class="sw" style="background:${MODULE_COLOR[m]}"></span>${MODULE_NAME[m]}</span>`).join('');
+}
+
+function applyTransform() { gRoot.setAttribute('transform', `translate(${state.tx},${state.ty}) scale(${state.k})`); }
+
+function fitView() {
+  const wrap = document.getElementById('canvasWrap');
+  const vals = Object.values(currentPos);
+  if (!vals.length) return;
+  const minX = Math.min(...vals.map(p => p.x)) - 30, maxX = Math.max(...vals.map(p => p.x)) + NW + 30;
+  const minY = Math.min(...vals.map(p => p.y)) - 30, maxY = Math.max(...vals.map(p => p.y)) + NH + 30;
+  const W = wrap.clientWidth, H = wrap.clientHeight;
+  const k = Math.min(W / (maxX - minX), H / (maxY - minY), 1.15);
+  state.k = k;
+  state.tx = (W - (maxX - minX) * k) / 2 - minX * k;
+  state.ty = (H - (maxY - minY) * k) / 2 - minY * k;
+  applyTransform();
+}
+
+function centerOn(id, pulse) {
+  const p = currentPos[id]; if (!p) return;
+  const wrap = document.getElementById('canvasWrap');
+  state.k = Math.max(state.k, 0.9);
+  state.tx = wrap.clientWidth / 2 - (p.x + NW / 2) * state.k;
+  state.ty = wrap.clientHeight / 2 - (p.y + NH / 2) * state.k;
+  applyTransform();
+  if (pulse) {
+    const el = gRoot.querySelector(`.g-node[data-id="${CSS.escape(id)}"] rect.box`);
+    if (el) { el.classList.add('pulse'); setTimeout(() => el.classList.remove('pulse'), 2600); }
+  }
+}
+
+/* 平移缩放 */
+(function () {
+  let panning = false, sx = 0, sy = 0;
+  svg.addEventListener('pointerdown', ev => {
+    if (ev.target.closest('.g-node') || ev.target.classList.contains('g-edge-hit')) return;
+    panning = true; sx = ev.clientX - state.tx; sy = ev.clientY - state.ty;
+    svg.classList.add('panning'); svg.setPointerCapture(ev.pointerId);
+  });
+  svg.addEventListener('pointermove', ev => { if (!panning) return; state.tx = ev.clientX - sx; state.ty = ev.clientY - sy; applyTransform(); });
+  svg.addEventListener('pointerup', () => { panning = false; svg.classList.remove('panning'); });
+  svg.addEventListener('wheel', ev => {
+    ev.preventDefault();
+    const r = svg.getBoundingClientRect();
+    const mx = ev.clientX - r.left, my = ev.clientY - r.top;
+    const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+    const k2 = Math.min(2.5, Math.max(0.25, state.k * factor));
+    state.tx = mx - (mx - state.tx) * (k2 / state.k);
+    state.ty = my - (my - state.ty) * (k2 / state.k);
+    state.k = k2; applyTransform();
+  }, { passive: false });
+  document.getElementById('zoomIn').onclick = () => { state.k = Math.min(2.5, state.k * 1.2); applyTransform(); };
+  document.getElementById('zoomOut').onclick = () => { state.k = Math.max(0.25, state.k / 1.2); applyTransform(); };
+  document.getElementById('zoomFit').onclick = fitView;
+})();
+
+/* ================= 选择 / 焦点 ================= */
+function selectNode(id) { state.selected = id; renderGraph(); renderDetail(); }
+function setRoot(id) {
+  state.root = id; state.selected = id;
+  document.getElementById('dirSelect').disabled = false;
+  document.getElementById('depthSelect').disabled = false;
+  const tb = document.getElementById('tbRoot');
+  tb.classList.add('show');
+  document.getElementById('tbRootName').textContent = '焦点：' + splitId(id).sym;
+  renderGraph(); fitView(); renderDetail();
+}
+function clearRoot() {
+  state.root = null;
+  document.getElementById('dirSelect').disabled = true;
+  document.getElementById('depthSelect').disabled = true;
+  document.getElementById('tbRoot').classList.remove('show');
+  renderGraph(); fitView();
+}
+document.getElementById('tbRootClear').onclick = clearRoot;
+document.getElementById('dirSelect').onchange = e => { state.direction = e.target.value; renderGraph(); fitView(); };
+document.getElementById('depthSelect').onchange = e => { state.depth = +e.target.value; renderGraph(); fitView(); };
+
+/* ================= 左栏 ================= */
+function renderDirs() {
+  const el = document.getElementById('dirList');
+  el.innerHTML = DIRS.map(dr => {
+    const n = nodesOf(dr.id).size;
+    return `<div class="dir-item ${dr.id === state.dir ? 'active' : ''}" data-dir="${dr.id}">
+      <svg class="d-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      <span class="d-name" title="${esc(dr.path)}">${esc(dr.name)}</span>
+      <span class="d-count">${n}</span>
+    </div>`;
+  }).join('');
+  el.querySelectorAll('.dir-item').forEach(item => item.onclick = () => switchDir(item.dataset.dir));
+  document.getElementById('dirTotal').textContent = DIRS.length + ' 个';
+}
+function switchDir(dir) {
+  state.dir = dir; state.selected = null; clearRoot();
+  renderDirs(); renderDetail(); renderHealthBadge();
+  if (state.view === 'list') renderList();
+}
+
+/* 搜索 */
+const searchInput = document.getElementById('searchInput');
+const searchResults = document.getElementById('searchResults');
+const searchClear = document.getElementById('searchClear');
+searchInput.addEventListener('input', () => {
+  const q = searchInput.value.trim().toLowerCase();
+  searchClear.style.display = q ? 'block' : 'none';
+  if (!q) { searchResults.classList.remove('show'); return; }
+  const hits = [];
+  DIRS.forEach(dr => {
+    nodesOf(dr.id).forEach(n => {
+      if (n.id.toLowerCase().includes(q) || n.desc.toLowerCase().includes(q)) hits.push({ dir: dr, n });
+    });
+  });
+  searchResults.innerHTML = hits.length
+    ? hits.slice(0, 12).map(h => `<div class="sr-item" data-dir="${h.dir.id}" data-id="${esc(h.n.id)}">
+        <div class="sr-sym">${esc(splitId(h.n.id).sym)}</div>
+        <div class="sr-desc">${esc(h.n.desc || '（暂无说明）')}</div>
+        <div class="sr-dir">${esc(h.dir.name)} · ${esc(splitId(h.n.id).path)}</div>
+      </div>`).join('')
+    : '<div class="sr-empty">没有匹配的符号或说明</div>';
+  searchResults.classList.add('show');
+  searchResults.querySelectorAll('.sr-item').forEach(item => item.onclick = () => {
+    gotoNode(item.dataset.dir, item.dataset.id);
+    searchResults.classList.remove('show');
+  });
+});
+searchClear.onclick = () => { searchInput.value = ''; searchClear.style.display = 'none'; searchResults.classList.remove('show'); };
+document.addEventListener('click', ev => { if (!ev.target.closest('.search-wrap') && !ev.target.closest('.search-results')) searchResults.classList.remove('show'); });
+
+function gotoNode(dir, id) {
+  if (dir !== state.dir) { state.dir = dir; state.selected = null; state.root = null; renderDirs(); renderHealthBadge();
+    document.getElementById('dirSelect').disabled = true; document.getElementById('depthSelect').disabled = true; document.getElementById('tbRoot').classList.remove('show'); }
+  if (state.view !== 'graph') setView('graph');
+  state.selected = id;
+  renderGraph(); renderDetail();
+  requestAnimationFrame(() => centerOn(id, true));
+}
+
+/* ================= 右栏详情 ================= */
+function renderDetail() {
+  const body = document.getElementById('detailBody');
+  const foot = document.getElementById('detailFoot');
+  const tag = document.getElementById('detailTag');
+  const id = state.selected;
+  if (!id) {
+    const nodes = nodesOf(state.dir);
+    const dr = DIRS.find(x => x.id === state.dir);
+    tag.innerHTML = '';
+    foot.style.display = 'none';
+    body.innerHTML = `<div class="d-empty">
+      <div class="big">🗺️</div>
+      当前目录：<b>${esc(dr.name)}</b><br>
+      节点 ${nodes.size} 个 · 链路 ${EDGES[state.dir].length} 条<br><br>
+      在左侧搜索业务语义（如「鉴权」「落库」），或在图中单击节点，即可查看详情、上下游链路，并把修改诉求交给 AI。
+    </div>`;
+    return;
+  }
+  const nodes = nodesOf(state.dir);
+  const n = nodes.get(id);
+  const { path, sym } = splitId(id);
+  const color = MODULE_COLOR[moduleOf(path)];
+  const ups = EDGES[state.dir].filter(e => e.t === id);
+  const downs = EDGES[state.dir].filter(e => e.s === id);
+  tag.innerHTML = `<span class="tag blue">${MODULE_NAME[moduleOf(path)]}</span>`;
+  foot.style.display = 'flex';
+  const relHtml = (list, side) => list.length ? list.map(e => {
+    const other = side === 'up' ? e.s : e.t;
+    return `<div class="rel-item" data-id="${esc(other)}">
+      <div class="rel-sym">${esc(splitId(other).sym)}${isStale(e.updated) ? ' <span class="tag orange">陈旧</span>' : ''}</div>
+      <div class="rel-desc">${esc(e.desc)}</div>
+    </div>`;
+  }).join('') : '<div class="rel-none">暂无</div>';
+  body.innerHTML = `
+    <div class="d-sym" style="color:${color}">${esc(sym)}</div>
+    <div class="d-id">${esc(id)}<button class="btn small copy" id="copyIdBtn">复制</button></div>
+    <div class="d-row"><div class="d-label">所属目录</div><div class="d-desc mono" style="font-size:12px;color:var(--text-2)">${esc(DIRS.find(x => x.id === state.dir).path)}</div></div>
+    <div class="d-row">
+      <div class="d-label">代码说明 <span class="link" id="editDescBtn">编辑</span></div>
+      <div class="d-desc" id="descView">${esc(n.desc || '（暂无说明，AI 触及时会补充）')}</div>
+      <div class="d-desc" id="descEdit" style="display:none">
+        <textarea id="descTa">${esc(n.desc)}</textarea>
+        <div style="margin-top:6px;display:flex;gap:8px"><button class="btn small primary" id="descSave">保存</button><button class="btn small" id="descCancel">取消</button></div>
+      </div>
+    </div>
+    ${n.dangling ? '<div class="stale-note">⚠ 悬空节点：有链路指向它，但地图中没有它的说明记录，可能已被删除或重命名。AI 下次触及时会自愈。</div>' : ''}
+    <div class="d-row"><div class="d-label">上游 · 谁调用它（${ups.length}）</div>${relHtml(ups, 'up')}</div>
+    <div class="d-row"><div class="d-label">下游 · 它调用谁（${downs.length}）</div>${relHtml(downs, 'down')}</div>
+    <div class="d-row"><div class="d-label">最近更新</div><div class="d-desc" style="font-size:12px;color:var(--text-3)">${fmtDate(n.updated)} · 来源 AI 回写</div></div>`;
+  document.getElementById('copyIdBtn').onclick = () => copyText(id, '符号 ID 已复制');
+  document.getElementById('editDescBtn').onclick = () => { document.getElementById('descView').style.display = 'none'; document.getElementById('descEdit').style.display = 'block'; };
+  document.getElementById('descCancel').onclick = renderDetail;
+  document.getElementById('descSave').onclick = () => {
+    const v = document.getElementById('descTa').value.trim();
+    const note = NOTES[state.dir].find(x => x.id === id);
+    if (note) { note.desc = v; note.updated = new Date().toISOString(); }
+    else NOTES[state.dir].push({ id, desc: v, updated: new Date().toISOString() });
+    toast('说明已保存（origin=manual）');
+    renderGraph(); renderDetail(); renderHealthBadge();
+  };
+  body.querySelectorAll('.rel-item').forEach(el => el.onclick = () => { selectNode(el.dataset.id); centerOn(el.dataset.id, true); });
+}
+document.getElementById('copyLocBtn').onclick = () => {
+  if (!state.selected) return;
+  const dr = DIRS.find(x => x.id === state.dir);
+  copyText(`${dr.path}\n${state.selected}`, '位置已复制，可贴进任何对话');
+};
+
+/* ================= 让 AI 修改 ================= */
+const aiMask = document.getElementById('aiMask');
+function buildPrompt() {
+  const id = state.selected; if (!id) return '';
+  const dr = DIRS.find(x => x.id === state.dir);
+  const n = nodesOf(state.dir).get(id);
+  const ups = EDGES[state.dir].filter(e => e.t === id).map(e => `${splitId(e.s).sym}（${e.desc}）`);
+  const downs = EDGES[state.dir].filter(e => e.s === id).map(e => `${splitId(e.t).sym}（${e.desc}）`);
+  const req = document.getElementById('aiReq').value.trim() || '<在此填写修改诉求>';
+  return `请修改以下代码位置：\n位置：${id}\n所属目录：${dr.path}\n代码说明：${n.desc || '（暂无）'}\n上游：${ups.join('；') || '无'}\n下游：${downs.join('；') || '无'}\n\n修改诉求：${req}\n\n要求：先核对地图上下游确认影响面，改完同步更新代码地图（code_map_update）。`;
+}
+function openAi() {
+  if (!state.selected) return;
+  const dr = DIRS.find(x => x.id === state.dir);
+  document.getElementById('aiTarget').textContent = `${state.selected}\n${dr.path}`;
+  document.getElementById('aiReq').value = '';
+  document.getElementById('aiPreview').value = buildPrompt();
+  aiMask.classList.add('show');
+  setTimeout(() => document.getElementById('aiReq').focus(), 50);
+}
+document.getElementById('aiBtn').onclick = openAi;
+document.getElementById('aiReq').addEventListener('input', () => { document.getElementById('aiPreview').value = buildPrompt(); });
+document.getElementById('aiCopyBtn').onclick = () => copyText(document.getElementById('aiPreview').value, 'Prompt 已复制');
+document.getElementById('aiGoBtn').onclick = () => {
+  if (!document.getElementById('aiReq').value.trim()) { toast('请先填写修改诉求'); document.getElementById('aiReq').focus(); return; }
+  aiMask.classList.remove('show');
+  toast('演示：实际产品将跳转对话页，选中 coding agent 并预填此 Prompt');
+};
+
+/* ================= 健康 ================= */
+function healthItems() {
+  const items = { dangling: [], stale: [] };
+  DIRS.forEach(dr => {
+    nodesOf(dr.id).forEach(n => { if (n.dangling) items.dangling.push({ dir: dr, n }); });
+    EDGES[dr.id].forEach(e => { if (isStale(e.updated)) items.stale.push({ dir: dr, e }); });
+  });
+  return items;
+}
+function renderHealthBadge() {
+  const h = healthItems();
+  const total = h.dangling.length + h.stale.length;
+  const b = document.getElementById('healthBadge');
+  b.textContent = total; b.style.display = total ? 'inline-flex' : 'none';
+}
+document.getElementById('healthBtn').onclick = () => {
+  const h = healthItems();
+  const body = document.getElementById('healthBody');
+  let html = '';
+  html += `<div class="h-sec">🟠 悬空目标（${h.dangling.length}）<span style="font-weight:400;color:var(--text-3);font-size:12px">链路指向的符号没有说明记录</span></div>`;
+  html += h.dangling.length ? h.dangling.map(x => `<div class="health-item">
+      <span class="h-icon">⚠️</span>
+      <div class="h-body"><div class="h-sym">${esc(x.n.id)}</div><div class="h-desc">${esc(x.dir.name)} · 可能已被删除或重命名</div></div>
+      <span class="link" data-dir="${x.dir.id}" data-id="${esc(x.n.id)}">定位</span>
+    </div>`).join('') : '<div class="rel-none">无</div>';
+  html += `<div class="h-sec" style="margin-top:16px">🕐 陈旧链路（${h.stale.length}）<span style="font-weight:400;color:var(--text-3);font-size:12px">超过 30 天未更新</span></div>`;
+  html += h.stale.length ? h.stale.map(x => `<div class="health-item">
+      <span class="h-icon">🕐</span>
+      <div class="h-body"><div class="h-sym">${esc(splitId(x.e.s).sym)} → ${esc(splitId(x.e.t).sym)}</div><div class="h-desc">${esc(x.e.desc)}<br>${esc(x.dir.name)} · 更新于 ${fmtDate(x.e.updated)}</div></div>
+      <span class="link" data-dir="${x.dir.id}" data-id="${esc(x.e.s)}">定位</span>
+    </div>`).join('') : '<div class="rel-none">无</div>';
+  body.innerHTML = html;
+  body.querySelectorAll('.link').forEach(el => el.onclick = () => {
+    document.getElementById('healthMask').classList.remove('show');
+    gotoNode(el.dataset.dir, el.dataset.id);
+  });
+  document.getElementById('healthMask').classList.add('show');
+};
+
+/* ================= 列表视图 ================= */
+function renderList() {
+  const nodes = [...nodesOf(state.dir).values()];
+  const dr = DIRS.find(x => x.id === state.dir);
+  const rows = nodes.map(n => {
+    const ups = EDGES[state.dir].filter(e => e.t === n.id).length;
+    const downs = EDGES[state.dir].filter(e => e.s === n.id).length;
+    const { sym } = splitId(n.id);
+    return `<tr>
+      <td class="mono" style="font-weight:600">${esc(sym)}${n.dangling ? ' <span class="tag orange">悬空</span>' : ''}</td>
+      <td style="max-width:320px">${esc(n.desc || '—')}</td>
+      <td class="mono" style="font-size:11px;color:var(--text-3)">${esc(splitId(n.id).path)}</td>
+      <td>${ups}</td><td>${downs}</td>
+      <td style="white-space:nowrap;color:${isStale(n.updated) ? 'var(--warning)' : 'var(--text-3)'}">${fmtDate(n.updated)}</td>
+      <td style="white-space:nowrap"><span class="link" data-act="locate" data-id="${esc(n.id)}">图中定位</span><span class="link" data-act="ai" data-id="${esc(n.id)}">让 AI 修改</span></td>
+    </tr>`;
+  }).join('');
+  document.getElementById('listWrap').innerHTML = `
+    <table class="el">
+      <thead><tr><th>符号</th><th>代码说明</th><th>文件路径</th><th>上游</th><th>下游</th><th>更新</th><th>操作</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div style="margin-top:10px;font-size:12px;color:var(--text-3)">所属目录：${esc(dr.path)} · 共 ${nodes.length} 个节点</div>`;
+  document.getElementById('listWrap').querySelectorAll('.link').forEach(el => el.onclick = () => {
+    if (el.dataset.act === 'locate') gotoNode(state.dir, el.dataset.id);
+    else { state.selected = el.dataset.id; renderDetail(); openAi(); }
+  });
+}
+function setView(v) {
+  state.view = v;
+  document.getElementById('viewGraph').classList.toggle('active', v === 'graph');
+  document.getElementById('viewList').classList.toggle('active', v === 'list');
+  document.getElementById('canvasWrap').style.display = v === 'graph' ? 'block' : 'none';
+  document.getElementById('listWrap').classList.toggle('show', v === 'list');
+  if (v === 'list') renderList(); else { renderGraph(); fitView(); }
+}
+document.getElementById('viewGraph').onclick = () => setView('graph');
+document.getElementById('viewList').onclick = () => setView('list');
+document.getElementById('refreshBtn').onclick = () => { renderDirs(); renderHealthBadge(); if (state.view === 'list') renderList(); else { renderGraph(); fitView(); } renderDetail(); toast('已刷新（原型为示例数据）'); };
+
+/* ================= 弹窗通用 ================= */
+document.querySelectorAll('[data-close]').forEach(el => el.onclick = () => document.getElementById(el.dataset.close).classList.remove('show'));
+document.querySelectorAll('.mask').forEach(m => m.addEventListener('click', ev => { if (ev.target === m) m.classList.remove('show'); }));
+document.addEventListener('keydown', ev => { if (ev.key === 'Escape') document.querySelectorAll('.mask.show').forEach(m => m.classList.remove('show')); });
+
+/* ================= 初始化 ================= */
+renderDirs();
+renderHealthBadge();
+renderDetail();
+renderGraph();
+requestAnimationFrame(fitView);
+window.addEventListener('resize', () => { if (state.view === 'graph') fitView(); });
+</script>
+</body>
+</html>

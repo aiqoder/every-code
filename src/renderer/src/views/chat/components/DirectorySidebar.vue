@@ -4,7 +4,7 @@ import type { Conversation } from '@/api/conversations'
 import { folderLabel, relativeDayLabel } from '@/lib/workspaceLabel'
 import FolderIcon from './icons/FolderIcon.vue'
 import FolderPlusIcon from './icons/FolderPlusIcon.vue'
-import PlusIcon from './icons/PlusIcon.vue'
+import EditIcon from './icons/EditIcon.vue'
 import TrashIcon from './icons/TrashIcon.vue'
 
 const props = defineProps<{
@@ -22,8 +22,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   select: [path: string]
-  /** 在该目录下新建对话 */
-  create: [workspace: string]
+  /** 编辑该目录（改名，不切换当前目录） */
+  edit: [path: string]
   /** 打开文件夹选择器，把目录加入空间 */
   addDirectory: []
   /** 把拖入的文件夹加入空间 */
@@ -58,7 +58,9 @@ const groups = computed(() => {
   return sorted.map((key) => ({
     path: key,
     label: folderLabel(key, fallback, (props.workspaceNames || {})[key] || ''),
-    count: buckets.get(key)?.length || 0
+    count: buckets.get(key)?.length || 0,
+    /** 默认目录名称固定，不能编辑。 */
+    editable: Boolean(key) && key !== fallback
   }))
 })
 
@@ -166,13 +168,14 @@ function onDrop(event: DragEvent): void {
           </span>
         </button>
         <button
+          v-if="group.editable"
           type="button"
-          title="在此目录新建对话"
-          aria-label="在此目录新建对话"
+          title="编辑目录"
+          aria-label="编辑目录"
           class="hidden h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--ec-fg-muted)] group-hover/folder:grid hover:text-[var(--ec-fg)]"
-          @click="emit('create', group.path)"
+          @click="emit('edit', group.path)"
         >
-          <PlusIcon class="h-3.5 w-3.5" />
+          <EditIcon class="h-3.5 w-3.5" />
         </button>
         <button
           v-if="group.path"
