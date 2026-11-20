@@ -26,6 +26,11 @@ export default defineConfig(
     rules: {
       'vue/require-default-prop': 'off',
       'vue/multi-word-component-names': 'off',
+      // 以下划线开头的参数表示「保留签名但当前不使用」，例如已下线的接口占位实现。
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }
+      ],
       'vue/block-lang': [
         'error',
         {
