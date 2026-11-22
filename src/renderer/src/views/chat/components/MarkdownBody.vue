@@ -5,6 +5,13 @@ import { renderMarkdown } from './markdown'
 const props = defineProps<{
   content: string
   streaming?: boolean
+  /** 已渲染且已改写链接的 HTML；传入后不再内部 parse（编辑器预览用）。 */
+  renderedHtml?: string
+}>()
+
+const emit = defineEmits<{
+  /** 点击带 data-ec-rel 的相对链接，交给调用方打开文件。 */
+  'open-rel': [rel: string]
 }>()
 
 const html = ref('')
@@ -13,7 +20,10 @@ let paintTimer: ReturnType<typeof setTimeout> | null = null
 const STREAM_DEBOUNCE_MS = 150
 
 function paint(): void {
-  html.value = renderMarkdown(props.content || '', props.streaming)
+  html.value =
+    props.renderedHtml !== undefined
+      ? props.renderedHtml
+      : renderMarkdown(props.content || '', props.streaming)
 }
 
 function schedulePaint(): void {
@@ -25,9 +35,9 @@ function schedulePaint(): void {
 }
 
 watch(
-  () => [props.content, props.streaming] as const,
+  () => [props.content, props.streaming, props.renderedHtml] as const,
   () => {
-    if (!props.streaming) {
+    if (!props.streaming || props.renderedHtml !== undefined) {
       if (paintTimer != null) {
         clearTimeout(paintTimer)
         paintTimer = null
@@ -78,6 +88,13 @@ function markCopied(button: HTMLButtonElement): void {
 async function onClick(event: MouseEvent): Promise<void> {
   const target = event.target
   if (!(target instanceof Element)) return
+  const anchor = target.closest('a[data-ec-rel]')
+  if (anchor instanceof HTMLAnchorElement) {
+    event.preventDefault()
+    const rel = anchor.dataset.ecRel || ''
+    if (rel) emit('open-rel', rel)
+    return
+  }
   const button = target.closest('button[data-md-copy]')
   if (!(button instanceof HTMLButtonElement)) return
   event.preventDefault()
@@ -105,6 +122,9 @@ async function onClick(event: MouseEvent): Promise<void> {
 <style scoped>
 .ec-md {
   color: var(--ec-fg);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Segoe UI', 'Noto Sans',
+    Helvetica, Arial, sans-serif;
   font-size: var(--ec-text-body);
   line-height: calc(var(--ec-leading-read) / var(--ec-text-body));
   overflow-wrap: anywhere;

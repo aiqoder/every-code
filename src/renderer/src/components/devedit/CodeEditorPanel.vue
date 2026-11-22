@@ -1,0 +1,1105 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { EditorView, basicSetup } from 'codemirror'
+import { Compartment, EditorState, Prec, type Extension } from '@codemirror/state'
+import { keymap } from '@codemirror/view'
+import { LanguageDescription } from '@codemirror/language'
+import { languages } from '@codemirror/language-data'
+import { oneDark } from '@codemirror/theme-one-dark'
+import type {
+  EditorContextBlock,
+  EditorDirEntry,
+  EditorFileKind,
+  EditorOpenTarget,
+  EditorSymbolDef
+} from '@shared/editor'
+import { useMessage } from '@/components/ui/feedback'
+import { useThemeStore } from '@/stores/themeStore'
+import { fileService } from '@/lib/fileService'
+import { jumpToLine, pulseExtensions } from '@/lib/editorPulse'
+import PreviewPane from './PreviewPane.vue'
+import FileQuickOpen from './FileQuickOpen.vue'
+import FileIcon from './FileIcon.vue'
+
+/**
+ * 代码编辑器面板：文件树 + 多标签 + CodeMirror 6。
+ *
+ * 文件访问统一经 lib/fileService：文本读写走 IPC，预览字节走 ecfile:// 协议。
+ * 选中文本后，选区上方浮出「添加到对话」，按 `相对路径:起止行` 送出。
+ */
+const props = defineProps<{ dir: string }>()
+
+const emit = defineEmits<{
+  /** 选中的代码段，交给 ChatView 合并进输入框 */
+  'add-context': [blocks: EditorContextBlock[]]
+}>()
+
+const message = useMessage()
+const theme = useThemeStore()
+
+interface Tab {
+  rel: string
+  name: string
+  content: string
+  original: string
+  dirty: boolean
+  /** ok：可编辑文本；preview：媒体/二进制，交给 PreviewPane；error：读不了 */
+  status: 'ok' | 'preview' | 'error'
+  kind: EditorFileKind
+  mime?: string
+  size: number
+  error?: string
+  /** ok 时的显示模式：编辑 or 预览（Markdown 默认预览） */
+  view: 'edit' | 'preview'
+}
+
+const tabs = ref<Tab[]>([])
+const activeRel = ref('')
+const rootEntries = ref<EditorDirEntry[]>([])
+const children = ref<Record<string, EditorDirEntry[]>>({})
+const expanded = ref<Set<string>>(new Set())
+const treeLoading = ref(false)
+const saving = ref(false)
+const token = ref('')
+/** 当前文本选区（行号闭区间）；空选区为 null。 */
+const selectionRange = ref<{ from: number; to: number } | null>(null)
+const selectionPos = ref({ left: 8, top: 8 })
+/** 文件树右键菜单：浏览器坐标 + 目标条目。 */
+const treeMenu = ref<{ x: number; y: number; entry: EditorDirEntry } | null>(null)
+
+const rootEl = ref<HTMLDivElement | null>(null)
+const treeEl = ref<HTMLDivElement | null>(null)
+const editorEl = ref<HTMLDivElement | null>(null)
+let view: EditorView | null = null
+let switching = false
+const langComp = new Compartment()
+const themeComp = new Compartment()
+
+const activeTab = computed(() => tabs.value.find((t) => t.rel === activeRel.value) || null)
+const previewing = computed(() => {
+  const tab = activeTab.value
+  if (!tab) return false
+  return tab.status === 'preview' || (tab.status === 'ok' && tab.view === 'preview')
+})
+const canEditText = computed(
+  () => !!activeTab.value && activeTab.value.status === 'ok' && activeTab.value.kind === 'text'
+)
+const selectionLabel = computed(() => {
+  if (!activeTab.value || !selectionRange.value) return ''
+  return `${activeTab.value.rel}:${selectionRange.value.from}-${selectionRange.value.to}`
+})
+
+const quickOpen = ref(false)
+const quickMode = ref<'file' | 'content'>('file')
+const candidates = ref<EditorSymbolDef[]>([])
+const candidateOpen = ref(false)
+
+/** 文件树扁平行：展开的目录递归插入子行。 */
+interface Row {
+  entry: EditorDirEntry
+  depth: number
+}
+const flatRows = computed<Row[]>(() => {
+  const rows: Row[] = []
+  const walk = (entries: EditorDirEntry[], depth: number): void => {
+    for (const entry of entries) {
+      rows.push({ entry, depth })
+      if (entry.dir && expanded.value.has(entry.rel)) {
+        walk(children.value[entry.rel] || [], depth + 1)
+      }
+    }
+  }
+  walk(rootEntries.value, 0)
+  return rows
+})
+
+function ecTheme(): Extension {
+  return EditorView.theme({
+    '&': {
+      backgroundColor: 'var(--ec-canvas-subtle)',
+      color: 'var(--ec-fg)',
+      fontSize: '13px',
+      height: '100%'
+    },
+    '.cm-content': { fontFamily: 'Menlo, Consolas, "Courier New", monospace' },
+    '.cm-gutters': {
+      backgroundColor: 'var(--ec-canvas)',
+      color: 'var(--ec-fg-muted)',
+      borderRight: '1px solid var(--ec-border)'
+    },
+    '.cm-activeLine': { backgroundColor: 'var(--ec-canvas-inset)' },
+    '.cm-activeLineGutter': { backgroundColor: 'var(--ec-canvas-inset)' },
+    '&.cm-focused': { outline: 'none' },
+    '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--ec-fg)' },
+    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
+      backgroundColor: 'color-mix(in srgb, var(--ec-accent) 28%, transparent) !important'
+    },
+    '.cm-scroller': { overflow: 'auto' }
+  })
+}
+
+function themeExtensions(): Extension[] {
+  return theme.isDark ? [oneDark, ecTheme()] : [ecTheme()]
+}
+
+/** 取位置处的词（字母/数字/_/$），够 ⌘click 与 F12 用。 */
+function wordAt(lineText: string, offset: number): string {
+  const isWord = (ch: string): boolean => /[A-Za-z0-9_$]/.test(ch)
+  if (!lineText || offset < 0 || offset > lineText.length) return ''
+  let start = offset
+  while (start > 0 && isWord(lineText[start - 1])) start -= 1
+  let end = offset
+  while (end < lineText.length && isWord(lineText[end])) end += 1
+  return lineText.slice(start, end)
+}
+
+async function lookupDefinition(word: string, line: number): Promise<void> {
+  const tab = activeTab.value
+  if (!tab || !word) return
+  const result = await fileService.definition(props.dir, tab.rel, word, line)
+  if (!result.ok) {
+    message.info(result.error || `没找到「${word}」的定义`)
+    return
+  }
+  if (result.rel && result.line) {
+    await openFile(result.rel, { line: result.line, column: result.col || 1 })
+    return
+  }
+  if (result.candidates && result.candidates.length > 0) {
+    candidates.value = result.candidates
+    candidateOpen.value = true
+    return
+  }
+  message.info(`没找到「${word}」的定义`)
+}
+
+function buildExtensions(): Extension[] {
+  return [
+    basicSetup,
+    pulseExtensions(),
+    themeComp.of(themeExtensions()),
+    langComp.of([]),
+    Prec.high(
+      keymap.of([
+        {
+          key: 'Mod-s',
+          run: () => {
+            void save()
+            return true
+          }
+        },
+        {
+          key: 'F12',
+          run: (target) => {
+            const head = target.state.selection.main.head
+            const line = target.state.doc.lineAt(head)
+            const word = wordAt(line.text, head - line.from)
+            if (!word) return false
+            void lookupDefinition(word, line.number)
+            return true
+          }
+        }
+      ])
+    ),
+    EditorView.domEventHandlers({
+      mousedown(event, target) {
+        if (!(event.metaKey || event.ctrlKey)) return false
+        const pos = target.posAtCoords({ x: event.clientX, y: event.clientY })
+        if (pos == null) return false
+        const line = target.state.doc.lineAt(pos)
+        const word = wordAt(line.text, pos - line.from)
+        if (!word) return false
+        event.preventDefault()
+        void lookupDefinition(word, line.number)
+        return true
+      }
+    }),
+    EditorView.updateListener.of((update) => {
+      if (update.selectionSet || update.docChanged || update.geometryChanged) {
+        syncSelection(update.state)
+      }
+      if (switching || !update.docChanged) return
+      const tab = activeTab.value
+      if (!tab || tab.status !== 'ok') return
+      tab.content = update.state.doc.toString()
+      tab.dirty = tab.content !== tab.original
+    })
+  ]
+}
+
+function ensureView(): void {
+  if (view || !editorEl.value) return
+  view = new EditorView({
+    state: EditorState.create({ doc: '', extensions: buildExtensions() }),
+    parent: editorEl.value
+  })
+  view.scrollDOM.addEventListener('scroll', positionSelectionButton, { passive: true })
+}
+
+/** 文本选区变化：记录行号，并把浮动按钮挪到选区上方。 */
+function syncSelection(state: EditorState): void {
+  const selection = state.selection.main
+  if (selection.empty) {
+    selectionRange.value = null
+    return
+  }
+  const doc = state.doc
+  const from = doc.lineAt(selection.from).number
+  const to = doc.lineAt(Math.max(selection.from, selection.to - 1)).number
+  selectionRange.value = { from, to }
+  void nextTick(positionSelectionButton)
+}
+
+function positionSelectionButton(): void {
+  const box = editorEl.value
+  const current = view
+  if (!box || !current) return
+  const selection = current.state.selection.main
+  if (selection.empty) return
+  const coords = current.coordsAtPos(selection.from)
+  if (!coords) return
+  const rect = box.getBoundingClientRect()
+  const width = 106
+  const left = Math.min(Math.max(coords.left - rect.left, 8), Math.max(8, rect.width - width - 8))
+  const top = Math.max(6, coords.top - rect.top - 36)
+  selectionPos.value = { left, top }
+}
+
+async function loadLanguage(name: string): Promise<void> {
+  if (!view) return
+  const desc = LanguageDescription.matchFilename(languages, name)
+  if (!desc) {
+    view.dispatch({ effects: langComp.reconfigure([]) })
+    return
+  }
+  try {
+    const support = await desc.load()
+    // 异步回来时可能已切走，只对当前文件生效
+    if (activeTab.value?.name === name) {
+      view.dispatch({ effects: langComp.reconfigure(support) })
+    }
+  } catch {
+    view.dispatch({ effects: langComp.reconfigure([]) })
+  }
+}
+
+/** 语言名写进代码围栏：优先语言包名字，认不出留空。 */
+function languageOf(name: string): string {
+  const desc = LanguageDescription.matchFilename(languages, name)
+  return desc ? desc.name.toLowerCase() : ''
+}
+
+function switchTo(tab: Tab): void {
+  activeRel.value = tab.rel
+  ensureView()
+  if (!view) return
+  switching = true
+  view.setState(
+    EditorState.create({
+      doc: tab.status === 'ok' ? tab.content : '',
+      extensions: buildExtensions()
+    })
+  )
+  switching = false
+  syncSelection(view.state)
+  if (tab.status === 'ok') void loadLanguage(tab.name)
+}
+
+function makeErrorTab(rel: string, name: string, error: string): Tab {
+  return {
+    rel,
+    name,
+    content: '',
+    original: '',
+    dirty: false,
+    status: 'error',
+    kind: 'text',
+    size: 0,
+    error,
+    view: 'edit'
+  }
+}
+
+async function openFile(rel: string, target?: string | EditorOpenTarget): Promise<void> {
+  const existing = tabs.value.find((t) => t.rel === rel)
+  if (existing) {
+    switchTo(existing)
+    await applyTarget(existing, target)
+    return
+  }
+  const name = rel.split('/').pop() || rel
+  const stat = await fileService.stat(props.dir, rel)
+  let tab: Tab
+  if (!stat.ok) {
+    tab = makeErrorTab(rel, name, stat.error || '读取失败')
+  } else if (stat.kind !== 'text' && stat.kind !== 'markdown') {
+    tab = {
+      rel,
+      name,
+      content: '',
+      original: '',
+      dirty: false,
+      status: 'preview',
+      kind: stat.kind || 'binary',
+      mime: stat.mime,
+      size: stat.size || 0,
+      view: 'preview'
+    }
+  } else {
+    const res = await fileService.readText(props.dir, rel)
+    if (!res.ok) {
+      tab = makeErrorTab(rel, name, res.error || '读取失败')
+    } else if (res.tooLarge) {
+      tab = makeErrorTab(
+        rel,
+        name,
+        `文件超过 2MB（${((res.size || 0) / 1024 / 1024).toFixed(1)}MB），为避免卡顿不加载`
+      )
+    } else if (res.binary) {
+      tab = {
+        rel,
+        name,
+        content: '',
+        original: '',
+        dirty: false,
+        status: 'preview',
+        kind: 'binary',
+        mime: 'application/octet-stream',
+        size: res.size || 0,
+        view: 'preview'
+      }
+    } else {
+      const content = res.content || ''
+      tab = {
+        rel,
+        name,
+        content,
+        original: content,
+        dirty: false,
+        status: 'ok',
+        kind: stat.kind === 'markdown' ? 'markdown' : 'text',
+        mime: stat.mime,
+        size: res.size || 0,
+        view: stat.kind === 'markdown' ? 'preview' : 'edit'
+      }
+    }
+  }
+  tabs.value.push(tab)
+  switchTo(tab)
+  await applyTarget(tab, target)
+}
+
+async function applyTarget(tab: Tab, target?: string | EditorOpenTarget): Promise<void> {
+  if (!target) return
+  if (typeof target === 'string') {
+    await locateSymbol(target)
+    return
+  }
+  if (tab.status !== 'ok' || !view) return
+  if (tab.view === 'preview') {
+    tab.view = 'edit'
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  jumpToLine(view, target.line || 1, target.column || 1, target.toLine)
+}
+
+/** 定位符号：先查工程符号索引，查不到再退回本文件字符串搜索。 */
+async function locateSymbol(symbol: string): Promise<void> {
+  const tab = activeTab.value
+  if (!tab || tab.status !== 'ok' || !view) return
+  const needle = symbol.includes('.') ? symbol.split('.').pop() || symbol : symbol
+  const result = await fileService.definition(props.dir, tab.rel, needle, 1)
+  if (result.ok && result.rel && result.line) {
+    await openFile(result.rel, { line: result.line, column: result.col || 1 })
+    return
+  }
+  if (result.ok && result.candidates && result.candidates.length > 0) {
+    // 同名多处定义：弹候选，别默默落到「本文件字符串搜索」跳错位置
+    candidates.value = result.candidates
+    candidateOpen.value = true
+    return
+  }
+  const idx = tab.content.indexOf(needle)
+  if (idx < 0) {
+    message.info(`文件里没找到「${needle}」，已打开文件`)
+    return
+  }
+  view.dispatch({
+    selection: { anchor: idx, head: idx + needle.length },
+    scrollIntoView: true
+  })
+  view.focus()
+}
+
+/** 「添加到对话」：只认当前文本选区，按整行范围送出。 */
+function addSelectionToChat(): void {
+  const tab = activeTab.value
+  if (!tab || tab.status !== 'ok' || !view) {
+    message.info('先打开一个文本文件')
+    return
+  }
+  const selection = view.state.selection.main
+  if (selection.empty) {
+    message.info('先选中要送出的代码')
+    return
+  }
+  const doc = view.state.doc
+  const fromLine = doc.lineAt(selection.from).number
+  const toLine = doc.lineAt(Math.max(selection.from, selection.to - 1)).number
+  // 选区可能停在半行，送整行保证 `文件:起止行` 与内容严格对应。
+  const fromPos = doc.line(fromLine).from
+  const toPos = doc.line(toLine).to
+  const block: EditorContextBlock = {
+    rel: tab.rel,
+    name: tab.name,
+    language: languageOf(tab.name),
+    from: fromLine,
+    to: toLine,
+    text: doc.sliceString(fromPos, toPos),
+    dirty: tab.dirty
+  }
+  emit('add-context', [block])
+  view.dispatch({ selection: { anchor: selection.to }, scrollIntoView: true })
+  view.focus()
+  message.success(`已添加 ${tab.rel}:${fromLine}-${toLine}`)
+}
+
+async function save(): Promise<void> {
+  const tab = activeTab.value
+  if (!tab || tab.status !== 'ok' || saving.value) return
+  saving.value = true
+  try {
+    const res = await fileService.save(props.dir, tab.rel, tab.content)
+    if (res.ok) {
+      tab.original = tab.content
+      tab.dirty = false
+      tab.size = res.size || tab.size
+      message.success(`已保存 ${tab.name}`)
+    } else {
+      message.error(res.error || '保存失败')
+    }
+  } catch (err) {
+    message.error(String(err))
+  } finally {
+    saving.value = false
+  }
+}
+
+function closeTab(rel: string): void {
+  const index = tabs.value.findIndex((t) => t.rel === rel)
+  if (index < 0) return
+  const tab = tabs.value[index]
+  if (tab.dirty && !window.confirm(`「${tab.name}」有未保存的修改，确定关闭？`)) return
+  tabs.value.splice(index, 1)
+  if (activeRel.value !== rel) return
+  const next = tabs.value[Math.min(index, tabs.value.length - 1)]
+  if (next) {
+    switchTo(next)
+    return
+  }
+  activeRel.value = ''
+  selectionRange.value = null
+  if (view) {
+    switching = true
+    view.setState(EditorState.create({ doc: '', extensions: buildExtensions() }))
+    switching = false
+  }
+}
+
+async function loadDir(rel: string): Promise<EditorDirEntry[]> {
+  try {
+    return await fileService.listDir(props.dir, rel)
+  } catch (err) {
+    message.error(String(err))
+    return []
+  }
+}
+
+async function toggleDir(entry: EditorDirEntry): Promise<void> {
+  if (expanded.value.has(entry.rel)) {
+    const next = new Set(expanded.value)
+    next.delete(entry.rel)
+    expanded.value = next
+    return
+  }
+  if (!children.value[entry.rel]) {
+    children.value = { ...children.value, [entry.rel]: await loadDir(entry.rel) }
+  }
+  expanded.value = new Set(expanded.value).add(entry.rel)
+}
+
+function onRowClick(row: Row): void {
+  if (row.entry.dir) void toggleDir(row.entry)
+  else void openFile(row.entry.rel)
+}
+
+function closeTreeMenu(): void {
+  treeMenu.value = null
+}
+
+function onRowContextMenu(row: Row, event: MouseEvent): void {
+  event.preventDefault()
+  event.stopPropagation()
+  const width = 224
+  const height = 132
+  treeMenu.value = {
+    x: Math.min(event.clientX, window.innerWidth - width - 8),
+    y: Math.min(event.clientY, window.innerHeight - height - 8),
+    entry: row.entry
+  }
+}
+
+/** 工作目录 + rel；Windows 下把 / 转成 \，与资源管理器一致。 */
+function absolutePathOf(rel: string): string {
+  const sep = props.dir.includes('\\') ? '\\' : '/'
+  return `${props.dir.replace(/[\\/]+$/, '')}${sep}${rel.split('/').join(sep)}`
+}
+
+async function copyText(value: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(value)
+    return true
+  } catch {
+    // 非安全上下文或权限被拒时退回 textarea
+  }
+  const area = document.createElement('textarea')
+  area.value = value
+  area.setAttribute('readonly', '')
+  area.style.position = 'fixed'
+  area.style.left = '-9999px'
+  document.body.appendChild(area)
+  area.select()
+  const ok = document.execCommand('copy')
+  document.body.removeChild(area)
+  return ok
+}
+
+async function copyTreePath(kind: 'rel' | 'abs'): Promise<void> {
+  const menu = treeMenu.value
+  if (!menu) return
+  const value = kind === 'rel' ? menu.entry.rel : absolutePathOf(menu.entry.rel)
+  const ok = await copyText(value)
+  closeTreeMenu()
+  if (ok) message.success(kind === 'rel' ? '已复制相对路径' : '已复制绝对路径')
+  else message.error('复制失败，请检查剪贴板权限')
+}
+
+/** 在 Finder / 资源管理器中定位当前条目。文件会打开所在目录并选中。 */
+async function openTreeInFolder(): Promise<void> {
+  const menu = treeMenu.value
+  if (!menu) return
+  const result = await window.api.editor.openInFolder(props.dir, menu.entry.rel)
+  closeTreeMenu()
+  if (!result.ok) message.error(result.error || '打开文件夹失败')
+}
+
+/**
+ * 让左栏树对准当前文件：逐级加载并展开祖先目录，再把行滚进可视区。
+ * 打开文件、切标签都会走到这里，保证「焦点在哪个文件，树就打开到哪个文件」。
+ */
+async function revealTreeFile(rel: string): Promise<void> {
+  if (!rel || !props.dir) return
+  if (!rootEntries.value.length) await refreshTree()
+  const parts = rel.split('/')
+  const dirs: string[] = []
+  let acc = ''
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    acc = acc ? `${acc}/${parts[i]}` : parts[i]
+    dirs.push(acc)
+  }
+  for (const dir of dirs) {
+    if (!children.value[dir]) {
+      children.value = { ...children.value, [dir]: await loadDir(dir) }
+    }
+  }
+  if (activeRel.value !== rel) return
+  const next = new Set(expanded.value)
+  for (const dir of dirs) next.add(dir)
+  expanded.value = next
+  await nextTick()
+  if (activeRel.value !== rel) return
+  const box = treeEl.value
+  const row = box?.querySelector<HTMLElement>(`[data-rel="${CSS.escape(rel)}"]`)
+  if (!box || !row) return
+  const boxRect = box.getBoundingClientRect()
+  const rowRect = row.getBoundingClientRect()
+  if (rowRect.top >= boxRect.top && rowRect.bottom <= boxRect.bottom) return
+  box.scrollTop += rowRect.top - boxRect.top - box.clientHeight / 2 + rowRect.height / 2
+}
+
+async function refreshTree(): Promise<void> {
+  treeLoading.value = true
+  rootEntries.value = await loadDir('')
+  children.value = {}
+  expanded.value = new Set()
+  treeLoading.value = false
+}
+
+function hasDirty(): boolean {
+  return tabs.value.some((t) => t.dirty)
+}
+
+function openQuick(mode: 'file' | 'content'): void {
+  quickMode.value = mode
+  quickOpen.value = true
+}
+
+function onGlobalKey(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && treeMenu.value) {
+    // 先关菜单，别让外层的「Esc 收起编辑器」同时触发
+    event.preventDefault()
+    closeTreeMenu()
+    return
+  }
+  // 浮窗被 v-show 隐藏时不抢全局快捷键
+  if (!rootEl.value || rootEl.value.offsetParent === null) return
+  if (!(event.metaKey || event.ctrlKey)) return
+  const key = event.key.toLowerCase()
+  if (key === 'p' && !event.shiftKey) {
+    event.preventDefault()
+    openQuick('file')
+    return
+  }
+  if (key === 'f' && event.shiftKey) {
+    event.preventDefault()
+    openQuick('content')
+  }
+}
+
+function onQuickOpen(rel: string, line?: number): void {
+  quickOpen.value = false
+  void openFile(rel, line ? { line } : undefined)
+}
+
+async function onOpenExternal(): Promise<void> {
+  const tab = activeTab.value
+  if (!tab) return
+  const res = await fileService.openExternal(props.dir, tab.rel)
+  if (!res.ok) message.error(res.error || '打开失败')
+}
+
+function jumpToCandidate(candidate: EditorSymbolDef): void {
+  candidateOpen.value = false
+  void openFile(candidate.rel, { line: candidate.line, column: candidate.col })
+}
+
+async function loadToken(): Promise<void> {
+  token.value = await fileService.rootToken(props.dir)
+}
+
+watch(
+  () => props.dir,
+  () => {
+    tabs.value = []
+    activeRel.value = ''
+    selectionRange.value = null
+    void loadToken()
+    void refreshTree()
+  }
+)
+
+watch(activeRel, (rel) => {
+  if (rel) void revealTreeFile(rel)
+})
+
+watch(
+  () => theme.isDark,
+  () => {
+    view?.dispatch({ effects: themeComp.reconfigure(themeExtensions()) })
+  }
+)
+
+onMounted(() => {
+  ensureView()
+  void loadToken()
+  if (props.dir) void refreshTree()
+  window.addEventListener('keydown', onGlobalKey)
+  window.addEventListener('click', closeTreeMenu)
+  window.addEventListener('resize', closeTreeMenu)
+  window.addEventListener('blur', closeTreeMenu)
+  treeEl.value?.addEventListener('scroll', closeTreeMenu, { passive: true })
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKey)
+  window.removeEventListener('click', closeTreeMenu)
+  window.removeEventListener('resize', closeTreeMenu)
+  window.removeEventListener('blur', closeTreeMenu)
+  treeEl.value?.removeEventListener('scroll', closeTreeMenu)
+  view?.scrollDOM.removeEventListener('scroll', positionSelectionButton)
+  view?.destroy()
+  view = null
+})
+
+function focusEditor(): void {
+  view?.focus()
+}
+
+defineExpose({ openFile, hasDirty, focusEditor })
+</script>
+
+<template>
+  <div ref="rootEl" class="absolute inset-0 flex">
+    <!-- 文件树 -->
+    <aside
+      class="flex w-60 shrink-0 flex-col border-r border-[var(--ec-border)] bg-[var(--ec-canvas)]"
+    >
+      <div class="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--ec-border)] px-2">
+        <span
+          class="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--ec-fg-muted)]"
+          :title="dir"
+        >
+          {{ dir ? dir.split('/').pop() : '未选择目录' }}
+        </span>
+        <button
+          type="button"
+          class="rounded p-1 text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
+          title="按文件名搜索（⌘/Ctrl+P）"
+          @click="openQuick('file')"
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="rounded p-1 text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
+          title="刷新文件树"
+          @click="refreshTree"
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <path d="M21 12a9 9 0 1 1-2.6-6.3M21 3v6h-6" />
+          </svg>
+        </button>
+      </div>
+      <div ref="treeEl" class="min-h-0 flex-1 overflow-auto py-1">
+        <p v-if="!dir" class="px-3 py-4 text-xs text-[var(--ec-fg-muted)]">请先在对话页选择目录</p>
+        <p v-else-if="treeLoading" class="px-3 py-4 text-xs text-[var(--ec-fg-muted)]">加载中…</p>
+        <button
+          v-for="row in flatRows"
+          :key="row.entry.rel"
+          type="button"
+          class="flex w-full items-center gap-1.5 py-[3px] pr-2 text-left text-xs hover:bg-[var(--ec-canvas-inset)]"
+          :class="
+            activeRel === row.entry.rel
+              ? 'bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)] text-[var(--ec-accent)]'
+              : 'text-[var(--ec-fg)]'
+          "
+          :style="{ paddingLeft: `${8 + row.depth * 14}px` }"
+          :data-rel="row.entry.rel"
+          :title="row.entry.rel"
+          @click="onRowClick(row)"
+          @contextmenu="onRowContextMenu(row, $event)"
+        >
+          <svg
+            v-if="row.entry.dir"
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            class="shrink-0 transition-transform"
+            :class="expanded.has(row.entry.rel) ? 'rotate-90' : ''"
+          >
+            <path d="M9 6l6 6-6 6" />
+          </svg>
+          <FileIcon
+            :name="row.entry.name"
+            :dir="row.entry.dir"
+            :open="expanded.has(row.entry.rel)"
+            :size="13"
+            class="shrink-0"
+          />
+          <span class="truncate">{{ row.entry.name }}</span>
+        </button>
+      </div>
+      <p
+        class="shrink-0 border-t border-[var(--ec-border)] px-2 py-2 text-[10px] leading-relaxed text-[var(--ec-fg-muted)]"
+      >
+        ⌘/Ctrl+P 搜文件<br />
+        ⌘/Ctrl+⇧+F 搜内容
+      </p>
+    </aside>
+
+    <!-- 文件树右键菜单 -->
+    <div
+      v-if="treeMenu"
+      class="fixed z-[70] w-56 overflow-hidden rounded-xl border border-[var(--ec-border)] bg-[var(--ec-canvas)] p-1 shadow-2xl"
+      :style="{ left: `${treeMenu.x}px`, top: `${treeMenu.y}px` }"
+      @click.stop
+      @contextmenu.prevent.stop
+    >
+      <div class="truncate px-2.5 py-1.5 text-[11px] text-[var(--ec-fg-muted)]">
+        {{ treeMenu.entry.name }}
+      </div>
+      <button
+        type="button"
+        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--ec-fg)] hover:bg-[var(--ec-canvas-inset)]"
+        @click="copyTreePath('rel')"
+      >
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          class="shrink-0 text-[var(--ec-fg-muted)]"
+        >
+          <path d="M8 6l-6 6 6 6M16 6l6 6-6 6" />
+        </svg>
+        复制相对路径
+      </button>
+      <button
+        type="button"
+        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--ec-fg)] hover:bg-[var(--ec-canvas-inset)]"
+        @click="copyTreePath('abs')"
+      >
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          class="shrink-0 text-[var(--ec-fg-muted)]"
+        >
+          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        </svg>
+        复制绝对路径
+      </button>
+      <button
+        type="button"
+        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--ec-fg)] hover:bg-[var(--ec-canvas-inset)]"
+        @click="openTreeInFolder"
+      >
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          class="shrink-0 text-[var(--ec-fg-muted)]"
+        >
+          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          <path d="M9 13h6M13 10l3 3-3 3" />
+        </svg>
+        在系统文件夹中打开
+      </button>
+    </div>
+
+    <!-- 编辑区 -->
+    <div class="relative flex min-w-0 flex-1 flex-col">
+      <div
+        class="flex h-9 shrink-0 items-center border-b border-[var(--ec-border)] bg-[var(--ec-canvas)]"
+      >
+        <div class="flex min-w-0 flex-1 items-center overflow-x-auto">
+          <div
+            v-for="tab in tabs"
+            :key="tab.rel"
+            class="group flex h-9 shrink-0 cursor-pointer items-center gap-1.5 border-r border-[var(--ec-border)] px-3 text-xs"
+            :class="
+              tab.rel === activeRel
+                ? 'bg-[var(--ec-canvas-subtle)] text-[var(--ec-fg)]'
+                : 'text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]'
+            "
+            :title="tab.rel"
+            @click="switchTo(tab)"
+          >
+            <span class="max-w-40 truncate">{{ tab.name }}</span>
+            <span
+              v-if="tab.dirty"
+              class="h-1.5 w-1.5 rounded-full bg-[var(--ec-attention)]"
+              title="未保存"
+            />
+            <button
+              type="button"
+              class="rounded p-0.5 opacity-0 hover:bg-[var(--ec-canvas-inset)] group-hover:opacity-100"
+              title="关闭标签"
+              @click.stop="closeTab(tab.rel)"
+            >
+              <svg
+                width="11"
+                height="11"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+              >
+                <path d="M18 6L6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="flex shrink-0 items-center gap-1 px-2">
+          <button
+            v-if="activeTab?.status === 'ok' && activeTab.kind === 'markdown'"
+            type="button"
+            class="rounded px-1.5 py-0.5 text-[11px] text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)]"
+            title="切换预览/编辑"
+            @click="activeTab.view = activeTab.view === 'preview' ? 'edit' : 'preview'"
+          >
+            {{ activeTab.view === 'preview' ? '源码' : '预览' }}
+          </button>
+          <button
+            v-if="canEditText"
+            type="button"
+            class="flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-xs"
+            :class="
+              activeTab?.dirty
+                ? 'bg-[var(--ec-accent)] text-[var(--ec-on-accent)]'
+                : 'text-[var(--ec-fg-muted)]'
+            "
+            :disabled="saving"
+            title="保存（⌘/Ctrl+S）"
+            @click="save"
+          >
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+              <path d="M17 21v-8H7v8M7 3v5h8" />
+            </svg>
+            {{ saving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+
+      <div class="relative min-h-0 flex-1">
+        <div
+          v-show="activeTab?.status === 'ok' && !previewing"
+          ref="editorEl"
+          class="absolute inset-0 overflow-hidden"
+        />
+        <button
+          v-if="selectionRange && activeTab?.status === 'ok' && !previewing"
+          type="button"
+          class="absolute z-20 flex h-7 items-center gap-1 rounded-lg bg-[var(--ec-accent)] px-2.5 text-[11px] font-medium text-[var(--ec-on-accent)] shadow-lg hover:brightness-110"
+          :style="{ left: `${selectionPos.left}px`, top: `${selectionPos.top}px` }"
+          :title="`添加 ${selectionLabel} 到对话`"
+          @mousedown.prevent
+          @click.stop="addSelectionToChat"
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          添加到对话
+        </button>
+        <PreviewPane
+          v-if="previewing && activeTab"
+          :dir="dir"
+          :rel="activeTab.rel"
+          :name="activeTab.name"
+          :kind="activeTab.kind"
+          :size="activeTab.size"
+          :mime="activeTab.mime"
+          :token="token"
+          :content="activeTab.content"
+          @edit="activeTab.view = 'edit'"
+          @open-file="(rel) => openFile(rel)"
+          @open-external="onOpenExternal"
+        />
+        <div
+          v-else-if="!activeTab"
+          class="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-[var(--ec-fg-muted)]"
+        >
+          <svg
+            width="36"
+            height="36"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+          >
+            <path d="M8 6l-6 6 6 6M16 6l6 6-6 6" />
+          </svg>
+          从左侧文件树选择文件
+        </div>
+        <div
+          v-else-if="activeTab.status === 'error'"
+          class="absolute inset-0 flex flex-col items-center justify-center gap-2 px-8 text-center text-sm text-[var(--ec-fg-muted)]"
+        >
+          <p class="font-semibold text-[var(--ec-fg)]">{{ activeTab.name }}</p>
+          <p>{{ activeTab.error }}</p>
+        </div>
+      </div>
+
+      <div
+        class="flex h-7 shrink-0 items-center gap-3 border-t border-[var(--ec-border)] bg-[var(--ec-canvas)] px-3 text-[11px] text-[var(--ec-fg-muted)]"
+      >
+        <span class="min-w-0 flex-1 truncate font-mono">{{ activeTab?.rel || '—' }}</span>
+        <span v-if="selectionRange" class="shrink-0">{{ selectionLabel }}</span>
+        <span v-if="activeTab?.status === 'ok'">{{ activeTab.dirty ? '未保存' : '已保存' }}</span>
+        <span>UTF-8</span>
+      </div>
+
+      <!-- 快速搜索 -->
+      <FileQuickOpen
+        :visible="quickOpen"
+        :dir="dir"
+        :mode="quickMode"
+        @close="quickOpen = false"
+        @open="onQuickOpen"
+      />
+
+      <!-- 多候选定义 -->
+      <div
+        v-if="candidateOpen && candidates.length > 0"
+        class="absolute inset-x-8 top-12 z-40 mx-auto max-h-72 max-w-xl overflow-auto rounded-xl border border-[var(--ec-border)] bg-[var(--ec-canvas)] py-1 shadow-2xl"
+      >
+        <div
+          class="flex items-center justify-between px-3 py-1 text-[11px] text-[var(--ec-fg-muted)]"
+        >
+          <span>找到 {{ candidates.length }} 处定义</span>
+          <button type="button" class="hover:text-[var(--ec-fg)]" @click="candidateOpen = false">
+            关闭
+          </button>
+        </div>
+        <button
+          v-for="candidate in candidates"
+          :key="`${candidate.rel}:${candidate.line}:${candidate.col}`"
+          type="button"
+          class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-[var(--ec-canvas-inset)]"
+          @click="jumpToCandidate(candidate)"
+        >
+          <span
+            class="w-14 shrink-0 rounded bg-[var(--ec-canvas-inset)] px-1 py-0.5 text-center text-[10px] text-[var(--ec-fg-muted)]"
+          >
+            {{ candidate.kind }}
+          </span>
+          <span class="min-w-0 flex-1 truncate text-[var(--ec-fg)]">{{ candidate.rel }}</span>
+          <span class="shrink-0 font-mono text-[var(--ec-fg-muted)]">:{{ candidate.line }}</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</template>

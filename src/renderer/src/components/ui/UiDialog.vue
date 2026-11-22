@@ -128,7 +128,7 @@ onBeforeUnmount(release)
 
 <template>
   <Teleport to="body">
-    <div v-if="show" class="overlay" :style="{ zIndex: layer }" v-bind="$attrs">
+    <div v-if="show" class="overlay window-no-drag" :style="{ zIndex: layer }" v-bind="$attrs">
       <div class="backdrop" @click="onBackdrop" />
       <div
         ref="panelRef"

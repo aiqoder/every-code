@@ -51,6 +51,35 @@ export interface ModelPayload {
   cachePrice: number
 }
 
+/** 内置厂商预置（服务端下发）。 */
+export interface LlmPresetProvider {
+  key: string
+  name: string
+  website: string
+  protocol: 'openai' | 'anthropic'
+  baseUrl: string
+  aliases: string[]
+}
+
+/** 内置模型能力预置，match 为模型 ID 的 glob。 */
+export interface LlmPresetModel {
+  providerKey: string
+  match: string
+  attachment: boolean
+  reasoning: boolean
+  reasoningOptions: string[]
+  temperature: boolean
+  inputCapabilities: string[]
+  inputContextLimit: number
+  outputContextLimit: number
+}
+
+export interface LlmPresets {
+  version: number
+  providers: LlmPresetProvider[]
+  models: LlmPresetModel[]
+}
+
 const pageSize = 100
 
 export function listLlmProviders(): Promise<LlmProvider[]> {
@@ -109,6 +138,11 @@ export function listInputCapabilities(): Promise<string[]> {
     const list = readStrings(readRecord(data)?.list)
     return list.length ? list : ['text', 'image', 'pdf']
   })
+}
+
+/** 拉取服务端内置厂商与模型能力预置。旧服务端无此接口时抛错，调用方回退到本地预置。 */
+export function listLlmPresets(): Promise<LlmPresets> {
+  return request.get('/llm-model-presets').then((data) => readPresets(data))
 }
 
 function readProviders(data: unknown): LlmProvider[] {
@@ -181,6 +215,53 @@ function readModel(data: unknown): LlmModel | null {
 function readRecord(data: unknown): Record<string, unknown> | null {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null
   return data as Record<string, unknown>
+}
+
+function readPresets(data: unknown): LlmPresets {
+  const body = readRecord(data)
+  if (!body) throw new Error('预置数据无效')
+  return {
+    version: num(body.version),
+    providers: Array.isArray(body.providers)
+      ? body.providers.flatMap((item) => {
+          const row = readRecord(item)
+          const key = text(row?.key)
+          if (!row || !key) return []
+          const protocol = row.protocol === 'anthropic' ? 'anthropic' : 'openai'
+          return [
+            {
+              key,
+              name: text(row.name) || key,
+              website: text(row.website),
+              protocol: protocol as 'openai' | 'anthropic',
+              baseUrl: text(row.baseUrl),
+              aliases: readStrings(row.aliases)
+            }
+          ]
+        })
+      : [],
+    models: Array.isArray(body.models)
+      ? body.models.flatMap((item) => {
+          const row = readRecord(item)
+          const providerKey = text(row?.providerKey)
+          const match = text(row?.match)
+          if (!row || !providerKey || !match) return []
+          return [
+            {
+              providerKey,
+              match,
+              attachment: row.attachment === true,
+              reasoning: row.reasoning === true,
+              reasoningOptions: readStrings(row.reasoningOptions),
+              temperature: row.temperature === true,
+              inputCapabilities: readStrings(row.inputCapabilities),
+              inputContextLimit: num(row.inputContextLimit, 200000),
+              outputContextLimit: num(row.outputContextLimit)
+            }
+          ]
+        })
+      : []
+  }
 }
 
 function readStrings(data: unknown): string[] {

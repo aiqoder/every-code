@@ -1,4 +1,5 @@
 import { readApiBase, readApiKey } from '@/lib/sessionConfig'
+import { syncMcpAll } from '@/lib/mcpSync'
 import {
   LoopType,
   type ClientInventoryPayload,
@@ -42,6 +43,8 @@ export function openClientSocket(
       // 上线即上报本机工具清单：服务端据此决定暴露哪些客户端执行工具，
       // 避免把本机没有实现的工具交给模型后才报「未知工具」。
       void reportInventory(ws)
+      // 上线顺带对齐本机 MCP 连接并回传工具目录；失败不影响 WS。
+      void syncMcpAll().catch(() => {})
     }
     ws.onclose = () => {
       cancelProxy(ws)

@@ -13,6 +13,7 @@ import PackageUiDialog from './components/PackageUiDialog.vue'
 import PredefinedToolsDialog from './components/PredefinedToolsDialog.vue'
 import LibraryToolsPanel from './components/library/LibraryToolsPanel.vue'
 import LibrarySkillsPanel from './components/library/LibrarySkillsPanel.vue'
+import McpPanel from './components/mcp/McpPanel.vue'
 import { syncInstalledPackages } from './syncInstalled'
 
 const session = useSessionStore()
@@ -33,11 +34,12 @@ const query = ref('')
 const uiPkg = ref<LoopPackage | null>(null)
 /** 正在选装服务端预定义工具的插件。 */
 const toolsPkg = ref<LoopPackage | null>(null)
-/** 二级栏当前分区：本机已安装 / 服务端智能体 / 服务端工具库 / 服务端技能库。 */
-const scope = ref<'installed' | 'server' | 'tools' | 'skills'>('installed')
-/** 工具库 / 技能库条目数，由面板加载后回报。 */
+/** 二级栏当前分区：本机已安装 / 服务端智能体 / 工具库 / 技能库 / MCP 服务。 */
+const scope = ref<'installed' | 'server' | 'tools' | 'skills' | 'mcp'>('installed')
+/** 工具库 / 技能库 / MCP 条目数，由面板加载后回报。 */
 const toolsCount = ref(0)
 const skillsCount = ref(0)
+const mcpCount = ref(0)
 
 const linkedIds = computed(
   () =>
@@ -402,6 +404,22 @@ async function onOpenToolsDir(): Promise<void> {
             skillsCount
           }}</span>
         </button>
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm"
+          :class="
+            scope === 'mcp'
+              ? 'bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)] font-medium text-[var(--ec-fg)]'
+              : 'text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]'
+          "
+          :aria-current="scope === 'mcp' ? 'page' : undefined"
+          @click="scope = 'mcp'"
+        >
+          <span class="min-w-0 flex-1 truncate">MCP 服务</span>
+          <span v-if="session.loggedIn" class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">{{
+            mcpCount
+          }}</span>
+        </button>
       </nav>
       <footer class="shrink-0 border-t border-[var(--ec-border)] p-2">
         <button
@@ -636,6 +654,12 @@ async function onOpenToolsDir(): Promise<void> {
         class="min-h-0 flex-1"
         :logged-in="session.loggedIn"
         @count="skillsCount = $event"
+      />
+      <McpPanel
+        v-else-if="scope === 'mcp'"
+        class="min-h-0 flex-1"
+        :logged-in="session.loggedIn"
+        @count="mcpCount = $event"
       />
     </section>
 

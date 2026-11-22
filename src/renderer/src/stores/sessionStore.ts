@@ -1,6 +1,7 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { getMe, type AuthUser } from '@/api/auth'
+import { ensureClientId } from '@/lib/clientId'
 import {
   clearApiKey,
   normalizeApiBase,
@@ -9,17 +10,6 @@ import {
   rememberApiBase,
   saveSession
 } from '@/lib/sessionConfig'
-
-const clientKey = 'everycode.clientId'
-
-function ensureClientId(): string {
-  let id = localStorage.getItem(clientKey)
-  if (!id) {
-    id = crypto.randomUUID()
-    localStorage.setItem(clientKey, id)
-  }
-  return id
-}
 
 export const useSessionStore = defineStore('session', () => {
   const apiBase = ref(readApiBase())

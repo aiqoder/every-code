@@ -168,6 +168,15 @@ summary:disabled {
   user-select: auto;
 }
 
+/*
+ * 浮层工具类。全屏浮层 / 弹窗 / 抽屉的根节点只要可能盖到 window-drag 区域，
+ * 就必须带上它：系统会优先把拖拽区内的鼠标事件拿去拖窗口，不声明 no-drag
+ * 时界面看着正常但整层点不动。新增遮罩层一律用这个类，不要各写各的。
+ */
+.window-no-drag {
+  -webkit-app-region: no-drag;
+}
+
 .ec-skin {
   background-color: var(--ec-canvas);
 }

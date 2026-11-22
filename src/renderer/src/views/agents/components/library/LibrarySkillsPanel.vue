@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import UiButton from '@/components/ui/UiButton.vue'
+import UiMenu from '@/components/ui/UiMenu.vue'
 import { useDialog, useMessage } from '@/components/ui/feedback'
 import {
   createLibrarySkill,
   deleteLibrarySkill,
   downloadSkillZip,
-  importSkillFiles,
   importSkillZip,
   listLibrarySkills,
   type LibrarySkill,
@@ -14,6 +14,7 @@ import {
 } from '@/api/library'
 import SkillFormDialog from './SkillFormDialog.vue'
 import SkillDetailPanel from './SkillDetailPanel.vue'
+import ExternalSkillImportDialog from './ExternalSkillImportDialog.vue'
 import { PROTOCOL_LABELS, skillWhere } from './rules'
 
 /**
@@ -133,17 +134,29 @@ function remove(skill: LibrarySkill): void {
 // ---------- 导入 / 下载 ----------
 
 const zipInput = ref<HTMLInputElement | null>(null)
-const dirInput = ref<HTMLInputElement | null>(null)
+
+/** 外部技能导入：'claude' / 'opencode'，空串表示面板关闭。 */
+const externalSource = ref<'' | 'claude' | 'opencode'>('')
+
+const importMenuOptions = [
+  { key: 'zip', label: '导入压缩包（zip）' },
+  { key: 'claude', label: '从 Claude Code 导入' },
+  { key: 'opencode', label: '从 OpenCode 导入' }
+]
+
+function onImportMenuSelect(key: string | number): void {
+  if (key === 'zip') zipInput.value?.click()
+  else if (key === 'claude' || key === 'opencode') externalSource.value = key
+}
 
 async function onImportChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const picked = Array.from(input.files ?? [])
-  const isZip = input === zipInput.value
   input.value = ''
   if (!picked.length) return
   importing.value = true
   try {
-    const result = isZip ? await importSkillZip(picked[0]) : await importSkillFiles(picked)
+    const result = await importSkillZip(picked[0])
     message.success(`已导入「${result.skill.name}」，共 ${result.fileCount} 个文件`)
     await load()
     if (result.skill.id) detailId.value = result.skill.id
@@ -170,6 +183,12 @@ function onDetailBack(): void {
   detailId.value = 0
   void load()
 }
+
+/** 外部技能导入成功后刷新列表，并跳到最后一个导入的技能详情。 */
+function onExternalImported(skillId: number): void {
+  void load()
+  if (skillId) detailId.value = skillId
+}
 </script>
 
 <template>
@@ -193,12 +212,9 @@ function onDetailBack(): void {
         aria-label="搜索技能"
         class="h-7 w-44 rounded-md border border-[var(--ec-field-border)] bg-[var(--ec-field)] px-2 text-sm text-[var(--ec-fg)] outline-none"
       />
-      <UiButton size="small" :disabled="!loggedIn || importing" @click="zipInput?.click()">
-        导入 zip
-      </UiButton>
-      <UiButton size="small" :disabled="!loggedIn || importing" @click="dirInput?.click()">
-        导入目录
-      </UiButton>
+      <UiMenu :options="importMenuOptions" @select="onImportMenuSelect">
+        <UiButton size="small" :disabled="!loggedIn || importing">导入</UiButton>
+      </UiMenu>
       <UiButton size="small" :disabled="loading || !loggedIn" @click="load">刷新</UiButton>
       <UiButton size="small" type="primary" :disabled="!loggedIn" @click="openCreate">
         新建技能
@@ -290,7 +306,9 @@ function onDetailBack(): void {
             </tbody>
           </table>
           <p v-else class="py-3 text-xs text-[var(--ec-fg-muted)]">
-            {{ keyword.trim() ? '没有匹配的技能' : '还没有技能，点「新建技能」或导入一个技能目录' }}
+            {{
+              keyword.trim() ? '没有匹配的技能' : '还没有技能，点「新建技能」或从「导入」菜单导入'
+            }}
           </p>
         </template>
       </template>
@@ -303,7 +321,14 @@ function onDetailBack(): void {
       hidden
       @change="onImportChange"
     />
-    <input ref="dirInput" type="file" webkitdirectory multiple hidden @change="onImportChange" />
+
+    <ExternalSkillImportDialog
+      v-if="externalSource"
+      :show="true"
+      :source="externalSource"
+      @update:show="externalSource = ''"
+      @imported="(result) => onExternalImported(result.skill.id)"
+    />
 
     <SkillFormDialog
       v-model:show="formOpen"

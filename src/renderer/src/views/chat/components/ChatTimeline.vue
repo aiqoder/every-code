@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
+import type { EditorLineRef } from '@shared/editor'
 import type { QuestionAnswerPayload, TimelineItem } from '../types'
 import AskQuestionCard from './AskQuestionCard.vue'
 import ChevronIcon from './ChevronIcon.vue'
@@ -7,16 +8,34 @@ import MarkdownBody from './MarkdownBody.vue'
 import ReasoningBlock from './ReasoningBlock.vue'
 import TaskCard from './TaskCard.vue'
 import TodoWriterCard from './TodoWriterCard.vue'
+import {
+  refLabel,
+  splitMessageSegments,
+  stripFencedCode,
+  type MessageSegment
+} from '../messageChips'
 
-const props = defineProps<{
-  items: TimelineItem[]
-  sending: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    items: TimelineItem[]
+    sending: boolean
+    /** 当前助手可用的技能名，用来把发出的 `/技能名` 也画成胶囊 */
+    skillNames?: string[]
+  }>(),
+  { skillNames: () => [] }
+)
 
 const emit = defineEmits<{
   answer: [payload: QuestionAnswerPayload]
   editSend: [messageId: number, text: string]
+  /** 已发送消息里的代码引用被点击：跳回编辑器 */
+  'open-ref': [ref: EditorLineRef]
 }>()
+
+/** 用户消息按「文本 / 代码引用 / 技能」切片，发出去之后保持和输入框一样的胶囊形态；围栏代码块只在气泡里回显胶囊，不回显原始代码。 */
+function segments(text: string): MessageSegment[] {
+  return splitMessageSegments(stripFencedCode(text), props.skillNames)
+}
 
 const openTools = ref<Record<string, boolean>>({})
 const copiedId = ref('')
@@ -138,14 +157,19 @@ function assistantStreaming(index: number): boolean {
   <div class="px-6 py-6">
     <div v-if="items.length === 0" class="mx-auto mt-24 max-w-lg text-center">
       <p class="text-xs tracking-[0.2em] text-[var(--ec-accent)] uppercase">Desk</p>
-      <h2 class="mt-3 text-2xl font-semibold tracking-tight text-[var(--ec-fg)]">把任务交给当前工作目录</h2>
+      <h2 class="mt-3 text-2xl font-semibold tracking-tight text-[var(--ec-fg)]">
+        把任务交给当前工作目录
+      </h2>
       <p class="mt-3 text-sm leading-6 text-[var(--ec-fg-muted)]">
         消息直接发给服务端会话。读文件、改代码、跑命令和技能脚本在这台电脑上执行。
       </p>
     </div>
     <div v-else class="mx-auto flex max-w-3xl flex-col gap-4">
       <article v-for="(item, index) in items" :key="item.id" class="min-w-0">
-        <div v-if="item.kind === 'user'" class="group ml-auto flex w-full max-w-[85%] flex-col items-end">
+        <div
+          v-if="item.kind === 'user'"
+          class="group ml-auto flex w-full max-w-[85%] flex-col items-end"
+        >
           <form
             v-if="editingId === item.id"
             class="w-full rounded-2xl border border-[var(--ec-field-border)] bg-[var(--ec-field)] px-3 pt-2 pb-2 focus-within:border-[var(--ec-accent)]"
@@ -185,7 +209,25 @@ function assistantStreaming(index: number): boolean {
             <div
               class="rounded-2xl bg-[var(--ec-accent)] px-4 py-3 text-sm leading-6 break-words whitespace-pre-wrap text-[var(--ec-on-accent)] select-text"
             >
-              {{ item.text }}
+              <template v-for="(seg, segIndex) in segments(item.text)" :key="segIndex">
+                <span v-if="seg.kind === 'text'">{{ seg.text }}</span>
+                <button
+                  v-else-if="seg.kind === 'ref'"
+                  type="button"
+                  class="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--ec-on-accent)_38%,transparent)] bg-[color-mix(in_srgb,var(--ec-on-accent)_15%,transparent)] px-2 py-0 align-middle font-mono text-[0.92em] leading-5 whitespace-nowrap hover:bg-[color-mix(in_srgb,var(--ec-on-accent)_28%,transparent)]"
+                  :title="`在编辑器中打开 ${seg.token}`"
+                  @click="emit('open-ref', seg.ref)"
+                >
+                  {{ refLabel(seg.token) }}
+                </button>
+                <span
+                  v-else
+                  class="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-full border border-[color-mix(in_srgb,#d4a017_45%,transparent)] bg-[color-mix(in_srgb,#d4a017_18%,transparent)] px-2 py-0 align-middle font-mono text-[0.92em] font-semibold leading-5 whitespace-nowrap text-[#d4a017]"
+                  title="技能"
+                >
+                  {{ seg.text }}
+                </span>
+              </template>
             </div>
             <div
               class="mt-1 flex gap-1"
@@ -213,7 +255,10 @@ function assistantStreaming(index: number): boolean {
             </div>
           </template>
         </div>
-        <div v-else-if="item.kind === 'assistant'" class="group min-w-0 text-sm leading-6 text-[var(--ec-fg)]">
+        <div
+          v-else-if="item.kind === 'assistant'"
+          class="group min-w-0 text-sm leading-6 text-[var(--ec-fg)]"
+        >
           <ReasoningBlock
             v-if="item.reasoning.trim()"
             :content="item.reasoning"
@@ -272,8 +317,7 @@ function assistantStreaming(index: number): boolean {
           <pre
             v-if="toolOpen(item.id, item.pending)"
             class="mt-1 max-h-64 overflow-auto pl-5 font-mono text-xs leading-5 whitespace-pre-wrap text-[var(--ec-fg)] select-text"
-            >{{ item.args }}{{ item.result ? '\n' + item.result : '' }}</pre
-          >
+            >{{ item.args }}{{ item.result ? '\n' + item.result : '' }}</pre>
         </div>
         <p
           v-else

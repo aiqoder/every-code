@@ -12,6 +12,31 @@ export interface CallMetadata {
    * 兼容没带这个字段的旧服务端。
    */
   workspace?: string
+  /** 非空表示 MCP 工具调用：按 slug 找已连接的 Server，用原始工具名执行。 */
+  mcpServer?: string
+  mcpTool?: string
+}
+
+/** 服务端 /mcp/servers 下发给主进程的一份连接配置。 */
+export interface McpServerConfig {
+  id: number
+  slug: string
+  /** stdio=本机命令；http=Streamable HTTP；sse=旧版 HTTP+SSE 双端点。 */
+  transport: 'stdio' | 'http' | 'sse'
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
+  headers?: Record<string, string>
+  enabled: boolean
+}
+
+/** 主进程连接一台 Server 后的目录结果，渲染层原样回传服务端。 */
+export interface McpCatalogResult {
+  id: number
+  slug: string
+  tools: { name: string; description: string; inputSchema: unknown }[]
+  error: string
 }
 
 export interface LoopMessage {

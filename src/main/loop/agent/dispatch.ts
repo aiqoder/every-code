@@ -1,4 +1,5 @@
 import { LoopMessage, LoopType } from '../../../shared/loop'
+import { callMcpTool } from '../mcp/manager'
 import { redactOutbound } from '../package/redact'
 import { readMarkdown, runScript } from '../skill/host'
 import { runTool } from '../tool'
@@ -12,6 +13,12 @@ export async function dispatch(message: LoopMessage): Promise<LoopMessage> {
         return { type: LoopType.pong, id }
       case LoopType.toolCall: {
         const { name, args } = decodeToolCall(message)
+        // MCP 调用：按 slug 路由到已连接的 Server，不走本机 JS 工具。
+        const mcpServer = (message.metadata?.mcpServer || '').trim()
+        if (mcpServer) {
+          const mcpTool = (message.metadata?.mcpTool || '').trim() || name
+          return ok(LoopType.toolResult, id, await callMcpTool(mcpServer, mcpTool, args))
+        }
         return ok(
           LoopType.toolResult,
           id,

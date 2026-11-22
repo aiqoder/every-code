@@ -1,0 +1,947 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Every Buddy · Git 面板原型</title>
+<style>
+  :root{
+    --primary:#3557f5; --primary-weak:#eef1ff; --primary-line:#c9d2ff;
+    --success:#1f9d55; --success-weak:#e9f8ef;
+    --warning:#c2750a; --warning-weak:#fdf3e2;
+    --danger:#d92d20; --danger-weak:#fdeceb;
+    --purple:#7c3aed; --purple-weak:#f1ebfe;
+    --text:#111113; --text-2:#4b5159; --text-3:#8a919f;
+    --border:#e3e6ea; --border-strong:#cfd4dc; --bg:#f4f5f7; --card:#fff; --inset:#f8f9fb;
+    --mono:"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%}
+  body{font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,"Segoe UI",Roboto,sans-serif;font-size:13px;color:var(--text);background:var(--bg);overflow:hidden}
+  button{font-family:inherit;cursor:pointer}
+  input,textarea,select{font-family:inherit;font-size:13px;color:var(--text);outline:none}
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-thumb{background:#c7ccd4;border-radius:4px}
+  ::-webkit-scrollbar-thumb:hover{background:#aeb5c0}
+
+  /* ===== 外层：模拟开发浮窗 ===== */
+  .shell{height:100%;padding:14px;background:radial-gradient(120% 90% at 50% 0%,#eef1f7 0%,#e4e7ee 60%,#dfe3ea 100%)}
+  .window{height:100%;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--border-strong);border-radius:12px;overflow:hidden;box-shadow:0 24px 60px rgba(16,24,40,.22),0 2px 8px rgba(16,24,40,.08)}
+
+  /* ===== 顶栏 ===== */
+  .topbar{height:50px;flex:none;display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid var(--border);background:var(--card)}
+  .repo{display:flex;align-items:center;gap:7px;min-width:0}
+  .repo .ic{width:24px;height:24px;border-radius:6px;background:var(--primary-weak);color:var(--primary);display:flex;align-items:center;justify-content:center;flex:none}
+  .repo .name{font-weight:600;font-size:13px;white-space:nowrap}
+  .repo .path{font-family:var(--mono);font-size:10px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:270px}
+  .branch{margin-left:6px;display:flex;align-items:center;gap:6px;height:30px;padding:0 9px;border:1px solid var(--border);border-radius:7px;background:var(--inset);color:var(--text);font-family:var(--mono);font-size:11.5px}
+  .branch:hover{border-color:var(--border-strong)}
+  .branch .up{color:var(--success);font-size:10px}
+  .branch .down{color:var(--warning);font-size:10px}
+  .tabs{display:flex;align-items:center;gap:2px;margin-left:14px;background:var(--inset);border:1px solid var(--border);border-radius:8px;padding:2px}
+  .tabs button{border:none;background:transparent;height:26px;padding:0 11px;border-radius:6px;color:var(--text-2);font-size:12px;display:flex;align-items:center;gap:5px}
+  .tabs button .pill{font-size:10px;border-radius:8px;padding:0 5px;background:#e7eaf0;color:var(--text-3);line-height:14px}
+  .tabs button.active{background:var(--card);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(16,24,40,.08)}
+  .tabs button.active .pill{background:var(--primary-weak);color:var(--primary)}
+  .spacer{flex:1}
+  .btn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border:1px solid var(--border);border-radius:7px;background:var(--card);color:var(--text-2);font-size:12px}
+  .btn:hover{border-color:var(--border-strong);color:var(--text)}
+  .btn.primary{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600}
+  .btn.primary:hover{filter:brightness(1.05)}
+  .btn.ghost{border-color:transparent;background:transparent}
+  .btn.danger{color:var(--danger);border-color:#f3c7c4;background:var(--danger-weak)}
+  .btn.sm{height:24px;padding:0 7px;font-size:11px}
+  .btn:disabled{opacity:.45;cursor:not-allowed;filter:none}
+  .sync{display:flex;gap:4px}
+  .avatar{width:26px;height:26px;border-radius:50%;background:var(--primary-weak);color:var(--primary);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:11px}
+
+  /* ===== 操作横幅 ===== */
+  .banner{display:none;flex:none;align-items:center;gap:9px;padding:8px 14px;border-bottom:1px solid #f0d9b5;background:var(--warning-weak);color:#7a4a06;font-size:12px}
+  .banner.show{display:flex}
+  .banner .dot{width:7px;height:7px;border-radius:50%;background:var(--warning)}
+  .banner code{font-family:var(--mono);font-size:11px;background:#fff;border:1px solid #f0d9b5;border-radius:4px;padding:1px 5px}
+
+  /* ===== 主区域 ===== */
+  .main{flex:1;display:flex;min-height:0}
+  .sidebar{width:286px;flex:none;display:flex;flex-direction:column;border-right:1px solid var(--border);background:var(--card);min-height:0}
+  .side-head{padding:9px 12px 8px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px}
+  .side-head h3{font-size:12px;font-weight:600}
+  .side-head .count{font-size:10px;color:var(--text-3)}
+  .side-head .spacer{flex:1}
+  .link{font-size:11px;color:var(--primary);background:none;border:none;padding:0}
+  .link:hover{text-decoration:underline}
+  .side-body{flex:1;overflow:auto;min-height:0}
+  .group-head{display:flex;align-items:center;gap:6px;padding:8px 12px 6px;color:var(--text-2);font-size:11px;position:sticky;top:0;background:var(--card);z-index:2}
+  .group-head .n{color:var(--text-3)}
+  .group-head .spacer{flex:1}
+  .file-row{display:flex;align-items:center;gap:7px;padding:5px 10px 5px 8px;border-left:2px solid transparent;cursor:pointer}
+  .file-row:hover{background:var(--inset)}
+  .file-row.sel{background:var(--primary-weak);border-left-color:var(--primary)}
+  .scope-hint{font-family:var(--mono);font-size:10px;color:#98a2b3;margin-left:6px}
+  .file-row input[type=checkbox]{width:13px;height:13px;accent-color:var(--primary);flex:none}
+  .status-badge{width:16px;flex:none;text-align:center;font-family:var(--mono);font-size:11px;font-weight:700}
+  .status-badge.m{color:var(--warning)} .status-badge.a{color:var(--success)}
+  .status-badge.d{color:var(--danger)} .status-badge.u{color:var(--danger)}
+  .status-badge.q{color:var(--text-3)}
+  .file-name{flex:1;min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .file-dir{font-size:10px;color:var(--text-3);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:96px}
+  .stat{font-family:var(--mono);font-size:10px;white-space:nowrap}
+  .stat .add{color:var(--success)} .stat .del{color:var(--danger)}
+  .row-tag{font-size:9px;border-radius:3px;padding:0 4px;line-height:14px;background:var(--inset);color:var(--text-3);border:1px solid var(--border)}
+
+  /* 历史 / 分支 / 储藏 / 标签 列表 */
+  .commit-row{display:flex;gap:8px;padding:7px 12px;cursor:pointer;border-left:2px solid transparent}
+  .commit-row:hover{background:var(--inset)}
+  .commit-row.sel{background:var(--primary-weak);border-left-color:var(--primary)}
+  .graph-rail{width:14px;flex:none;position:relative}
+  .graph-rail::before{content:"";position:absolute;left:6px;top:-7px;bottom:-7px;width:1px;background:var(--border)}
+  .graph-rail .dot{position:absolute;left:3px;top:7px;width:7px;height:7px;border-radius:50%;background:var(--primary);border:2px solid #fff;box-shadow:0 0 0 1px var(--border)}
+  .graph-rail .dot.head{background:var(--text);box-shadow:0 0 0 2px var(--primary-line)}
+  .commit-main{min-width:0;flex:1}
+  .commit-sub{font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .commit-meta{display:flex;align-items:center;gap:6px;margin-top:2px;font-size:10px;color:var(--text-3)}
+  .refs{display:inline-flex;gap:3px}
+  .ref{font-size:9px;line-height:14px;padding:0 5px;border-radius:3px;border:1px solid var(--primary-line);background:var(--primary-weak);color:var(--primary);font-family:var(--mono)}
+  .ref.tag{border-color:#e8d5b5;background:#fdf6ec;color:#8a5a00}
+  .ref.remote{border-color:var(--border);background:var(--inset);color:var(--text-2)}
+
+  .side-empty{padding:18px 14px;color:var(--text-3);font-size:11.5px;line-height:1.8}
+
+  /* ===== 中栏 diff ===== */
+  .content{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--inset)}
+  .diff-head{flex:none;height:42px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--border);background:var(--card)}
+  .diff-head .fname{font-family:var(--mono);font-size:12px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .diff-head .fstat{font-family:var(--mono);font-size:10px}
+  .seg{display:inline-flex;background:var(--inset);border:1px solid var(--border);border-radius:6px;padding:2px}
+  .seg button{border:none;background:transparent;height:20px;padding:0 8px;border-radius:4px;font-size:11px;color:var(--text-2)}
+  .seg button.active{background:var(--card);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(16,24,40,.07)}
+  .hunk-nav{display:flex;align-items:center;gap:2px;color:var(--text-3);font-size:11px;font-family:var(--mono)}
+  .icon-btn{width:24px;height:24px;border:1px solid var(--border);background:var(--card);border-radius:6px;color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;font-size:12px}
+  .icon-btn:hover{border-color:var(--border-strong);color:var(--text)}
+
+  .diff-body{flex:1;overflow:auto;min-height:0;background:var(--card);font-family:var(--mono);font-size:11.5px}
+  .diff-table{width:100%;border-collapse:collapse;table-layout:fixed}
+  .diff-table col.ln{width:44px}
+  .diff-table td{vertical-align:top;padding:0;line-height:20px}
+  .diff-table tr.hunk td{background:#f2f6ff;color:var(--primary);border-top:1px solid var(--border);border-bottom:1px solid var(--border);padding:2px 8px;font-size:11px}
+  .ln{text-align:right;padding:0 6px 0 0;color:#b0b6c0;user-select:none;border-right:1px solid var(--border);background:#fbfbfc}
+  .sign{width:14px;text-align:center;user-select:none;font-weight:700}
+  .code{padding-left:8px;white-space:pre;overflow-wrap:normal;color:var(--text)}
+  tr.add .ln{background:#f0fbf4} tr.add .code{background:#f0fbf4}
+  tr.add .sign{color:var(--success);background:#f0fbf4}
+  tr.del .ln{background:#fef2f2} tr.del .code{background:#fef2f2}
+  tr.del .sign{color:var(--danger);background:#fef2f2}
+  tr.add:hover td,tr.del:hover td{filter:brightness(.97)}
+  .code .kw{color:#005cc5} .code .str{color:#032f62} .code .cm{color:#6a737d}
+  .split-wrap{display:grid;grid-template-columns:1fr 1fr;height:100%}
+  .split-wrap .pane{overflow:auto;border-right:1px solid var(--border)}
+  .split-wrap .pane:last-child{border-right:none}
+  .pane-title{position:sticky;top:0;background:var(--inset);border-bottom:1px solid var(--border);padding:3px 8px;font-size:10px;color:var(--text-3);z-index:1}
+  .empty-diff{padding:40px 20px;text-align:center;color:var(--text-3);font-size:12px;line-height:2}
+
+  /* ===== 右栏 ===== */
+  .right{width:320px;flex:none;display:flex;flex-direction:column;border-left:1px solid var(--border);background:var(--card);min-height:0}
+  .commit-box{border-bottom:1px solid var(--border);padding:10px 12px}
+  .commit-box .row{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+  .commit-box .ttl{font-size:11px;color:var(--text-3)}
+  .commit-box textarea{width:100%;height:66px;resize:none;border:1px solid var(--border);border-radius:8px;background:var(--inset);padding:8px 9px;font-size:12px;line-height:1.6}
+  .commit-box textarea:focus{border-color:var(--primary);background:#fff}
+  .commit-actions{display:flex;align-items:center;gap:8px;margin-top:8px}
+  .commit-actions .spacer{flex:1}
+  .chk{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-2)}
+  .chk input{accent-color:var(--primary);width:12px;height:12px}
+  .commit-summary{display:flex;gap:10px;padding:7px 12px;border-bottom:1px solid var(--border);font-size:10.5px;color:var(--text-3);background:var(--inset)}
+  .commit-summary .add{color:var(--success);font-family:var(--mono)}
+  .commit-summary .del{color:var(--danger);font-family:var(--mono)}
+  .right-section{border-bottom:1px solid var(--border);padding:8px 12px}
+  .right-section h4{font-size:11px;color:var(--text-2);font-weight:600;margin-bottom:6px;display:flex;align-items:center;gap:6px}
+  .sync-card{display:flex;flex-direction:column;gap:5px;font-size:11px;color:var(--text-2)}
+  .sync-line{display:flex;align-items:center;gap:6px}
+  .sync-line .mono{font-family:var(--mono);font-size:10.5px;color:var(--text-3);margin-left:auto}
+  .recent{flex:1;overflow:auto;min-height:0;padding:8px 0}
+  .recent-item{display:flex;gap:8px;padding:6px 12px;cursor:pointer;align-items:flex-start}
+  .recent-item:hover{background:var(--inset)}
+  .recent-item .hash{font-family:var(--mono);font-size:10px;color:var(--primary);flex:none;padding-top:1px}
+  .recent-item .msg{flex:1;min-width:0;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .recent-item .who{font-size:10px;color:var(--text-3);white-space:nowrap;flex:none}
+
+  /* ===== 底部状态条 ===== */
+  .statusbar{height:28px;flex:none;display:flex;align-items:center;gap:12px;padding:0 12px;border-top:1px solid var(--border);background:var(--card);font-size:10.5px;color:var(--text-3)}
+  .statusbar .mono{font-family:var(--mono);font-size:10px}
+  .dot-live{width:6px;height:6px;border-radius:50%;background:var(--success);display:inline-block;margin-right:4px}
+
+  /* ===== 模态 ===== */
+  .mask{position:fixed;inset:0;background:rgba(17,24,39,.32);backdrop-filter:blur(1.5px);display:none;align-items:center;justify-content:center;z-index:20}
+  .mask.show{display:flex}
+  .modal{width:760px;max-width:calc(100vw - 60px);background:var(--card);border-radius:12px;border:1px solid var(--border-strong);box-shadow:0 30px 70px rgba(16,24,40,.28);overflow:hidden}
+  .modal-head{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--border)}
+  .modal-head h3{font-size:14px}
+  .modal-head .path{font-family:var(--mono);font-size:11px;color:var(--text-3)}
+  .modal-head .spacer{flex:1}
+  .modal-body{padding:12px 16px;max-height:62vh;overflow:auto}
+  .conflict-cols{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+  .ccol{border:1px solid var(--border);border-radius:8px;overflow:hidden;min-height:200px;display:flex;flex-direction:column}
+  .ccol header{padding:5px 8px;font-size:10.5px;background:var(--inset);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:4px}
+  .ccol header .who{font-weight:600}
+  .ccol .lines{padding:6px 0;font-family:var(--mono);font-size:11px;line-height:18px;flex:1;overflow:auto}
+  .ccol .lines span{display:block;padding:0 8px;white-space:pre}
+  .conflict-block{border:1px solid #f3c7c4;background:#fffafa;border-radius:8px;margin:10px 0;padding:8px 10px}
+  .conflict-block .cb-head{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--danger);margin-bottom:6px}
+  .conflict-block .cb-actions{display:flex;gap:6px;flex-wrap:wrap}
+  .result-editor{width:100%;height:110px;border:1px solid var(--border);border-radius:8px;font-family:var(--mono);font-size:11px;padding:8px;line-height:1.7;background:var(--inset);resize:none}
+  .modal-foot{display:flex;align-items:center;gap:8px;padding:10px 16px;border-top:1px solid var(--border);background:var(--inset)}
+  .modal-foot .spacer{flex:1}
+  .danger-box{border:1px solid #f3c7c4;background:var(--danger-weak);border-radius:8px;padding:10px 12px;font-size:12px;line-height:1.8;color:#7a2018}
+  .danger-box code{font-family:var(--mono);background:#fff;border:1px solid #f3c7c4;padding:1px 4px;border-radius:3px}
+  .confirm-input{width:100%;height:32px;border:1px solid var(--border);border-radius:7px;padding:0 9px;font-family:var(--mono);margin-top:10px}
+
+  /* 小屏降级 */
+  @media (max-width:1180px){
+    .right{width:290px}
+    .sidebar{width:262px}
+    .repo .path{display:none}
+  }
+  /* ===== toast ===== */
+  .toast{position:fixed;left:50%;bottom:52px;transform:translateX(-50%) translateY(10px);background:#111827;color:#fff;padding:8px 14px;border-radius:8px;font-size:12px;opacity:0;pointer-events:none;transition:.18s;z-index:60}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+</style>
+</head>
+<body>
+<div class="shell">
+<div class="window">
+  <!-- ===== 顶栏 ===== -->
+  <header class="topbar">
+    <div class="repo">
+      <span class="ic">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3v18M6 9a6 6 0 0 1 6 6v6"/><circle cx="6" cy="4" r="2"/><circle cx="18" cy="20" r="2"/></svg>
+      </span>
+      <span class="name">every-code</span>
+      <span class="path">/Users/ttw/Documents/ygcz/every-code</span>
+    </div>
+
+    <button class="branch" onclick="toast('分支切换在原型中未实现')">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.5 6H15a3 3 0 0 1 3 3v6.5M6 8.5v9"/></svg>
+      main
+      <span class="up">↑2</span><span class="down">↓1</span>
+      <span style="color:var(--text-3)">▾</span>
+    </button>
+
+    <nav class="tabs" id="tabs">
+      <button class="active" data-tab="changes">变更 <span class="pill" id="pillChanges">12</span></button>
+      <button data-tab="history">历史</button>
+      <button data-tab="branches">分支 <span class="pill">6</span></button>
+      <button data-tab="stash">储藏 <span class="pill">3</span></button>
+      <button data-tab="tags">标签</button>
+    </nav>
+
+    <span class="spacer"></span>
+
+    <div class="sync">
+      <button class="btn" onclick="toast('git fetch --all --prune · 原型演示')">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 1-15 6.7M3 12a9 9 0 0 1 15-6.7M3 4v5h5M21 20v-5h-5"/></svg>
+        Fetch
+      </button>
+      <button class="btn" onclick="toast('git pull --ff-only · 原型演示')">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+        Pull
+      </button>
+      <button class="btn primary" onclick="toast('git push origin main · 原型演示')">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V9M7 14l5-5 5 5M5 4h14"/></svg>
+        Push
+      </button>
+      <button class="btn ghost" title="更多 Git 操作" onclick="toast('更多操作：fetch 策略、remote、清理、reflog…')">⋯</button>
+    </div>
+    <span class="avatar">T</span>
+  </header>
+
+  <!-- ===== 进行中操作横幅 ===== -->
+  <div class="banner" id="opBanner">
+    <span class="dot"></span>
+    <span><b>变基进行中</b> · <code>rebase -i</code> · 还有 <b>1</b> 个冲突待解决</span>
+    <span class="spacer"></span>
+    <button class="btn sm" onclick="openConflict()">打开冲突工作台</button>
+    <button class="btn sm" onclick="toast('git rebase --continue · 需先解决冲突')">Continue</button>
+    <button class="btn sm danger" onclick="toast('git rebase --abort · 二次确认后执行')">Abort</button>
+  </div>
+
+  <!-- ===== 主区域 ===== -->
+  <div class="main">
+    <!-- 左栏 -->
+    <aside class="sidebar">
+      <div class="side-head">
+        <h3 id="sideTitle">变更</h3>
+        <span class="count" id="sideCount">12 项</span>
+        <span class="spacer"></span>
+        <button class="link" id="sideAction" onclick="toast('批量操作在原型中未实现')">全部暂存</button>
+      </div>
+      <div class="side-body" id="sideChanges"><!-- JS 渲染 --></div>
+      <div class="side-body" id="sideHistory" style="display:none"><!-- JS 渲染 --></div>
+      <div class="side-body" id="sideBranches" style="display:none"><!-- JS 渲染 --></div>
+      <div class="side-body" id="sideStash" style="display:none"><!-- JS 渲染 --></div>
+      <div class="side-body" id="sideTags" style="display:none"><!-- JS 渲染 --></div>
+    </aside>
+
+    <!-- 中栏 -->
+    <section class="content">
+      <div class="diff-head">
+        <span class="status-badge m" id="diffStatus">M</span>
+        <span class="fname" id="diffName">src/main/loop/git/status.ts</span>
+        <span class="fstat" id="diffStat"><span class="add">+18</span> <span class="del">−6</span></span>
+        <span class="spacer"></span>
+        <div class="seg" id="diffScope">
+          <button class="active" data-scope="worktree">工作区</button>
+          <button data-scope="index">已暂存</button>
+        </div>
+        <div class="seg" id="diffMode">
+          <button class="active" data-mode="unified">统一</button>
+          <button data-mode="split">并排</button>
+        </div>
+        <div class="hunk-nav">
+          <button class="icon-btn" title="上一处变更" onclick="toast('跳到上一处 hunk')">↑</button>
+          <span>2/3</span>
+          <button class="icon-btn" title="下一处变更" onclick="toast('跳到下一处 hunk')">↓</button>
+        </div>
+        <button class="icon-btn" title="在编辑器中打开" onclick="toast('打开编辑器对应文件')">↗</button>
+      </div>
+      <div class="diff-body" id="diffBody"><!-- JS 渲染 --></div>
+    </section>
+
+    <!-- 右栏 -->
+    <aside class="right">
+      <div class="commit-box">
+        <div class="row">
+          <span class="ttl">提交到 <b style="color:var(--text);font-family:var(--mono)">main</b></span>
+          <span class="spacer"></span>
+          <label class="chk"><input type="checkbox" id="amendChk"> amend</label>
+        </div>
+        <textarea id="commitMsg" placeholder="提交信息（首行 ≤ 50 字，空行后写详情）"></textarea>
+        <div class="commit-actions">
+          <label class="chk"><input type="checkbox" id="signoffChk"> sign-off</label>
+          <span class="spacer"></span>
+          <button class="btn sm" onclick="toast('提交模板 / 最近信息')">模板</button>
+          <button class="btn primary" id="commitBtn" disabled onclick="doCommit()">
+            提交 5 个文件
+          </button>
+        </div>
+      </div>
+
+      <div class="commit-summary">
+        <span>12 变更</span>
+        <span class="add">+248</span>
+        <span class="del">−36</span>
+        <span style="color:var(--danger)">1 冲突</span>
+        <span style="margin-left:auto">index 无锁</span>
+      </div>
+
+      <div class="right-section">
+        <h4>同步状态</h4>
+        <div class="sync-card">
+          <div class="sync-line">
+            <span>上游</span><span class="mono">origin/main</span>
+          </div>
+          <div class="sync-line">
+            <span>领先 / 落后</span><span class="mono">↑2 ↓1</span>
+          </div>
+          <div class="sync-line">
+            <span>最近拉取</span><span class="mono">3 分钟前</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="right-section" style="display:flex;align-items:center;gap:6px">
+        <h4 style="margin:0">最近提交</h4>
+        <span class="spacer" style="flex:1"></span>
+        <button class="link" onclick="switchTab('history')">全部</button>
+      </div>
+      <div class="recent" id="recentList"><!-- JS 渲染 --></div>
+    </aside>
+  </div>
+
+  <!-- ===== 底部状态条 ===== -->
+  <footer class="statusbar">
+    <span><span class="dot-live"></span>git 2.42.0</span>
+    <span class="mono">main</span>
+    <span class="mono">↑2 ↓1</span>
+    <span id="barChanges">12 变更 · 1 冲突</span>
+    <span class="spacer" style="flex:1"></span>
+    <span>SSH · ~/.ssh/id_ed25519</span>
+    <span class="mono">index.lock 空闲</span>
+  </footer>
+</div>
+</div>
+
+<!-- ===== 冲突工作台 ===== -->
+<div class="mask" id="conflictMask">
+  <div class="modal">
+    <div class="modal-head">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" stroke-width="2"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.6L2.4 17a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.6a2 2 0 0 0-3.4 0z"/></svg>
+      <h3>解决冲突</h3>
+      <span class="path">src/store/im_store.js</span>
+      <span class="row-tag" style="color:var(--danger);border-color:#f3c7c4;background:var(--danger-weak)">rebase 2/5</span>
+      <span class="spacer"></span>
+      <button class="icon-btn" onclick="closeConflict()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="conflict-cols">
+        <div class="ccol">
+          <header><span class="who" style="color:var(--success)">HEAD（当前）</span><span>ours</span></header>
+          <div class="lines">
+            <span>export const dialogMessageAck = (state, payload) =&gt; {</span>
+            <span>  const list = state.dialogList || []</span>
+            <span>  list.forEach(item =&gt; {</span>
+            <span>    item.unread = 0</span>
+            <span>  })</span>
+            <span>}</span>
+          </div>
+        </div>
+        <div class="ccol">
+          <header><span class="who">共同祖先</span><span>base</span></header>
+          <div class="lines">
+            <span>export const dialogMessageAck = (state, payload) =&gt; {</span>
+            <span>  const list = state.dialogList || []</span>
+            <span>  list.forEach(item =&gt; {</span>
+            <span>    item.read = true</span>
+            <span>  })</span>
+            <span>}</span>
+          </div>
+        </div>
+        <div class="ccol">
+          <header><span class="who" style="color:var(--primary)">origin/main（合入）</span><span>theirs</span></header>
+          <div class="lines">
+            <span>export const dialogMessageAck = (state, payload) =&gt; {</span>
+            <span>  const ids = payload.ids || []</span>
+            <span>  ids.forEach(id =&gt; {</span>
+            <span>    const item = state.dialogMap.get(id)</span>
+            <span>    if (item) item.unread = 0</span>
+            <span>  })</span>
+            <span>}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="conflict-block">
+        <div class="cb-head">
+          <span>冲突块 1 / 2 · 行 118–126</span>
+          <span class="spacer" style="flex:1"></span>
+          <span class="row-tag">两边都不是最终结果？改下侧结果区</span>
+        </div>
+        <div class="cb-actions">
+          <button class="btn sm" onclick="toast('采用 ours，写入结果区')">采用左边</button>
+          <button class="btn sm" onclick="toast('采用 theirs，写入结果区')">采用右边</button>
+          <button class="btn sm" onclick="toast('两边内容按顺序拼接')">两者保留</button>
+          <button class="btn sm ghost" onclick="toast('跳到下一冲突块')">下一块 ↓</button>
+        </div>
+      </div>
+
+      <p style="font-size:11px;color:var(--text-3);margin:4px 0 6px">结果（保存后会执行 git add src/store/im_store.js）</p>
+      <textarea class="result-editor">export const dialogMessageAck = (state, payload) => {
+  const ids = payload.ids || []
+  ids.forEach(id => {
+    const item = state.dialogMap.get(id)
+    if (item) item.unread = 0
+  })
+}</textarea>
+    </div>
+    <div class="modal-foot">
+      <span style="font-size:11px;color:var(--text-3)">还有 1 个冲突文件未解决</span>
+      <span class="spacer"></span>
+      <button class="btn" onclick="toast('标记为已解决前的语法检查在原型中未实现')">检查语法</button>
+      <button class="btn" onclick="closeConflict()">稍后处理</button>
+      <button class="btn primary" onclick="resolveConflict()">保存并标记已解决</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 危险操作确认 ===== -->
+<div class="mask" id="resetMask">
+  <div class="modal" style="width:520px">
+    <div class="modal-head">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" stroke-width="2"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.6L2.4 17a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.6a2 2 0 0 0-3.4 0z"/></svg>
+      <h3 style="color:var(--danger)">硬重置到 a1b2c3d</h3>
+      <span class="spacer"></span>
+      <button class="icon-btn" onclick="closeReset()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="danger-box">
+        将执行 <code>git reset --hard a1b2c3d</code>，丢弃工作区与暂存区中 <b>12</b> 个文件的修改；
+        当前 HEAD 及其后 <b>2</b> 个提交会写进 <code>refs/backup/20261121-101532</code>，可用
+        <code>git reset --hard backup/20261121-101532</code> 恢复。
+        还未推送的 2 个提交会从分支上消失（仍可从 backup 引用找回）。
+      </div>
+      <p style="font-size:11.5px;color:var(--text-2);margin-top:10px">输入 <b>reset</b> 确认：</p>
+      <input class="confirm-input" id="resetWord" placeholder="reset" autocomplete="off">
+    </div>
+    <div class="modal-foot">
+      <span class="spacer"></span>
+      <button class="btn" onclick="closeReset()">取消</button>
+      <button class="btn danger" id="resetConfirm" disabled onclick="doReset()">确认硬重置</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* ================= 数据（示例） ================= */
+const CHANGES = {
+  unstaged: [
+    { rel:'src/main/loop/git/status.ts', dir:'src/main/loop/git', st:'M', add:18, del:6 },
+    { rel:'src/renderer/src/components/devedit/git/GitPanel.vue', dir:'…/devedit/git', st:'A', add:96, del:0 },
+    { rel:'src/renderer/src/components/devedit/GitDiffView.vue', dir:'…/devedit/git', st:'M', add:44, del:12 },
+    { rel:'src/store/im_store.js', dir:'src/store', st:'U', add:0, del:0, conflict:true },
+    { rel:'docs/git-design.md', dir:'docs', st:'M', add:0, del:0 },
+    { rel:'src/shared/git.ts', dir:'src/shared', st:'A', add:32, del:0 },
+    { rel:'tests/git.test.mjs', dir:'tests', st:'?', add:0, del:0 },
+  ],
+  staged: [
+    { rel:'src/main/loop/git/runner.ts', dir:'src/main/loop/git', st:'A', add:58, del:0 },
+    { rel:'src/main/loop/git/repo.ts', dir:'src/main/loop/git', st:'A', add:37, del:0 },
+    { rel:'src/preload/index.ts', dir:'src/preload', st:'M', add:11, del:2 },
+    { rel:'src/preload/index.d.ts', dir:'src/preload', st:'M', add:9, del:1 },
+    { rel:'package.json', dir:'', st:'M', add:1, del:1 },
+  ]
+};
+
+const DIFFS = {
+  'src/main/loop/git/status.ts': {
+    st:'M', add:18, del:6,
+    indexRows:[
+      {t:'hunk', text:'@@ -12,5 +12,8 @@ export function parseStatus' },
+      {t:'ctx', o:12, n:12, text:'export function parseStatus(stdout: string): GitStatus {'},
+      {t:'ctx', o:13, n:13, text:'  const staged: GitFileStatus[] = []'},
+      {t:'add', n:14, text:'  const unstaged: GitFileStatus[] = []'},
+      {t:'add', n:15, text:'  const conflicted: GitFileStatus[] = []'},
+      {t:'ctx', o:14, n:16, text:'  const raw = stdout.split("\\n")'},
+      {t:'ctx', o:15, n:17, text:'  for (const line of raw) {'}
+    ],
+    rows:[
+      {t:'hunk', text:'@@ -12,6 +12,9 @@ export function parseStatus' },
+      {t:'ctx', o:12, n:12, text:'export function parseStatus(stdout: string): GitStatus {'},
+      {t:'ctx', o:13, n:13, text:'  const staged: GitFileStatus[] = []'},
+      {t:'add', n:14, text:'  const unstaged: GitFileStatus[] = []'},
+      {t:'add', n:15, text:'  const conflicted: GitFileStatus[] = []'},
+      {t:'del', o:14, text:'  const raw = stdout.split("\\n")'},
+      {t:'add', n:16, text:'  // porcelain v2 用 NUL 分隔，文件名里带空格也不会错位'},
+      {t:'add', n:17, text:'  const raw = stdout.split("\\0")'},
+      {t:'ctx', o:15, n:18, text:'  for (const line of raw) {'},
+      {t:'hunk', text:'@@ -80,8 +84,11 @@ export function aheadBehind' },
+      {t:'ctx', o:80, n:84, text:'  const counts = await git(["rev-list", "--left-right", "--count"]);'},
+      {t:'del', o:81, text:'  const fields = counts.trim().split(" ")'},
+      {t:'add', n:85, text:'  const fields = counts.trim().split(/\\s+/)'},
+      {t:'add', n:86, text:'  if (fields.length !== 2) {'},
+      {t:'add', n:87, text:'    throw new Error(`rev-list 输出异常: ${counts}`)'},
+      {t:'add', n:88, text:'  }'},
+      {t:'ctx', o:82, n:89, text:'  return { ahead: Number(fields[0]), behind: Number(fields[1]) }'},
+      {t:'ctx', o:83, n:90, text:'}'}
+    ]
+  },
+  'src/renderer/src/components/devedit/git/GitPanel.vue': {
+    st:'A', add:96, del:0,
+    rows:[
+      {t:'hunk', text:'@@ -0,0 +1,32 @@ new file mode 100644' },
+      {t:'add', n:1, text:'<script setup lang="ts">'},
+      {t:'add', n:2, text:'import { computed, onMounted, ref } from "vue"'},
+      {t:'add', n:3, text:'import { gitApi } from "@/lib/gitService"'},
+      {t:'add', n:4, text:'import GitStatusPanel from "./GitStatusPanel.vue"'},
+      {t:'add', n:5, text:''},
+      {t:'add', n:6, text:'const props = defineProps<{ dir: string }>()'},
+      {t:'add', n:7, text:'const status = ref<GitStatus | null>(null)'},
+      {t:'add', n:8, text:'const loading = ref(false)'},
+      {t:'add', n:9, text:''},
+      {t:'add', n:10, text:'async function refresh(): Promise<void> {'},
+      {t:'add', n:11, text:'  loading.value = true'},
+      {t:'add', n:12, text:'  try {'},
+      {t:'add', n:13, text:'    status.value = await gitApi.status(props.dir)'},
+      {t:'add', n:14, text:'  } finally {'},
+      {t:'add', n:15, text:'    loading.value = false'},
+      {t:'add', n:16, text:'  }'},
+      {t:'add', n:17, text:'}'},
+      {t:'add', n:18, text:''},
+      {t:'add', n:19, text:'onMounted(() => void refresh())'},
+      {t:'add', n:20, text:'<\/script>'}
+    ]
+  }
+};
+
+const COMMITS = [
+  { hash:'a1b2c3d', msg:'feat(git): 接入 status 与 diff 基础链路', who:'ttw', when:'3 分钟前', refs:['HEAD -> main'], head:true },
+  { hash:'9f8e7d6', msg:'refactor(editor): 抽出编辑器文件树与图标组件', who:'ttw', when:'1 小时前', refs:[] },
+  { hash:'7c6b5a4', msg:'fix(map): 文件下钻保留跨文件边', who:'ttw', when:'3 小时前', refs:['tag: v1.3.0'], tag:true },
+  { hash:'5d4c3b2', msg:'perf(map): canvas 渲染 + 视口裁剪', who:'ttw', when:'昨天', refs:[] },
+  { hash:'3a2b1c0', msg:'feat(editor): 双向跳转与符号定位', who:'ttw', when:'昨天', refs:['origin/main'] },
+  { hash:'1e0d9c8', msg:'chore: 升级 electron 到 39', who:'ttw', when:'2 天前', refs:['origin/main'] }
+];
+
+const BRANCHES = {
+  current: { name:'main', upstream:'origin/main', ahead:2, behind:1, last:'feat(git): 接入 status 与 diff 基础链路' },
+  local: [
+    { name:'main', current:true, ahead:2, behind:1, when:'3 分钟前' },
+    { name:'feat/git-panel', ahead:0, behind:0, when:'昨天' },
+    { name:'fix/editor-tree-focus', ahead:1, behind:0, when:'3 天前' }
+  ],
+  remote: [
+    { name:'origin/main', when:'3 分钟前' },
+    { name:'origin/release/1.3', when:'昨天' },
+    { name:'origin/feat/git-panel', when:'昨天' }
+  ]
+};
+
+const STASHES = [
+  { id:'stash@{0}', msg:'WIP: 提交框草稿 + 冲突面板初版', branch:'feat/git-panel', when:'2 小时前' },
+  { id:'stash@{1}', msg:'WIP: runner 超时与取消试验', branch:'main', when:'昨天' },
+  { id:'stash@{2}', msg:'WIP: 大仓 diff 懒加载', branch:'main', when:'3 天前' }
+];
+
+const TAGS = [
+  { name:'v1.3.0', type:'附注', oid:'7c6b5a4', who:'ttw', when:'3 小时前', msg:'编辑器文件树版本' },
+  { name:'v1.2.4', type:'轻量', oid:'b9a8c7d', who:'ttw', when:'上周', msg:'' },
+  { name:'v1.2.3', type:'附注', oid:'e5f4a3b', who:'ttw', when:'上月', msg:'双向跳转上线' }
+];
+
+/* ================= 渲染 ================= */
+const $ = (s, r=document) => r.querySelector(s);
+const $$ = (s, r=document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+let staged = CHANGES.staged.slice();
+let unstaged = CHANGES.unstaged.slice();
+let selectedFile = 'src/main/loop/git/status.ts';
+let diffScope = 'worktree';
+let diffMode = 'unified';
+
+function badgeClass(st){
+  return st === 'M' ? 'm' : st === 'A' ? 'a' : st === 'D' ? 'd' : st === 'U' ? 'u' : 'q';
+}
+function fileRow(f, stagedFlag){
+  const sel = f.rel === selectedFile ? ' sel' : '';
+  const stat = f.add || f.del
+    ? `<span class="stat"><span class="add">+${f.add}</span> <span class="del">−${f.del}</span></span>`
+    : (f.conflict ? '<span class="row-tag" style="color:var(--danger);border-color:#f3c7c4;background:var(--danger-weak)">冲突</span>' : '');
+  return `<div class="file-row${sel}" data-rel="${esc(f.rel)}" data-staged="${stagedFlag}">
+    <input type="checkbox" ${stagedFlag ? 'checked' : ''} title="${stagedFlag ? '取消暂存' : '暂存此文件'}">
+    <span class="status-badge ${badgeClass(f.st)}">${f.st}</span>
+    <span class="file-name">${esc(f.rel.split('/').pop())}</span>
+    <span class="file-dir">${esc(f.dir || '/')}</span>
+    ${stat}
+  </div>`;
+}
+
+function renderChanges(){
+  const s = staged.length, u = unstaged.length + staged.length;
+  $('#sideCount').textContent = `${s + unstaged.length} 项`;
+  $('#sideAction').textContent = '全部暂存';
+  $('#pillChanges').textContent = String(staged.length + unstaged.length);
+  $('#barChanges').textContent = `${staged.length + unstaged.length} 变更 · 1 冲突`;
+  $('#sideChanges').innerHTML = `
+    <div class="group-head">
+      <span>未暂存的更改</span><span class="n">${unstaged.length}</span>
+      <span class="spacer"></span>
+      <button class="link" onclick="stageAll()">全部暂存</button>
+    </div>
+    ${unstaged.map(f => fileRow(f, false)).join('')}
+    <div class="group-head" style="border-top:1px solid var(--border);margin-top:2px">
+      <span>已暂存的更改</span><span class="n">${staged.length}</span>
+      <span class="spacer"></span>
+      <button class="link" onclick="unstageAll()">全部取消</button>
+    </div>
+    ${staged.map(f => fileRow(f, true)).join('')}
+    <div style="padding:8px 12px 14px">
+      <button class="btn sm" style="width:100%;justify-content:center" onclick="toast('git stash push -m …')">
+        储藏全部更改
+      </button>
+    </div>`;
+  $('#commitBtn').textContent = `提交 ${staged.length} 个文件`;
+  $('#commitBtn').disabled = staged.length === 0 || !$('#commitMsg').value.trim();
+  $$('#sideChanges .file-row').forEach(row => {
+    row.addEventListener('click', (ev) => {
+      if (ev.target.tagName === 'INPUT') return;
+      const rel = row.dataset.rel;
+      if (!DIFFS[rel]) { toast('原型只为两个文件准备了 diff 内容'); return; }
+      selectedFile = rel;
+      renderChanges();
+      renderDiff();
+    });
+    row.querySelector('input').addEventListener('change', (ev) => {
+      const rel = row.dataset.rel;
+      const isStaged = row.dataset.staged === 'true';
+      const from = isStaged ? staged : unstaged;
+      const to = isStaged ? unstaged : staged;
+      const idx = from.findIndex(f => f.rel === rel);
+      if (idx < 0) return;
+      const [item] = from.splice(idx, 1);
+      to.unshift(item);
+      renderChanges();
+      toast(isStaged ? '已取消暂存' : '已暂存');
+    });
+  });
+}
+
+function renderDiff(){
+  const d = DIFFS[selectedFile];
+  if (!d) {
+    $('#diffBody').innerHTML = '<div class="empty-diff">选择一个文件查看 diff。</div>';
+    $('#diffName').textContent = '未选择文件';
+    return;
+  }
+  const st = $('#diffStatus');
+  st.textContent = d.st;
+  st.className = 'status-badge ' + badgeClass(d.st);
+  $('#diffName').textContent = selectedFile;
+  const activeRows = diffScope === 'index' && d.indexRows ? d.indexRows : d.rows;
+  const addCount = activeRows.filter(r => r.t === 'add').length;
+  const delCount = activeRows.filter(r => r.t === 'del').length;
+  $('#diffStat').innerHTML = `<span class="add">+${addCount}</span> <span class="del">−${delCount}</span>
+    <span class="scope-hint">${diffScope === 'index' ? 'git diff --cached' : 'git diff'}</span>`;
+
+  const colorize = (text) => esc(text)
+    .replace(/(`[^`]*`|&quot;[^&]*?&quot;|&#39;[^&]*?&#39;)/g, '<span class=str>$1</span>')
+    .replace(/(\/\/[^\n]*)/g, '<span class=cm>$1</span>')
+    .replace(/(import|from|const|let|return|export|function|async|await|try|catch)/g, '<span class=kw>$1</span>');
+
+  if (diffMode === 'unified') {
+    const rows = activeRows.map(r => {
+      if (r.t === 'hunk') return `<tr class="hunk"><td colspan="4">${esc(r.text)}</td></tr>`;
+      if (r.t === 'add') return `<tr class="add"><td class="ln"></td><td class="ln">${r.n}</td><td class="sign">+</td><td class="code">${colorize(r.text)}</td></tr>`;
+      if (r.t === 'del') return `<tr class="del"><td class="ln">${r.o}</td><td class="ln"></td><td class="sign">−</td><td class="code">${colorize(r.text)}</td></tr>`;
+      return `<tr><td class="ln">${r.o}</td><td class="ln">${r.n}</td><td class="sign"> </td><td class="code">${colorize(r.text)}</td></tr>`;
+    }).join('');
+    $('#diffBody').innerHTML = `<table class="diff-table"><colgroup><col class="ln"><col class="ln"><col style="width:14px"><col></colgroup>${rows}</table>`;
+  } else {
+    const left = activeRows.filter(r => r.t !== 'add').map(r =>
+      r.t === 'hunk' ? `<div style="padding:2px 8px;background:#f2f6ff;color:var(--primary)">${esc(r.text)}</div>`
+      : `<div style="display:flex;border-bottom:1px solid #f4f5f7"><span style="width:34px;text-align:right;color:#b0b6c0;padding-right:6px;border-right:1px solid var(--border)">${r.o ?? ''}</span><span style="padding-left:8px;white-space:pre${r.t==='del'?';background:#fef2f2':''}">${colorize(r.text)}</span></div>`
+    ).join('');
+    const right = activeRows.filter(r => r.t !== 'del').map(r =>
+      r.t === 'hunk' ? `<div style="padding:2px 8px;background:#f2f6ff;color:var(--primary)">${esc(r.text)}</div>`
+      : `<div style="display:flex;border-bottom:1px solid #f4f5f7"><span style="width:34px;text-align:right;color:#b0b6c0;padding-right:6px;border-right:1px solid var(--border)">${r.n ?? ''}</span><span style="padding-left:8px;white-space:pre${r.t==='add'?';background:#f0fbf4':''}">${colorize(r.text)}</span></div>`
+    ).join('');
+    $('#diffBody').innerHTML = `<div class="split-wrap"><div class="pane"><div class="pane-title">工作区 · 旧</div>${left}</div><div class="pane"><div class="pane-title">工作区 · 新</div>${right}</div></div>`;
+  }
+}
+
+function renderHistory(){
+  $('#sideHistory').innerHTML = COMMITS.map(c => `
+    <div class="commit-row${c.hash === 'a1b2c3d' ? ' sel' : ''}">
+      <div class="graph-rail"><span class="dot${c.head ? ' head' : ''}"></span></div>
+      <div class="commit-main">
+        <div class="commit-sub">${esc(c.msg)}</div>
+        <div class="commit-meta">
+          <span>${esc(c.who)}</span><span>·</span><span>${esc(c.when)}</span>
+          <span class="refs">${c.refs.map(r => `<span class="ref ${r.includes('tag:') ? 'tag' : r.includes('origin') ? 'remote' : ''}">${esc(r)}</span>`).join('')}</span>
+          <span class="spacer" style="flex:1"></span>
+          <span class="mono" style="color:var(--primary)">${esc(c.hash)}</span>
+        </div>
+      </div>
+    </div>`).join('') + `
+    <div style="padding:8px 12px 14px;display:flex;gap:6px">
+      <button class="btn sm" onclick="toast('加载更多：log --skip=50')">加载更多</button>
+      <button class="btn sm" onclick="openReset()" title="演示破坏性操作护栏">重置…</button>
+    </div>`;
+}
+
+function renderBranches(){
+  const b = BRANCHES;
+  $('#sideBranches').innerHTML = `
+    <div style="padding:10px 12px;border-bottom:1px solid var(--border)">
+      <p style="font-size:10.5px;color:var(--text-3);margin-bottom:5px">当前分支</p>
+      <div style="display:flex;align-items:center;gap:6px">
+        <span class="status-badge" style="color:var(--primary)">●</span>
+        <b style="font-family:var(--mono);font-size:12px">${b.current.name}</b>
+        <span class="spacer" style="flex:1"></span>
+        <span class="row-tag">↑${b.current.ahead} ↓${b.current.behind}</span>
+      </div>
+      <p style="font-size:10.5px;color:var(--text-3);margin-top:5px;font-family:var(--mono)">上游 ${b.current.upstream}</p>
+      <div style="display:flex;gap:5px;margin-top:8px">
+        <button class="btn sm" style="flex:1;justify-content:center" onclick="toast('git switch -c <新分支>')">新建分支</button>
+        <button class="btn sm" style="flex:1;justify-content:center" onclick="toast('合并/变基入口')">合并…</button>
+      </div>
+    </div>
+    <div class="group-head"><span>本地</span><span class="n">${b.local.length}</span></div>
+    ${b.local.map(x => `
+      <div class="file-row">
+        <span class="status-badge" style="color:${x.current ? 'var(--primary)' : 'var(--text-3)'}">${x.current ? '●' : '○'}</span>
+        <span class="file-name" style="font-family:var(--mono)">${esc(x.name)}</span>
+        <span class="stat">${x.ahead ? `<span class="add">↑${x.ahead}</span>` : ''} ${x.behind ? `<span class="del">↓${x.behind}</span>` : ''}</span>
+        <span class="file-dir">${esc(x.when)}</span>
+      </div>`).join('')}
+    <div class="group-head" style="border-top:1px solid var(--border)"><span>远程</span><span class="n">${b.remote.length}</span></div>
+    ${b.remote.map(x => `
+      <div class="file-row">
+        <span class="status-badge" style="color:var(--text-3)">◇</span>
+        <span class="file-name" style="font-family:var(--mono);color:var(--text-2)">${esc(x.name)}</span>
+        <span class="file-dir">${esc(x.when)}</span>
+      </div>`).join('')}
+    <div style="padding:10px 12px">
+      <button class="btn sm" style="width:100%;justify-content:center" onclick="toast('remote / 上游设置面板')">管理远程与上游</button>
+    </div>`;
+}
+
+function renderStash(){
+  $('#sideStash').innerHTML = STASHES.map(s => `
+    <div style="padding:8px 12px;border-bottom:1px solid var(--border)">
+      <div style="display:flex;align-items:center;gap:6px">
+        <span class="mono" style="font-size:10px;color:var(--primary)">${esc(s.id)}</span>
+        <span class="spacer" style="flex:1"></span>
+        <span class="row-tag">${esc(s.branch)}</span>
+      </div>
+      <p style="font-size:11.5px;margin:4px 0 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s.msg)}</p>
+      <div style="display:flex;align-items:center;gap:6px">
+        <span style="font-size:10px;color:var(--text-3)">${esc(s.when)}</span>
+        <span class="spacer" style="flex:1"></span>
+        <button class="btn sm" onclick="toast('git stash apply')">应用</button>
+        <button class="btn sm" onclick="toast('git stash pop')">弹出</button>
+        <button class="btn sm danger" onclick="toast('git stash drop · 二次确认')">删除</button>
+      </div>
+    </div>`).join('') + `
+    <div style="padding:10px 12px">
+      <button class="btn sm" style="width:100%;justify-content:center" onclick="toast('储藏当前更改：git stash push -u -m …')">储藏当前更改</button>
+    </div>`;
+}
+
+function renderTags(){
+  $('#sideTags').innerHTML = TAGS.map(t => `
+    <div style="padding:8px 12px;border-bottom:1px solid var(--border)">
+      <div style="display:flex;align-items:center;gap:6px">
+        <span class="ref tag">${esc(t.name)}</span>
+        <span class="row-tag">${esc(t.type)}</span>
+        <span class="spacer" style="flex:1"></span>
+        <span class="mono" style="font-size:10px;color:var(--primary)">${esc(t.oid)}</span>
+      </div>
+      ${t.msg ? `<p style="font-size:11px;color:var(--text-2);margin-top:3px">${esc(t.msg)}</p>` : ''}
+      <div style="display:flex;align-items:center;gap:6px;margin-top:4px">
+        <span style="font-size:10px;color:var(--text-3)">${esc(t.who)} · ${esc(t.when)}</span>
+        <span class="spacer" style="flex:1"></span>
+        <button class="btn sm" onclick="toast('git push origin ${esc(t.name)}')">推送</button>
+        <button class="btn sm danger" onclick="toast('git tag -d ${esc(t.name)} · 二次确认')">删除</button>
+      </div>
+    </div>`).join('') + `
+    <div style="padding:10px 12px;display:flex;gap:6px">
+      <button class="btn sm" style="flex:1;justify-content:center" onclick="toast('新建轻量标签')">轻量标签</button>
+      <button class="btn sm" style="flex:1;justify-content:center" onclick="toast('新建附注标签（-a -m）')">附注标签</button>
+    </div>`;
+}
+
+function renderRecent(){
+  $('#recentList').innerHTML = COMMITS.slice(0, 4).map(c => `
+    <div class="recent-item">
+      <span class="hash">${esc(c.hash)}</span>
+      <span class="msg">${esc(c.msg)}</span>
+      <span class="who">${esc(c.when)}</span>
+    </div>`).join('');
+}
+
+/* ================= 交互 ================= */
+function switchTab(name){
+  $$('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  const map = { changes:'sideChanges', history:'sideHistory', branches:'sideBranches', stash:'sideStash', tags:'sideTags' };
+  Object.values(map).forEach(id => { $('#' + id).style.display = 'none'; });
+  $('#' + map[name]).style.display = 'block';
+  const titles = { changes:['变更', '12 项', '全部暂存'], history:['提交历史', '6 条', '图例'], branches:['分支', '6 个', '新建'], stash:['储藏', '3 条', '储藏'], tags:['标签', '3 个', '新建'] };
+  $('#sideTitle').textContent = titles[name][0];
+  $('#sideCount').textContent = titles[name][1];
+  $('#sideAction').textContent = titles[name][2];
+}
+
+$$('#tabs button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+
+$('#commitMsg').addEventListener('input', () => {
+  $('#commitBtn').disabled = staged.length === 0 || !$('#commitMsg').value.trim();
+});
+
+$$('#diffMode button').forEach(b => b.addEventListener('click', () => {
+  $$('#diffMode button').forEach(x => x.classList.toggle('active', x === b));
+  diffMode = b.dataset.mode;
+  renderDiff();
+}));
+
+$$('#diffScope button').forEach(b => b.addEventListener('click', () => {
+  $$('#diffScope button').forEach(x => x.classList.toggle('active', x === b));
+  diffScope = b.dataset.scope;
+  renderDiff();
+  toast(diffScope === 'index' ? '显示已暂存 diff：git diff --cached' : '显示工作区 diff：git diff');
+}));
+
+function stageAll(){
+  unstaged.forEach(f => staged.unshift(f));
+  unstaged = [];
+  renderChanges();
+  toast('已暂存全部更改');
+}
+function unstageAll(){
+  staged.forEach(f => unstaged.unshift(f));
+  staged = [];
+  renderChanges();
+  toast('已取消全部暂存');
+}
+function doCommit(){
+  const msg = $('#commitMsg').value.trim();
+  if (!msg || staged.length === 0) return;
+  if (staged.some(f => f.conflict)) { toast('存在未解决的冲突，不能提交'); return; }
+  toast(`git commit -m "${msg}" · 原型演示`);
+  $('#commitMsg').value = '';
+  $('#commitBtn').disabled = true;
+}
+
+/* 冲突工作台 */
+function openConflict(){
+  $('#conflictMask').classList.add('show');
+  $('#opBanner').classList.add('show');
+}
+function closeConflict(){ $('#conflictMask').classList.remove('show'); }
+function resolveConflict(){
+  closeConflict();
+  staged = staged.filter(f => !f.conflict);
+  unstaged = unstaged.filter(f => !f.conflict);
+  renderChanges();
+  toast('已标记为已解决 · 将执行 git add + rebase --continue');
+}
+
+/* 危险操作 */
+function openReset(){
+  $('#resetMask').classList.add('show');
+  $('#resetWord').value = '';
+  $('#resetConfirm').disabled = true;
+}
+function closeReset(){ $('#resetMask').classList.remove('show'); }
+$('#resetWord').addEventListener('input', () => {
+  $('#resetConfirm').disabled = $('#resetWord').value.trim() !== 'reset';
+});
+function doReset(){
+  if ($('#resetWord').value.trim() !== 'reset') return;
+  closeReset();
+  toast('已创建 refs/backup/20261121-101532，执行 git reset --hard a1b2c3d · 原型演示');
+}
+
+/* Toast */
+let toastTimer = 0;
+function toast(text){
+  const el = $('#toast');
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+/* 点击遮罩关闭 */
+$('#conflictMask').addEventListener('click', e => { if (e.target.id === 'conflictMask') closeConflict(); });
+$('#resetMask').addEventListener('click', e => { if (e.target.id === 'resetMask') closeReset(); });
+
+/* 初始渲染 */
+renderChanges();
+renderDiff();
+renderHistory();
+renderBranches();
+renderStash();
+renderTags();
+renderRecent();
+
+/* 演示入口：默认显示进行中横幅，让人一眼看到 rebase 态 */
+setTimeout(() => {
+  const q = location.hash.replace('#','');
+  if (q === 'conflict') openConflict();
+  else if (q === 'reset') openReset();
+  else if (['history','branches','stash','tags'].includes(q)) switchTab(q);
+}, 60);
+</script>
+</body>
+</html>

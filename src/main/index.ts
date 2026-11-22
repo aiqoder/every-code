@@ -4,6 +4,8 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import macDockIcon from '../../resources/icon-mac.png?asset'
 import { registerLoop } from './loop'
+import { closeAllMcp } from './loop/mcp/manager'
+import { registerEditorProtocol, registerEditorScheme } from './loop/editorProtocol'
 import { registerScheduleLegacy } from './schedule'
 import { registerUiProtocol, registerUiScheme } from './loop/package/uiProtocol'
 import { registerUpdater } from './updater'
@@ -16,6 +18,8 @@ prepareAppPaths()
 
 // 插件配置界面走自定义协议，特权声明必须在 app ready 之前完成。
 registerUiScheme()
+// 编辑器预览走 ecfile://，同样要在 ready 之前声明特权。
+registerEditorScheme()
 
 function createWindow(): void {
   const state = readWindowState()
@@ -107,6 +111,14 @@ if (!hasSingleInstanceLock) {
     registerLoop()
     registerScheduleLegacy()
     registerUiProtocol()
+    // pdfjs 的中文 CMap 与标准字体随包分发：开发期在 node_modules，打包后在 resources/pdfjs。
+    const pdfAssetRoot = app.isPackaged
+      ? join(process.resourcesPath, 'pdfjs')
+      : join(app.getAppPath(), 'node_modules/pdfjs-dist')
+    registerEditorProtocol({
+      cmaps: join(pdfAssetRoot, 'cmaps'),
+      fonts: join(pdfAssetRoot, 'standard_fonts')
+    })
     registerUpdater()
 
     createWindow()
@@ -126,5 +138,10 @@ if (!hasSingleInstanceLock) {
     if (process.platform !== 'darwin') {
       app.quit()
     }
+  })
+
+  // 退出前关掉 MCP stdio 子进程，避免残留孤儿进程。
+  app.on('before-quit', () => {
+    void closeAllMcp()
   })
 }

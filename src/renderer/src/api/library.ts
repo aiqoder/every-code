@@ -1,4 +1,5 @@
 import request from '@/utils/request'
+import { ensureClientId } from '@/lib/clientId'
 
 /**
  * 服务端工具库 / 技能库（用户自己的条目）。
@@ -49,6 +50,8 @@ export interface LibraryTool {
   readonly: boolean
   packageId: string
   packageVersion: string
+  /** 归属客户端；空串表示历史共享数据，所有客户端可见。 */
+  clientId: string
 }
 
 export interface LibrarySkill {
@@ -107,7 +110,9 @@ const TRANSFER_TIMEOUT = 120_000
 // ---------- 工具库 ----------
 
 export async function listLibraryTools(): Promise<LibraryTool[]> {
-  const data = (await request.get('/library/tools')) as { list?: unknown } | null
+  const data = (await request.get('/library/tools', {
+    params: { clientId: ensureClientId() }
+  })) as { list?: unknown } | null
   return Array.isArray(data?.list) ? data.list.map(normalizeTool) : []
 }
 
@@ -116,7 +121,10 @@ export async function getLibraryTool(id: number): Promise<LibraryTool> {
 }
 
 export async function createLibraryTool(body: LibraryToolBody): Promise<LibraryTool> {
-  return normalizeTool(await request.post('/library/tools', body))
+  // 自建工具归属本机客户端，其它客户端的工具库看不到。
+  return normalizeTool(
+    await request.post('/library/tools', { ...body, clientId: ensureClientId() })
+  )
 }
 
 export async function updateLibraryTool(id: number, body: LibraryToolBody): Promise<LibraryTool> {
@@ -220,19 +228,81 @@ export async function importSkillZip(file: File, name?: string): Promise<ImportS
 }
 
 /** 选择整个技能目录的一批文件导入。相对路径用 paths 字段保住（multipart 会剥目录）。 */
-export async function importSkillFiles(files: File[], name?: string): Promise<ImportSkillResult> {
+export async function importSkillFiles(
+  files: File[],
+  name?: string,
+  paths?: string[]
+): Promise<ImportSkillResult> {
   const form = new FormData()
   if (name) form.append('name', name)
-  const paths: string[] = []
-  files.forEach((file) => {
-    const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
-    paths.push(rel)
-    form.append('files', file, file.name)
-  })
-  form.append('paths', JSON.stringify(paths))
+  const relPaths =
+    paths ??
+    files.map(
+      (file) => (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
+    )
+  files.forEach((file) => form.append('files', file, file.name))
+  form.append('paths', JSON.stringify(relPaths))
   return normalizeImport(
     await request.post('/library/skills/import-files', form, { timeout: TRANSFER_TIMEOUT })
   )
+}
+
+// ---------- 外部技能生态导入（Claude Code / OpenCode） ----------
+
+export type ExternalSkillSource = 'claude' | 'opencode'
+
+export interface ExternalSkillEntry {
+  name: string
+  path: string
+  description: string
+}
+
+interface RawExternalSkillRead {
+  name: string
+  path: string
+  files: { relPath: string; base64: string }[]
+}
+
+/** 列出本机 Claude Code / OpenCode 里的技能候选。 */
+export async function listExternalSkills(
+  source: ExternalSkillSource
+): Promise<ExternalSkillEntry[]> {
+  const raw = (await window.api.loop.listExternalSkills(source)) as unknown[]
+  if (!Array.isArray(raw)) return []
+  return raw.map((item) => {
+    const data = (item ?? {}) as Record<string, unknown>
+    return {
+      name: typeof data.name === 'string' ? data.name : '',
+      path: typeof data.path === 'string' ? data.path : '',
+      description: typeof data.description === 'string' ? data.description : ''
+    }
+  })
+}
+
+/**
+ * 读取选中的外部技能目录并上传为服务端技能。
+ * 主进程回 base64，这里解码成 File 后复用 import-files 通道。
+ */
+export async function importExternalSkill(
+  source: ExternalSkillSource,
+  entry: ExternalSkillEntry
+): Promise<ImportSkillResult> {
+  const read = (await window.api.loop.readExternalSkill(
+    source,
+    entry.name
+  )) as Partial<RawExternalSkillRead> | null
+  const list = Array.isArray(read?.files) ? read.files : []
+  if (!list.length) throw new Error('技能目录里没有可导入的文件')
+  const files: File[] = []
+  const paths: string[] = []
+  for (const item of list) {
+    if (!item || typeof item.relPath !== 'string' || typeof item.base64 !== 'string') continue
+    const bytes = Uint8Array.from(atob(item.base64), (char) => char.charCodeAt(0))
+    files.push(new File([bytes], item.relPath.split('/').pop() || 'file'))
+    paths.push(item.relPath)
+  }
+  if (!files.length) throw new Error('技能目录里没有可导入的文件')
+  return importSkillFiles(files, entry.name || read?.name, paths)
 }
 
 /**
@@ -283,7 +353,8 @@ function normalizeTool(raw: unknown): LibraryTool {
     executor: typeof data.executor === 'string' ? data.executor : '',
     readonly: data.readonly === true,
     packageId: typeof data.packageId === 'string' ? data.packageId : '',
-    packageVersion: typeof data.packageVersion === 'string' ? data.packageVersion : ''
+    packageVersion: typeof data.packageVersion === 'string' ? data.packageVersion : '',
+    clientId: typeof data.clientId === 'string' ? data.clientId : ''
   }
 }
 

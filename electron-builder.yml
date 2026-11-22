@@ -11,6 +11,12 @@ files:
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
 asarUnpack:
   - resources/**
+# pdfjs 的中文 CMap 与标准字体放到 resources/pdfjs，由 ecfile://asset 协议读取
+extraResources:
+  - from: node_modules/pdfjs-dist/cmaps
+    to: pdfjs/cmaps
+  - from: node_modules/pdfjs-dist/standard_fonts
+    to: pdfjs/standard_fonts
 win:
   executableName: every-code
   icon: build/icon.ico

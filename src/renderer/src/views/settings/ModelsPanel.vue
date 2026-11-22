@@ -10,10 +10,12 @@ import {
   deleteLlmModel,
   deleteLlmProvider,
   listAllLlmModels,
+  listLlmPresets,
   listLlmProviders,
   listRemoteModels,
   updateLlmProvider,
   type LlmModel,
+  type LlmPresets,
   type LlmProvider,
   type ProviderPayload
 } from '@/api/llm'
@@ -24,6 +26,7 @@ import {
   builtinModelProviders,
   matchBuiltin,
   type BuiltinProvider,
+  type ProviderPreset,
   type ProviderProtocol
 } from '@/lib/providerPresets'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -33,7 +36,7 @@ import ProviderMark from './components/ProviderMark.vue'
 interface ProviderRow {
   key: string
   name: string
-  preset?: BuiltinProvider
+  preset?: ProviderPreset
   provider?: LlmProvider
 }
 
@@ -48,6 +51,8 @@ const dialog = useDialog()
 const message = useMessage()
 const providers = ref<LlmProvider[]>([])
 const models = ref<LlmModel[]>([])
+/** 服务端下发的内置厂商与模型能力预置；旧服务端没有接口时回退到本地内置厂商。 */
+const presets = ref<LlmPresets | null>(null)
 const selectedKey = ref('builtin:deepseek')
 const err = ref('')
 const fieldError = ref('')
@@ -80,11 +85,15 @@ const form = reactive({
 const testState = reactive<Record<number, TestState>>({})
 let savedTimer = 0
 
+const providerPresetList = computed<ProviderPreset[]>(() =>
+  presets.value?.providers?.length ? presets.value.providers : builtinModelProviders
+)
+
 const rows = computed<ProviderRow[]>(() => {
   const used = new Set<number>()
-  const builtins = builtinModelProviders.map((preset) => {
+  const builtins = providerPresetList.value.map((preset) => {
     const provider = providers.value.find(
-      (item) => !!item.id && !used.has(item.id) && matchBuiltin(item.name)?.key === preset.key
+      (item) => !!item.id && !used.has(item.id) && matchBuiltin(item.name, providerPresetList.value)?.key === preset.key
     )
     if (provider?.id) used.add(provider.id)
     return { key: `builtin:${preset.key}`, name: preset.name, preset, provider }
@@ -140,7 +149,7 @@ function virtualProvider(preset: BuiltinProvider): LlmProvider {
 }
 
 function findBuiltinProvider(key: string): LlmProvider | undefined {
-  return providers.value.find((item) => matchBuiltin(item.name)?.key === key)
+  return providers.value.find((item) => matchBuiltin(item.name, providerPresetList.value)?.key === key)
 }
 
 function protocolOf(item: LlmProvider): ProviderProtocol {
@@ -194,6 +203,14 @@ function flashSaved(): void {
 
 function baseError(): string {
   return requiredText(form.baseUrl, '请输入接口地址') || httpUrl(form.baseUrl, '请输入有效的 URL')
+}
+
+async function loadPresets(): Promise<void> {
+  try {
+    presets.value = await listLlmPresets()
+  } catch {
+    presets.value = null
+  }
 }
 
 async function refreshLists(): Promise<void> {
@@ -293,6 +310,7 @@ async function load(): Promise<void> {
   err.value = ''
   loading.value = true
   try {
+    await loadPresets()
     await refreshLists()
     if (!rows.value.some((item) => item.key === selectedKey.value)) {
       selectedKey.value = rows.value[0]?.key || 'builtin:deepseek'
@@ -356,8 +374,10 @@ async function saveCustom(): Promise<void> {
     customErr.value = '请输入供应商名称'
     return
   }
-  const builtin = matchBuiltin(name)
-  const editingBuiltin = customEditing.value ? matchBuiltin(customEditing.value.name) : undefined
+  const builtin = matchBuiltin(name, providerPresetList.value)
+  const editingBuiltin = customEditing.value
+    ? matchBuiltin(customEditing.value.name, providerPresetList.value)
+    : undefined
   if (builtin && builtin.key !== editingBuiltin?.key) {
     customErr.value = '该名称是内置供应商，请直接在左侧列表中开启'
     return
@@ -399,7 +419,7 @@ async function saveCustom(): Promise<void> {
       await refreshLists()
       const created = [...providers.value]
         .reverse()
-        .find((item) => item.name === name && !matchBuiltin(item.name))
+        .find((item) => item.name === name && !matchBuiltin(item.name, providerPresetList.value))
       if (created?.id) {
         setProviderEnabled(created.id, true)
         selectedKey.value = `custom:${created.id}`
@@ -415,7 +435,7 @@ async function saveCustom(): Promise<void> {
 }
 
 function removeProvider(item: LlmProvider): void {
-  if (!item.editable || !item.id || matchBuiltin(item.name)) return
+  if (!item.editable || !item.id || matchBuiltin(item.name, providerPresetList.value)) return
   dialog.warning({
     title: '删除供应商',
     content: `删除供应商「${item.name}」？其下的模型也会一并删除。`,
@@ -791,6 +811,8 @@ function removeModel(item: LlmModel): void {
       :provider-id="modelProviderId"
       :provider-name="modelProviderName"
       :model="modelTarget"
+      :providers="providerPresetList"
+      :presets="presets?.models || []"
       @update:show="modelOpen = $event"
       @saved="load"
     />

@@ -13,12 +13,21 @@ import {
   type ModelPayload
 } from '@/api/llm'
 import { nonNegative, requiredText } from '@/lib/formCheck'
+import {
+  matchModelPreset,
+  type ModelPreset,
+  type ProviderPreset
+} from '@/lib/providerPresets'
 
 const props = defineProps<{
   show: boolean
   providerId: number
   providerName: string
   model?: LlmModel | null
+  /** 服务端下发的内置厂商预置，用于名称解析。 */
+  providers: ProviderPreset[]
+  /** 服务端下发的模型能力预置。 */
+  presets: ModelPreset[]
 }>()
 
 const emit = defineEmits<{
@@ -49,6 +58,8 @@ const form = reactive({
   cachePrice: '0'
 })
 const showAdvanced = ref(false)
+/** 当前模型名命中的预置，仅用于提示，不覆盖用户已改过的字段。 */
+const matchedPreset = ref<ModelPreset | null>(null)
 const capabilities = ref<string[]>(['text', 'image', 'pdf'])
 const remoteModels = ref<string[]>([])
 const modelsLoading = ref(false)
@@ -80,7 +91,8 @@ watch(
 watch(
   () => form.reasoning,
   (on) => {
-    if (!on) return
+    // 命中预置时尊重预置的档位，不再塞默认 low/medium/high。
+    if (!on || matchedPreset.value) return
     const options = form.reasoningOptions.map((item) => item.trim()).filter(Boolean)
     if (!options.length) form.reasoningOptions = [...reasoningEfforts]
   }
@@ -88,6 +100,7 @@ watch(
 
 function resetForm(): void {
   const row = props.model
+  matchedPreset.value = null
   form.name = row?.name || ''
   form.attachment = !!row?.attachment
   form.reasoning = !!row?.reasoning
@@ -104,6 +117,70 @@ function resetForm(): void {
   showAdvanced.value = false
   suggestOpen.value = false
   if (row) expandAdvancedIfCustomized()
+  if (row?.name) matchedPreset.value = findPreset(row.name)
+}
+
+function findPreset(name: string): ModelPreset | null {
+  return matchModelPreset(props.providerName, name, props.providers, props.presets) || null
+}
+
+/** 表单还是初始默认值时，才允许用预置覆盖，避免冲掉用户手改。 */
+function formIsPristine(): boolean {
+  return (
+    !form.attachment &&
+    !form.reasoning &&
+    !form.temperature &&
+    form.inputCapabilities.length === 0 &&
+    form.inputContextLimit === '200000' &&
+    form.outputContextLimit === '0'
+  )
+}
+
+function applyPreset(preset: ModelPreset): void {
+  form.attachment = preset.attachment
+  form.reasoning = preset.reasoning
+  form.reasoningOptions = preset.reasoningOptions.length ? [...preset.reasoningOptions] : ['']
+  form.temperature = preset.temperature
+  form.inputCapabilities = [...preset.inputCapabilities]
+  form.inputContextLimit = String(preset.inputContextLimit)
+  form.outputContextLimit = String(preset.outputContextLimit)
+}
+
+/** 按模型名刷新预置提示；新增模型且表单未被改动时自动填充。 */
+function syncPreset(name: string, fill: boolean): void {
+  matchedPreset.value = findPreset(name)
+  if (!fill || editing.value || !matchedPreset.value) return
+  if (!formIsPristine()) return
+  applyPreset(matchedPreset.value)
+}
+
+function formatLimit(value: number): string {
+  if (value >= 1000000 && value % 1000000 === 0) return `${value / 1000000}M`
+  if (value >= 1000) return `${Math.round(value / 1000)}K`
+  return String(value)
+}
+
+function presetSummary(preset: ModelPreset): string {
+  const parts: string[] = []
+  if (preset.attachment) {
+    const caps = preset.inputCapabilities.map(capText)
+    parts.push(caps.length ? `附件（${caps.join('、')}）` : '附件')
+  }
+  if (preset.reasoning) {
+    parts.push(preset.reasoningOptions.length ? `推理 ${preset.reasoningOptions.join('/')}` : '推理')
+  }
+  if (preset.temperature) parts.push('温度调节')
+  if (preset.inputContextLimit > 0) parts.push(`上下文 ${formatLimit(preset.inputContextLimit)}`)
+  return parts.join('，') || '纯文本'
+}
+
+function onNameTyped(): void {
+  nameError.value = ''
+  syncPreset(form.name, false)
+}
+
+function onNameBlur(): void {
+  syncPreset(form.name, true)
 }
 
 function expandAdvancedIfCustomized(): void {
@@ -161,6 +238,7 @@ function pickName(name: string): void {
   form.name = name
   nameError.value = ''
   suggestOpen.value = false
+  syncPreset(name, true)
 }
 
 function setCap(opt: string, checked: boolean): void {
@@ -251,7 +329,8 @@ async function submit(): Promise<void> {
             :placeholder="modelsLoading ? '正在拉取远程模型…' : '选择或直接输入'"
             autocomplete="off"
             @focus="suggestOpen = true"
-            @update:model-value="nameError = ''"
+            @update:model-value="onNameTyped"
+            @change="onNameBlur"
           />
           <ul
             v-if="suggestOpen && suggestions.length"
@@ -269,6 +348,9 @@ async function submit(): Promise<void> {
           </ul>
         </span>
         <span v-if="nameError" class="text-xs text-[var(--ec-danger)]">{{ nameError }}</span>
+        <span v-else-if="matchedPreset" class="text-xs text-[var(--ec-fg-muted)]">
+          内置预置：{{ presetSummary(matchedPreset) }}（新增时会自动填充，可在高级设置中修改）
+        </span>
       </label>
       <button
         type="button"

@@ -1,6 +1,7 @@
 import { BrowserWindow, dialog, ipcMain, shell, type WebContents } from 'electron'
-import type { LoopMessage } from '../../shared/loop'
+import type { LoopMessage, McpServerConfig } from '../../shared/loop'
 import { dispatch } from './agent/dispatch'
+import { syncMcpServers } from './mcp/manager'
 import { gitRemoteOf } from './agent/git'
 import {
   clearWorkspace,
@@ -24,12 +25,19 @@ import {
 import { listPackageViews } from './package/view'
 import { userToolsDir } from './package/paths'
 import { registerHttpProxy } from './proxy'
+import { registerEditorIpc } from './editor'
 import { builtinToolNames, toolNotes } from './tool'
+import { listExternalSkills, readExternalSkill } from './skill/external'
 
 export function registerLoop(): void {
   ipcMain.handle('loop:dispatch', async (_event, message: LoopMessage) => dispatch(message))
   registerHttpProxy()
+  registerEditorIpc()
   ipcMain.handle('loop:list-inventory', async () => listInventory())
+  // 渲染层从服务端拉到本机 MCP 配置后交给主进程连接；返回目录结果供回传服务端。
+  ipcMain.handle('loop:mcp-sync', (_event, configs: McpServerConfig[], force?: boolean) =>
+    syncMcpServers(Array.isArray(configs) ? configs : [], force === true)
+  )
   ipcMain.handle('loop:get-workspace', () => getWorkspace())
   ipcMain.handle('loop:default-workspace', () => defaultWorkspace())
   ipcMain.handle('loop:list-workspace-entries', () => listWorkspaceEntries())
@@ -85,6 +93,13 @@ export function registerLoop(): void {
     const opened = await shell.openPath(userToolsDir())
     if (opened) throw new Error(opened)
   })
+  // 从 Claude Code / OpenCode 导入技能：先列候选，选中后再读文件回渲染层。
+  ipcMain.handle('loop:list-external-skills', (_event, source: string) =>
+    listExternalSkills(source)
+  )
+  ipcMain.handle('loop:read-external-skill', (_event, source: string, name: string) =>
+    readExternalSkill(source, name)
+  )
 }
 
 async function pickDirectory(sender: WebContents): Promise<string> {

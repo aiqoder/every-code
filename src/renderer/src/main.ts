@@ -21,3 +21,28 @@ const app = createApp(App)
 app.use(createPinia())
 app.use(router)
 app.mount('#app')
+
+// 开发期自检：全屏浮层必须声明 window-no-drag。盖在 window-drag 拖拽区上的
+// 浮层若不声明 no-drag，鼠标事件会被系统拿去拖窗口，表现为「界面点不动」。
+// 只警告不阻断，命中时把节点打到控制台，方便定位新增的遮罩层。
+if (import.meta.env.DEV) {
+  const auditOverlay = (el: Element): void => {
+    if (!(el instanceof HTMLElement)) return
+    if (el.closest('.window-no-drag')) return
+    const style = getComputedStyle(el)
+    if (style.position !== 'fixed' || style.pointerEvents === 'none') return
+    const rect = el.getBoundingClientRect()
+    if (rect.width < window.innerWidth * 0.9 || rect.height < window.innerHeight * 0.9) return
+    console.warn('[drag-region] 全屏浮层缺少 window-no-drag，盖在拖拽区上会点不动：', el)
+  }
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!(node instanceof HTMLElement)) continue
+        auditOverlay(node)
+        node.querySelectorAll('*').forEach((child) => auditOverlay(child))
+      }
+    }
+  })
+  observer.observe(document.body, { childList: true, subtree: true })
+}

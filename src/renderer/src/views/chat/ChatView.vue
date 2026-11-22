@@ -36,6 +36,10 @@ import ConversationSidebar from './components/ConversationSidebar.vue'
 import DirectorySidebar from './components/DirectorySidebar.vue'
 import WorkspaceNav from '@/components/WorkspaceNav.vue'
 import RenameDialog from './components/RenameDialog.vue'
+import DevOverlay from '@/components/devedit/DevOverlay.vue'
+import { folderLabel } from '@/lib/workspaceLabel'
+import { contextHeader, inlineContexts, mergeContextBlocks } from '@shared/editorSearch'
+import type { EditorContextBlock, EditorLineRef } from '@shared/editor'
 import { nextId, type QuestionAnswerPayload, type TimelineItem } from './types'
 
 const session = useSessionStore()
@@ -72,6 +76,62 @@ const socketStatus = ref<SocketStatus>('idle')
 const scroller = ref<HTMLElement | null>(null)
 const composerSeed = ref('')
 const composerSeedKey = ref(0)
+/** 编辑器选中区域带过来的代码片段，发送时按输入框里的引用筛选后编译。 */
+const composerContexts = ref<EditorContextBlock[]>([])
+const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null)
+
+/** 开发浮窗：会话顶部「代码编辑器」入口，全屏浮层。 */
+const devOverlayShow = ref(false)
+const devOverlayRef = ref<InstanceType<typeof DevOverlay> | null>(null)
+const devDirLabel = computed(() =>
+  folderLabel(workspace.value, defaultWorkspace.value, workspaceNames.value[workspace.value] || '')
+)
+
+function openDevOverlay(): void {
+  if (!workspace.value) {
+    message.warning('请先选择目录')
+    return
+  }
+  devOverlayShow.value = true
+}
+
+/** 关闭浮窗后把焦点还给输入框，接着对话。 */
+watch(devOverlayShow, (show) => {
+  if (!show) void nextTick(() => composerRef.value?.focus())
+})
+
+/** 点击输入框里的 `路径:行号` 引用：打开（或切到）编辑器并落到原位置。 */
+async function openEditorAt(ref: EditorLineRef): Promise<void> {
+  if (!workspace.value) {
+    message.warning('请先选择目录')
+    return
+  }
+  devOverlayShow.value = true
+  await nextTick()
+  await devOverlayRef.value?.openFile(ref.rel, {
+    line: ref.from,
+    column: 1,
+    toLine: ref.to
+  })
+}
+
+/** 编辑器「添加到对话」：把 `路径:起止行` 插到输入框光标处，代码块留在内部待发送。 */
+function onDevAddContext(blocks: EditorContextBlock[]): void {
+  const before = new Set(
+    composerContexts.value.map((block) => `${block.rel}:${block.from}-${block.to}`)
+  )
+  const merged = mergeContextBlocks(composerContexts.value, blocks)
+  composerContexts.value = merged.blocks
+  const added = merged.blocks.filter(
+    (block) => !before.has(`${block.rel}:${block.from}-${block.to}`)
+  )
+  if (added.length > 0) {
+    composerRef.value?.insertText(added.map(contextHeader).join(' '))
+  }
+  if (merged.dropped > 0) {
+    message.warning(`引用已到上限（400 行 / 16000 字），${merged.dropped} 段没加进去`)
+  }
+}
 
 let releaseSocket: (() => void) | null = null
 let abort: AbortController | null = null
@@ -722,6 +782,9 @@ async function readChatStream(
 
 async function send(text: string): Promise<void> {
   if (sending.value) return
+  // 只发送输入框里仍然保留的引用；用户删掉 `path:行号` 后对应代码块不再混进消息。
+  const contexts = composerContexts.value.filter((block) => text.includes(contextHeader(block)))
+  if (!text && contexts.length === 0) return
   if (!spaceReady.value || !workspaceId.value) {
     errorText.value = '请先在主窗口打开一个工作空间'
     return
@@ -735,12 +798,16 @@ async function send(text: string): Promise<void> {
     errorText.value = '先选择工作目录'
     return
   }
+  // 引用头就地展开成代码块：消息里每条引用只出现一次，不会和草稿里的胶囊重复
+  const content = inlineContexts(text, contexts)
+  const title = text ? text.slice(0, 24) : `查看 ${contexts[0]?.name || '代码'}`
   const generation = bootGeneration
   const selectedSpace = workspaceId.value
   const controller = new AbortController()
   abort = controller
   sending.value = true
-  timeline.value.push({ kind: 'user', id: nextId('user'), text })
+  composerContexts.value = []
+  timeline.value.push({ kind: 'user', id: nextId('user'), text: content })
   await stickToBottom()
   try {
     if (disposed || generation !== bootGeneration || controller.signal.aborted) return
@@ -748,7 +815,7 @@ async function send(text: string): Promise<void> {
       const created = await createConversation({
         modelId: modelId.value,
         clientId: session.clientId,
-        title: text.slice(0, 24),
+        title,
         workspace: workspace.value,
         workspaceId: selectedSpace
       })
@@ -757,7 +824,7 @@ async function send(text: string): Promise<void> {
       activeId.value = created.id
     }
     const streamError = await readChatStream(activeId.value, {
-      content: text,
+      content,
       agentId: agentId.value,
       clientId: session.clientId
     })
@@ -914,6 +981,25 @@ function numberOrNull(value: string | null): number | null {
         <p class="min-w-0 truncate text-sm text-[var(--ec-fg)]">
           {{ conversations.find((item) => item.id === activeId)?.title || '新对话' }}
         </p>
+        <div class="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            class="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
+            title="代码编辑器（当前目录）"
+            @click="openDevOverlay()"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <path d="M8 6l-6 6 6 6M16 6l6 6-6 6" />
+            </svg>
+          </button>
+        </div>
       </header>
       <p
         v-if="errorText"
@@ -925,11 +1011,14 @@ function numberOrNull(value: string | null): number | null {
         <ChatTimeline
           :items="timeline"
           :sending="sending"
+          :skill-names="agentSkills.map((skill) => skill.name)"
           @answer="onAnswerQuestion"
           @edit-send="editAndSend"
+          @open-ref="openEditorAt"
         />
       </div>
       <ChatComposer
+        ref="composerRef"
         v-model:agent-id="agentId"
         v-model:model-id="modelId"
         :agents="agents"
@@ -946,6 +1035,7 @@ function numberOrNull(value: string | null): number | null {
         :workspace-names="workspaceNames"
         @send="send"
         @stop="stop"
+        @open-ref="openEditorAt"
         @change-workspace="changeWorkspace"
         @clear-workspace="clearWorkspace"
         @create-workspace="openWorkspaceDialog()"
@@ -977,6 +1067,13 @@ function numberOrNull(value: string | null): number | null {
       :value="renameTarget?.title || ''"
       :saving="renaming"
       @confirm="onRenameConfirm"
+    />
+    <DevOverlay
+      ref="devOverlayRef"
+      v-model:show="devOverlayShow"
+      :dir="workspace"
+      :dir-label="devDirLabel"
+      @add-context="onDevAddContext"
     />
   </div>
 </template>
