@@ -427,13 +427,16 @@ async function main() {
       dirTextA
     )
 
-    // 内置智能体由服务端硬编码，客户端看不到；默认仍会带上它的标识。
-    // 已有会话时智能体锁定为只读展示，先开一个新对话让选择器可交互。
+    // 默认智能体由管理员在服务端配置；会话内也可以换智能体，这里先开一个新对话。
     await page.getByRole('button', { name: '新对话' }).click()
     check(
-      '默认选中内置智能体且只写标识',
-      (await page.evaluate(() => localStorage.getItem('everycode.agentId'))) ===
-        'eb_agent_coding_agent'
+      '新对话不沿用上一个会话的智能体',
+      (await page.evaluate(() => localStorage.getItem('everycode.agentId'))) === null
+    )
+    check(
+      '未选择智能体时输入框展示默认项',
+      (await page.locator('form').first().innerText()).includes('服务器智能体'),
+      await page.locator('form').first().innerText()
     )
     const agentSelect = page.locator('form [aria-haspopup="listbox"]').first()
     await agentSelect.click()
@@ -453,12 +456,11 @@ async function main() {
       (await page.evaluate(() => localStorage.getItem('everycode.agentId'))) === 'server-agent'
     )
     await agentSelect.click()
-    await agentOptions.filter({ hasText: '默认智能体' }).first().click()
+    await agentOptions.filter({ hasText: '（默认）' }).first().click()
     await page.waitForTimeout(200)
     check(
       '可以切回默认智能体',
-      (await page.evaluate(() => localStorage.getItem('everycode.agentId'))) ===
-        'eb_agent_coding_agent'
+      (await page.evaluate(() => localStorage.getItem('everycode.agentId'))) === 'server-agent'
     )
     const callsA = await readCalls()
     check(

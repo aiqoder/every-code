@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 
 /**
  * 提交框：单个输入框，首行即标题，空行后可写正文（与 git 原始格式一致）。
@@ -41,9 +41,13 @@ function autoGrow(): void {
   const el = boxRef.value
   if (!el) return
   el.style.height = 'auto'
-  el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT)}px`
+  const full = el.scrollHeight
+  el.style.height = `${Math.min(full, MAX_HEIGHT)}px`
+  // 只有内容真的超过上限才出现滚动条；否则高度取整的那 1px 会让滚动条常显。
+  el.style.overflowY = full > MAX_HEIGHT + 1 ? 'auto' : 'hidden'
 }
-watch(message, () => nextTick(autoGrow), { immediate: true })
+watch(message, () => void nextTick(autoGrow), { immediate: true })
+onMounted(autoGrow)
 
 function submit(): void {
   if (!canSubmit.value || props.busy) return
@@ -87,7 +91,7 @@ defineExpose({
         v-model="message"
         rows="1"
         spellcheck="false"
-        class="w-full resize-none overflow-y-auto rounded-md border bg-[var(--ec-canvas-inset)] py-1.5 pl-2.5 pr-9 text-xs leading-5 text-[var(--ec-fg)] outline-none placeholder:text-[var(--ec-fg-muted)] focus:border-[var(--ec-accent)]"
+        class="commit-input w-full resize-none overflow-y-hidden rounded-md border bg-[var(--ec-canvas-inset)] py-1.5 pl-2.5 pr-9 text-xs leading-5 text-[var(--ec-fg)] outline-none placeholder:text-[var(--ec-fg-muted)] focus:border-[var(--ec-accent)]"
         :class="longTitle ? 'border-[var(--ec-attention,#f5a524)]' : 'border-[var(--ec-border)]'"
         placeholder="提交信息（首行标题，另起一行写正文）"
         @keydown="onKeydown"
@@ -175,3 +179,17 @@ defineExpose({
     </p>
   </div>
 </template>
+
+<style scoped>
+/* 只有超过 6 行、内容真的溢出时才露出细滚动条 */
+.commit-input::-webkit-scrollbar {
+  width: 6px;
+}
+.commit-input::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--ec-fg-muted) 45%, transparent);
+}
+.commit-input::-webkit-scrollbar-track {
+  background: transparent;
+}
+</style>

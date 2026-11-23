@@ -30,6 +30,7 @@ function toggle(): void {
     role="switch"
     :aria-checked="value"
     :aria-label="ariaLabel"
+    :title="ariaLabel || undefined"
     :disabled="disabled"
     @click="toggle"
   >

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useTodoStore } from '@/stores/todoStore'
 import { useTerminalStore } from '@/stores/terminalStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { useRunStore, type RunRecord } from '@/stores/runStore'
 import { setPendingTodoOpen } from '@/lib/todoReminder'
 import { setPendingTerminalOpen } from '@/lib/pendingTerminal'
 import type { TerminalSessionInfo } from '@shared/terminal'
@@ -23,10 +24,11 @@ import { formatDue, todoTitleFromNote, type TodoItem } from '@shared/todo'
 const terminalStore = useTerminalStore()
 const todoStore = useTodoStore()
 const spaces = useWorkspaceStore()
+const runStore = useRunStore()
 const route = useRoute()
 const router = useRouter()
 
-const expanded = ref<'terminal' | 'todo' | null>(null)
+const expanded = ref<'terminal' | 'todo' | 'run' | null>(null)
 
 const DOCK_POS_KEY = 'everycode.dock.pos'
 const dockRef = ref<HTMLElement | null>(null)
@@ -139,12 +141,32 @@ const todoPreview = computed<TodoItem[]>(() =>
 
 const currentWorkspaceId = computed(() => routeWorkspaceId(route.query.workspaceId))
 
+/** 有小坞提示的会话：正在跑的排前面，跑完的排后面。 */
+const conversationRuns = computed<RunRecord[]>(() =>
+  Object.values(runStore.runs)
+    .slice()
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'running' ? -1 : 1
+      return (b.finishedAt || b.startedAt) - (a.finishedAt || a.startedAt)
+    })
+)
+
+const conversationCount = computed(() => conversationRuns.value.length)
+/** 面板里最多列 6 条，多了靠滚动看。 */
+const conversationPreview = computed(() => conversationRuns.value.slice(0, 6))
+
+function runLabel(record: RunRecord): string {
+  if (record.status === 'running') return '正在执行'
+  if (record.status === 'failed') return record.error || '执行失败'
+  return '已跑完'
+}
+
 function dirName(cwd: string): string {
   const trimmed = cwd.replace(/[\\/]+$/, '')
   return trimmed.split(/[\\/]/).pop() || cwd
 }
 
-function toggle(kind: 'terminal' | 'todo'): void {
+function toggle(kind: 'terminal' | 'todo' | 'run'): void {
   // 刚拖完的那一下不当作点击。
   if (Date.now() < suppressClickUntil) return
   expanded.value = expanded.value === kind ? null : kind
@@ -187,9 +209,10 @@ async function openTodo(item: TodoItem): Promise<void> {
 }
 
 /** 全部结束/全部完成后自动收起面板，别留一个空壳。 */
-watch([terminalCount, todoCount], () => {
+watch([terminalCount, todoCount, conversationCount], () => {
   if (expanded.value === 'terminal' && terminalCount.value === 0) expanded.value = null
   if (expanded.value === 'todo' && todoCount.value === 0) expanded.value = null
+  if (expanded.value === 'run' && conversationCount.value === 0) expanded.value = null
 })
 
 /**
@@ -211,6 +234,26 @@ async function openTerminal(session: TerminalSessionInfo): Promise<void> {
   }
   setPendingTerminalOpen(detail)
   void router.push({ name: 'chat', query: { workspaceId: String(targetId) } })
+}
+
+/**
+ * 点小坞里的会话：跳回那次对话。
+ * 目录可能属于别的项目，先把当前目录切过去，再带着 conversation 参数进对话页；
+ * 在同一个项目里就只是换一条会话，不会重挂载对话页。
+ */
+async function openConversationRun(record: RunRecord): Promise<void> {
+  if (Date.now() < suppressClickUntil) return
+  expanded.value = null
+  const targetId = await workspaceIdForDir(record.workspace)
+  if (!targetId) return
+  // 跳过去就算看过这条提示，绿点/红点顺手清掉；正在跑的保留 loading。
+  if (record.status !== 'running') runStore.acknowledge(record.conversationId)
+  if (record.workspace) spaces.setCurrentDirectory(targetId, record.workspace)
+  const query: Record<string, string> = {
+    workspaceId: String(targetId),
+    conversation: String(record.conversationId)
+  }
+  void router.push({ name: 'chat', query })
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -243,14 +286,42 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    v-if="terminalCount > 0 || todoCount > 0"
+    v-if="terminalCount > 0 || todoCount > 0 || conversationCount > 0"
     ref="dockRef"
-    class="dock"
+    class="dock window-no-drag"
     :style="dockStyle"
     role="status"
   >
     <div v-show="expanded" class="dock__panel">
-      <template v-if="expanded === 'terminal'">
+      <template v-if="expanded === 'run'">
+        <header class="dock__head">
+          <span>会话 · {{ conversationCount }}</span>
+        </header>
+        <ul class="dock__list">
+          <li v-for="record in conversationPreview" :key="record.conversationId" class="dock__row">
+            <button
+              type="button"
+              class="dock__todo"
+              :title="`跳回会话 ${record.conversationId}`"
+              @click="openConversationRun(record)"
+            >
+              <span
+                class="dock__dot"
+                :class="{
+                  'dock__dot--run': record.status === 'running',
+                  'dock__dot--fail': record.status === 'failed'
+                }"
+              />
+              <span class="dock__title">{{ runLabel(record) }}</span>
+              <span class="dock__sub" :title="record.workspace">{{
+                dirName(record.workspace) || '默认目录'
+              }}</span>
+            </button>
+          </li>
+        </ul>
+      </template>
+
+      <template v-else-if="expanded === 'terminal'">
         <header class="dock__head">
           <span>后台终端 · {{ terminalCount }}</span>
           <button type="button" class="dock__link" @click="terminalStore.killAll()">
@@ -304,7 +375,22 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
-    <div class="dock__chips" title="拖动可以移动这块胶囊" @pointerdown="onPointerDown">
+    <div
+      class="dock__chips window-no-drag"
+      title="拖动可以移动这块胶囊"
+      @pointerdown="onPointerDown"
+    >
+      <button
+        v-if="conversationCount > 0"
+        type="button"
+        class="dock__chip"
+        :class="{ 'dock__chip--active': expanded === 'run' }"
+        title="查看正在执行和刚跑完的会话"
+        @click="toggle('run')"
+      >
+        <span class="dock__dot dock__dot--run" />
+        对话 {{ conversationCount }}
+      </button>
       <button
         v-if="terminalCount > 0"
         type="button"
@@ -423,6 +509,28 @@ onBeforeUnmount(() => {
 
 .dock__dot--todo {
   background: var(--ec-accent, #4c8dff);
+}
+
+.dock__dot--fail {
+  background: var(--ec-danger, #d1242f);
+  animation: none;
+}
+
+.dock__dot--run {
+  background: var(--ec-success, #3ba55d);
+  animation: dock-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes dock-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .dock__title {

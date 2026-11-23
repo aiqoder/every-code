@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 const props = defineProps<{
   name: string
@@ -7,6 +7,16 @@ const props = defineProps<{
 }>()
 
 const palette = ['#3557f5', '#0a7a56', '#c2410c', '#6d5bd0', '#e11d48', '#0e7490']
+
+/** 头像地址失效时退回首字母，别把裂图摆在界面上。 */
+const failed = ref(false)
+watch(
+  () => props.image,
+  () => {
+    failed.value = false
+  }
+)
+const showImage = computed(() => Boolean(props.image) && !failed.value)
 
 const initial = computed(() => {
   const text = props.name.trim()
@@ -21,7 +31,7 @@ const color = computed(() => {
 </script>
 
 <template>
-  <img v-if="image" :src="image" alt="" class="ui-avatar" />
+  <img v-if="showImage" :src="image" alt="" class="ui-avatar" @error="failed = true" />
   <span v-else class="ui-avatar fallback" :style="{ background: color }">{{ initial }}</span>
 </template>
 

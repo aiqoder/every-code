@@ -13,10 +13,11 @@ export function agentLabel(agents: AgentItem[], agentId: string): string {
   return hit?.name || DEFAULT_AGENT_LABEL
 }
 
-/** 服务端标记的默认智能体；没有标记时用列表第一项。 */
+/** 服务端标记的默认智能体；没标记时按服务端口径取第一个全局智能体，再兜底列表第一项。 */
 export function defaultAgentId(agents: AgentItem[]): string {
-  const fallback = agents.find((item) => item.isDefault && item.agentId)
-  return fallback?.agentId || agents.find((item) => item.agentId)?.agentId || ''
+  const marked = agents.find((item) => item.isDefault && item.agentId)
+  const global = agents.find((item) => item.isGlobal && item.agentId)
+  return marked?.agentId || global?.agentId || agents.find((item) => item.agentId)?.agentId || ''
 }
 
 export interface AgentItem {

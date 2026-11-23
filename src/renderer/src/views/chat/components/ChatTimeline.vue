@@ -3,6 +3,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import type { EditorLineRef } from '@shared/editor'
 import type { QuestionAnswerPayload, TimelineItem, ToolTimelineItem } from '../types'
 import AskQuestionCard from './AskQuestionCard.vue'
+import ChatInput from './ChatInput.vue'
+import SkillSlashMenu from './SkillSlashMenu.vue'
 import ChevronIcon from './ChevronIcon.vue'
 import MarkdownBody from './MarkdownBody.vue'
 import ReasoningBlock from './ReasoningBlock.vue'
@@ -16,6 +18,8 @@ import {
   stripFencedCode,
   type MessageSegment
 } from '../messageChips'
+import type { SkillOption } from '../skillSlash'
+import { useSkillSlash } from '../useSkillSlash'
 
 const props = withDefaults(
   defineProps<{
@@ -23,8 +27,10 @@ const props = withDefaults(
     sending: boolean
     /** 当前助手可用的技能名，用来把发出的 `/技能名` 也画成胶囊 */
     skillNames?: string[]
+    /** 技能详情，编辑消息时「/」菜单靠它过滤展示 */
+    skills?: SkillOption[]
   }>(),
-  { skillNames: () => [] }
+  { skillNames: () => [], skills: () => [] }
 )
 
 const emit = defineEmits<{
@@ -32,6 +38,8 @@ const emit = defineEmits<{
   editSend: [messageId: number, text: string]
   /** 已发送消息里的代码引用被点击：跳回编辑器 */
   'open-ref': [ref: EditorLineRef]
+  /** 编辑时「/」菜单刚打开：让上层刷新一次技能绑定 */
+  'refresh-skills': []
 }>()
 
 /** 用户消息按「文本 / 代码引用 / 技能」切片，发出去之后保持和输入框一样的胶囊形态；围栏代码块只在气泡里回显胶囊，不回显原始代码。 */
@@ -43,7 +51,22 @@ const openTools = ref<Record<string, boolean>>({})
 const copiedId = ref('')
 const editingId = ref('')
 const draft = ref('')
-const editorRef = ref<HTMLTextAreaElement | HTMLTextAreaElement[] | null>(null)
+const editorRef = ref<InstanceType<typeof ChatInput> | null>(null)
+
+/**
+ * 编辑旧消息的「/」选技能：和主输入框共用同一套状态机，
+ * 但只列技能，不混 /git、/edit 这类会切换页面的快捷功能。
+ */
+const slash = useSkillSlash({
+  skills: () => props.skills,
+  text: () => draft.value,
+  setText: (value) => {
+    draft.value = value
+  },
+  area: () => editorRef.value,
+  quickActions: () => false,
+  onOpen: () => emit('refresh-skills')
+})
 
 watch(
   () => props.items,
@@ -68,14 +91,12 @@ async function startEdit(item: Extract<TimelineItem, { kind: 'user' }>): Promise
   editingId.value = item.id
   draft.value = item.text
   await nextTick()
-  const editor = Array.isArray(editorRef.value) ? editorRef.value[0] : editorRef.value
-  editor?.focus()
-  const length = editor?.value.length ?? 0
-  editor?.setSelectionRange(length, length)
+  editorRef.value?.focusAt(draft.value.length)
 }
 
 function cancelEdit(): void {
   editingId.value = ''
+  slash.close()
 }
 
 function submitEdit(item: Extract<TimelineItem, { kind: 'user' }>): void {
@@ -83,18 +104,31 @@ function submitEdit(item: Extract<TimelineItem, { kind: 'user' }>): void {
   const messageId = serverMessageId(item.id)
   if (!text || !messageId || props.sending) return
   editingId.value = ''
+  slash.close()
   emit('editSend', messageId, text)
 }
 
 function onEditKeydown(event: KeyboardEvent, item: Extract<TimelineItem, { kind: 'user' }>): void {
-  if (event.key === 'Enter' && !event.shiftKey) {
-    event.preventDefault()
-    submitEdit(item)
-  }
+  // 中文输入法里回车是确认候选词：组合中的按键一律不当作发送。
+  if (event.isComposing || event.keyCode === 229) return
+  if (slash.handleKeys(event)) return
   if (event.key === 'Escape') {
     event.preventDefault()
     cancelEdit()
+    return
   }
+  if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+    event.preventDefault()
+    submitEdit(item)
+  }
+}
+
+function onEditInput(_value: string, caret: number): void {
+  slash.track(caret)
+}
+
+function onEditCaret(caret: number): void {
+  slash.track(caret)
 }
 
 async function copyMessage(id: string, text: string): Promise<void> {
@@ -333,37 +367,57 @@ function assistantStreaming(index: number): boolean {
           >
             <form
               v-if="editingId === row.item.id"
-              class="w-full rounded-2xl border border-[var(--ec-field-border)] bg-[var(--ec-field)] px-3 pt-2 pb-2 focus-within:border-[var(--ec-accent)]"
+              class="relative w-full rounded-2xl border border-[var(--ec-field-border)] bg-[var(--ec-field)] px-3 pt-2 pb-2 focus-within:border-[var(--ec-accent)]"
               @submit.prevent="submitEdit(row.item)"
             >
-              <textarea
+              <SkillSlashMenu
+                v-if="slash.open.value"
+                :items="slash.items.value"
+                :active="slash.active.value"
+                :skill-total="slash.skillTotal.value"
+                @pick="slash.pick"
+                @hover="slash.setActive"
+              />
+              <ChatInput
                 ref="editorRef"
                 v-model="draft"
-                rows="3"
-                class="w-full resize-none border-0 bg-transparent text-sm leading-6 text-[var(--ec-fg)] outline-none"
+                :rows="3"
+                :skill-names="skillNames"
+                class="select-text"
+                placeholder="编辑消息，输入 / 可插入技能"
                 aria-label="编辑消息"
                 @keydown="onEditKeydown($event, row.item)"
+                @input="onEditInput"
+                @caret="onEditCaret"
+                @open-ref="(ref) => emit('open-ref', ref)"
+                @focus="slash.refresh()"
+                @blur="slash.close()"
               />
-              <div class="mt-1 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  class="rounded-md px-2 py-1 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
-                  @click="cancelEdit"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  class="rounded-full px-3 py-1 text-xs disabled:cursor-default"
-                  :class="
-                    draft.trim()
-                      ? 'bg-[var(--ec-accent)] text-[var(--ec-on-accent)] hover:bg-[var(--accent-hover)]'
-                      : 'bg-[color-mix(in_srgb,var(--ec-fg)_12%,transparent)] text-[var(--ec-fg-muted)]'
-                  "
-                  :disabled="!draft.trim() || sending"
-                >
-                  发送
-                </button>
+              <div class="mt-1 flex items-center justify-between gap-2">
+                <span class="text-[11px] text-[var(--ec-fg-muted)]">
+                  Enter 发送 · Shift+Enter 换行
+                </span>
+                <div class="flex items-center gap-2">
+                  <button
+                    type="button"
+                    class="rounded-md px-2 py-1 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
+                    @click="cancelEdit"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    class="rounded-full px-3 py-1 text-xs disabled:cursor-default"
+                    :class="
+                      draft.trim()
+                        ? 'bg-[var(--ec-accent)] text-[var(--ec-on-accent)] hover:bg-[var(--accent-hover)]'
+                        : 'bg-[color-mix(in_srgb,var(--ec-fg)_12%,transparent)] text-[var(--ec-fg-muted)]'
+                    "
+                    :disabled="!draft.trim() || sending"
+                  >
+                    发送
+                  </button>
+                </div>
               </div>
             </form>
             <div v-else class="group flex max-w-full flex-col items-end">

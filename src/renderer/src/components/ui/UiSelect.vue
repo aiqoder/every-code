@@ -106,7 +106,14 @@ function onClear(): void {
         />
       </svg>
     </button>
-    <button v-if="showClear" type="button" class="clear" aria-label="清除" @click="onClear">
+    <button
+      v-if="showClear"
+      type="button"
+      class="clear"
+      aria-label="清除"
+      title="清除已选内容"
+      @click="onClear"
+    >
       <svg viewBox="0 0 16 16" aria-hidden="true">
         <path
           d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"

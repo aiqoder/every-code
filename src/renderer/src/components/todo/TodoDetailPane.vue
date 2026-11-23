@@ -228,7 +228,13 @@ function refLabel(ref: TodoRef): string {
               class="flex items-center gap-1 rounded-md bg-[var(--ec-canvas-inset)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ec-fg-muted)]"
             >
               {{ refLabel(todoRef) }}
-              <button type="button" class="hover:text-[var(--ec-danger)]" @click="removeRef(index)">
+              <button
+                type="button"
+                class="hover:text-[var(--ec-danger)]"
+                title="移除这个关联"
+                aria-label="移除这个关联"
+                @click="removeRef(index)"
+              >
                 ×
               </button>
             </span>

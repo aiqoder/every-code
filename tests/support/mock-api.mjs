@@ -96,6 +96,8 @@ export function createMockApi() {
         description: '只在服务器上',
         systemPrompt: '',
         avatar: '',
+        // 管理员在后台设置的默认项：未指定智能体时服务端用它。
+        isDefault: true,
         maxSteps: 10,
         version: '1.0.0',
         tools: [],
@@ -318,7 +320,9 @@ export function createMockApi() {
         id: item.id,
         agentId: item.agentId,
         name: item.name,
-        description: item.description
+        description: item.description,
+        avatar: item.avatar || '',
+        isDefault: item.isDefault === true
       }))
       return send(res, { list })
     }

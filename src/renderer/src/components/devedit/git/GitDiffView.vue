@@ -54,19 +54,18 @@ function signOf(type: GitDiffHunk['lines'][number]['type']): string {
 <template>
   <section class="flex min-h-0 flex-col">
     <header class="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--ec-border)] px-3">
-      <span class="min-w-0 truncate font-mono text-xs" :title="diff?.rel">{{
+      <span class="min-w-0 flex-1 truncate font-mono text-xs" :title="diff?.rel">{{
         diff?.rel || ''
       }}</span>
-      <span v-if="total.added" class="text-[11px] text-[var(--ec-success,#30a46c)]"
+      <span v-if="total.added" class="shrink-0 text-[11px] text-[var(--ec-success,#30a46c)]"
         >+{{ total.added }}</span
       >
-      <span v-if="total.deleted" class="text-[11px] text-[var(--ec-danger,#e5484d)]"
+      <span v-if="total.deleted" class="shrink-0 text-[11px] text-[var(--ec-danger,#e5484d)]"
         >−{{ total.deleted }}</span
       >
-      <span class="flex-1" />
       <button
         type="button"
-        class="rounded-md border border-[var(--ec-border)] px-2 py-1 text-[11px] text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]"
+        class="shrink-0 whitespace-nowrap rounded-md border border-[var(--ec-border)] px-2 py-1 text-[11px] text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]"
         @click="emit('toggle-side')"
       >
         {{ staged ? '看工作区' : '看已暂存' }}
@@ -74,7 +73,7 @@ function signOf(type: GitDiffHunk['lines'][number]['type']): string {
       <button
         v-if="!staged && canStage"
         type="button"
-        class="rounded-md border border-[var(--ec-border)] px-2 py-1 text-[11px] hover:border-[var(--ec-accent)] hover:text-[var(--ec-accent)]"
+        class="shrink-0 whitespace-nowrap rounded-md border border-[var(--ec-border)] px-2 py-1 text-[11px] hover:border-[var(--ec-accent)] hover:text-[var(--ec-accent)]"
         @click="emit('stage')"
       >
         暂存此文件
@@ -82,7 +81,7 @@ function signOf(type: GitDiffHunk['lines'][number]['type']): string {
       <button
         v-else-if="staged"
         type="button"
-        class="rounded-md border border-[var(--ec-border)] px-2 py-1 text-[11px] hover:border-[var(--ec-accent)] hover:text-[var(--ec-accent)]"
+        class="shrink-0 whitespace-nowrap rounded-md border border-[var(--ec-border)] px-2 py-1 text-[11px] hover:border-[var(--ec-accent)] hover:text-[var(--ec-accent)]"
         @click="emit('unstage')"
       >
         取消暂存

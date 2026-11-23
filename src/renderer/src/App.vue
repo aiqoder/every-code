@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import FeedbackHost from '@/components/ui/FeedbackHost.vue'
+import TooltipLayer from '@/components/ui/TooltipLayer.vue'
 import UpdateNotifier from '@/components/UpdateNotifier.vue'
 import NetworkErrorDialog from '@/components/NetworkErrorDialog.vue'
 import BackgroundDock from '@/components/BackgroundDock.vue'
@@ -15,5 +16,6 @@ useThemeStore()
     <NetworkErrorDialog />
     <BackgroundDock />
     <FeedbackHost />
+    <TooltipLayer />
   </div>
 </template>

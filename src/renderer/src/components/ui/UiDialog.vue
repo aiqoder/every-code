@@ -148,6 +148,7 @@ onBeforeUnmount(release)
             type="button"
             class="close"
             aria-label="关闭"
+            title="关闭（Esc）"
             @click="requestClose"
           >
             ×

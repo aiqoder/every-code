@@ -1,17 +1,35 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 
-defineProps<{
+const props = defineProps<{
   content: string
   live: boolean
 }>()
 
 const open = ref(true)
+const bodyRef = ref<HTMLDivElement | null>(null)
+
+/** 思考过程是边写边看的：新内容进来时把视口跟到最底部。 */
+function stickToBottom(): void {
+  const el = bodyRef.value
+  if (!el) return
+  el.scrollTop = el.scrollHeight
+}
+
+watch(
+  () => props.content,
+  () => void nextTick(stickToBottom)
+)
+
+watch(open, (value) => {
+  if (value) void nextTick(stickToBottom)
+})
 
 function onToggle(event: Event): void {
   const el = event.currentTarget
   if (!(el instanceof HTMLDetailsElement)) return
   open.value = el.open
+  if (el.open) void nextTick(stickToBottom)
 }
 </script>
 
@@ -32,7 +50,8 @@ function onToggle(event: Event): void {
       <span>思考中…</span>
     </summary>
     <div
-      class="max-h-40 overflow-auto px-3 pb-2 text-xs leading-5 whitespace-pre-wrap text-[var(--ec-fg-muted)] select-text"
+      ref="bodyRef"
+      class="max-h-40 overflow-y-auto px-3 pb-2 text-xs leading-5 whitespace-pre-wrap text-[var(--ec-fg-muted)] select-text [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {{ content }}
     </div>

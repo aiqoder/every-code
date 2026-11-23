@@ -86,6 +86,7 @@ function onSubmit(): void {
           :aria-expanded="historyOpen"
           aria-haspopup="listbox"
           aria-label="选择曾经用过的接口地址"
+          title="展开历史接口地址"
           @mousedown.prevent
           @click="toggleHistory"
         >

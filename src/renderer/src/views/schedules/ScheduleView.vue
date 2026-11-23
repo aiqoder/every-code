@@ -599,6 +599,7 @@ function openRunConversation(run: ScheduleRun): void {
               class="border-l border-white/30 px-2 py-1 text-sm hover:bg-white/15 disabled:opacity-50"
               :disabled="spaceMissing || !workspaceId"
               aria-label="更多创建方式"
+              title="更多创建方式"
             >
               ▾
             </button>

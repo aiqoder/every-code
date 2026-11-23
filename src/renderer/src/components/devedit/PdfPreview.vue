@@ -162,9 +162,9 @@ onBeforeUnmount(() => {
         下一页
       </button>
       <span class="mx-1 h-px w-4 bg-[var(--ec-border)]" />
-      <button type="button" class="preview-btn" @click="zoomBy(-0.2)">−</button>
+      <button type="button" class="preview-btn" title="缩小" @click="zoomBy(-0.2)">−</button>
       <span class="w-10 text-center text-[var(--ec-fg-muted)]">{{ Math.round(zoom * 100) }}%</span>
-      <button type="button" class="preview-btn" @click="zoomBy(0.2)">+</button>
+      <button type="button" class="preview-btn" title="放大" @click="zoomBy(0.2)">+</button>
     </div>
 
     <div ref="container" class="flex min-h-0 flex-1 justify-center overflow-auto p-4">

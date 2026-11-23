@@ -596,36 +596,7 @@ li:last-child .rail {
   outline-offset: 2px;
 }
 
-/* 悬停提示：只做展示，不接收鼠标。 */
-[data-tip]::after {
-  content: attr(data-tip);
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 50%;
-  z-index: 4000;
-  padding: 4px 8px;
-  border: 1px solid var(--ec-border);
-  border-radius: 6px;
-  background: var(--ec-canvas-subtle);
-  box-shadow: var(--shadow);
-  color: var(--ec-fg);
-  font-size: var(--ec-text-meta);
-  line-height: 1.3;
-  white-space: nowrap;
-  opacity: 0;
-  transform: translate(-50%, -2px);
-  pointer-events: none;
-  transition:
-    opacity 0.12s,
-    transform 0.12s;
-}
-
-[data-tip]:hover::after,
-[data-tip]:focus-visible::after {
-  opacity: 1;
-  transform: translate(-50%, 0);
-  transition-delay: 0.3s;
-}
+/* 悬停名称统一由全局 TooltipLayer 展示（见 components/ui/TooltipLayer.vue）。 */
 
 .bar[aria-busy='true'] {
   display: inline-flex;

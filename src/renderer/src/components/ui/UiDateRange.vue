@@ -225,6 +225,7 @@ function formatYmd(date: Date): string {
       type="button"
       class="clear"
       aria-label="清除有效期"
+      title="清除已选的起止日期"
       @click="clear"
     >
       <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -248,7 +249,13 @@ function formatYmd(date: Date): string {
         :style="popStyle"
       >
         <div class="head">
-          <button type="button" class="nav" aria-label="上个月" @click="shiftMonth(-1)">
+          <button
+            type="button"
+            class="nav"
+            aria-label="上个月"
+            title="上个月"
+            @click="shiftMonth(-1)"
+          >
             <svg viewBox="0 0 16 16" aria-hidden="true">
               <path
                 d="M10 3.5 5.5 8 10 12.5"
@@ -261,7 +268,13 @@ function formatYmd(date: Date): string {
             </svg>
           </button>
           <div class="title">{{ viewYear }}年{{ viewMonth + 1 }}月</div>
-          <button type="button" class="nav" aria-label="下个月" @click="shiftMonth(1)">
+          <button
+            type="button"
+            class="nav"
+            aria-label="下个月"
+            title="下个月"
+            @click="shiftMonth(1)"
+          >
             <svg viewBox="0 0 16 16" aria-hidden="true">
               <path
                 d="M6 3.5 10.5 8 6 12.5"

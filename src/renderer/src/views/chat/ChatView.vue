@@ -8,7 +8,7 @@ import {
   type AgentItem,
   type ModelItem
 } from '@/api/catalog'
-import { answerQuestion, streamChat } from '@/api/chat'
+import { answerQuestion } from '@/api/chat'
 import { getAgent } from '@/api/agents'
 import type { SkillOption } from './skillSlash'
 import { syncInstalledPackages } from '@/views/agents/syncInstalled'
@@ -21,15 +21,16 @@ import {
   listConversations,
   type Conversation
 } from '@/api/conversations'
-import { clientSocketOpened, retainClientSocket, type SocketStatus } from '@/lib/clientSocket'
+import { retainClientSocket, type SocketStatus } from '@/lib/clientSocket'
 
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { useChatRunStore } from '@/stores/chatRunStore'
 import { routeWorkspaceId } from '@/api/workspaces'
 import { useDialog, useMessage } from '@/components/ui/feedback'
 import WorkspaceDialog from '@/components/WorkspaceDialog.vue'
 import { finishScheduledRun, takePendingRun } from '@/views/schedules/runner'
-import { applyChatEvent, messagesToTimeline } from './applyEvent'
+import { messagesToTimeline } from './applyEvent'
 import ChatComposer from './components/ChatComposer.vue'
 import ChatTimeline from './components/ChatTimeline.vue'
 import ConversationSidebar from './components/ConversationSidebar.vue'
@@ -48,7 +49,7 @@ import type { TodoRef } from '@shared/todo'
 import { folderLabel } from '@/lib/workspaceLabel'
 import { contextHeader, inlineContexts, mergeContextBlocks } from '@shared/editorSearch'
 import type { EditorContextBlock, EditorLineRef } from '@shared/editor'
-import { nextId, type QuestionAnswerPayload, type TimelineItem } from './types'
+import type { QuestionAnswerPayload, TimelineItem } from './types'
 
 const session = useSessionStore()
 const spaces = useWorkspaceStore()
@@ -63,7 +64,61 @@ const agentSkills = ref<SkillOption[]>([])
 const skillsCache = new Map<number, SkillOption[]>()
 const conversations = ref<Conversation[]>([])
 const activeId = ref<number | null>(null)
-const agentId = ref(localStorage.getItem('everycode.agentId') || '')
+/**
+ * 当前会话使用的智能体。留空表示交给服务端默认项：
+ * 新会话不再继承上一个会话的选择，避免所有会话共用一个值。
+ */
+const agentId = ref('')
+
+/** 会话 → 智能体标识。服务端会话不保存智能体，这里按会话分别记住，切换时不串台。 */
+const CONVERSATION_AGENT_KEY = 'everycode.conversationAgentId'
+
+/** 按账号与接口地址隔离：不同服务端/账号的会话 id 会重复，不能共用一份映射。 */
+function conversationAgentStorageKey(): string {
+  return `${CONVERSATION_AGENT_KEY}:${session.apiBase}:${session.clientId}`
+}
+
+function readConversationAgentIds(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(conversationAgentStorageKey())
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, string> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'string' && value.trim()) out[key] = value.trim()
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+const conversationAgentIds = ref<Record<string, string>>(readConversationAgentIds())
+
+/** 记下某个会话选用的智能体；空值表示回到服务端默认项。 */
+function rememberConversationAgent(id: number | null, value: string): void {
+  if (!id) return
+  const key = String(id)
+  const next = { ...conversationAgentIds.value }
+  if (value.trim()) next[key] = value.trim()
+  else delete next[key]
+  conversationAgentIds.value = next
+  localStorage.setItem(conversationAgentStorageKey(), JSON.stringify(next))
+}
+
+/** 会话应使用的智能体：本会话记录过就用（已失效则回落默认），没记录时交给服务端默认项。 */
+function agentForConversation(id: number | null): string {
+  const stored = id ? conversationAgentIds.value[String(id)] || '' : ''
+  return stored ? usableAgentId(stored, agents.value) : ''
+}
+
+/** 输入框里选了智能体：记住到当前会话（新会话等落库后在发送时再记）。 */
+function onAgentSelect(value: string): void {
+  agentId.value = value
+  rememberConversationAgent(activeId.value, value)
+}
+
 const modelId = ref<number | null>(numberOrNull(localStorage.getItem('everycode.modelId')))
 const workspace = ref('')
 const defaultWorkspace = ref('')
@@ -77,13 +132,94 @@ const workspaceDialogName = ref('')
 const renameTarget = ref<Conversation | null>(null)
 const renameOpen = ref(false)
 const renaming = ref(false)
-const timeline = ref<TimelineItem[]>([])
-const sending = ref(false)
+const chatRuns = useChatRunStore()
+const runStore = useRunStore()
+/** 只有在还没拿到会话 id（正在建会话）时才用它兜住输入框，拿到 id 后一律看该会话自己的运行状态 */
+const starting = ref(false)
+/** 时间轴由运行中心持有：切走会话、切走项目都不会把流打断 */
+const timeline = computed(() => (activeId.value ? chatRuns.itemsOf(activeId.value) : []))
+/**
+ * 只有「当前这个会话正在跑」才置灰输入框。
+ * starting 是整个发送过程的标志，不代表别的会话在跑：必须带上「还没建出会话」这个条件，
+ * 否则发完消息顺手切到别的会话，那边也会被当成生成中。
+ */
+const sending = computed(
+  () => (starting.value && !activeId.value) || runStore.statusOf(activeId.value) === 'running'
+)
+/** 当前会话最近一次运行的失败提示，点掉侧栏提示后一起消失 */
+const runError = computed(() => {
+  const record = runStore.recordOf(activeId.value)
+  // 用户自己点停止不算失败，别弹红条。
+  if (!record || record.status !== 'failed' || record.error === '已停止') return ''
+  return record.error
+})
 const errorText = ref('')
 const socketStatus = ref<SocketStatus>('idle')
 const scroller = ref<HTMLElement | null>(null)
 const composerSeed = ref('')
 const composerSeedKey = ref(0)
+/** 每个目录的输入草稿：切页面、切会话、切目录回来都能接着写。 */
+const DRAFT_KEY = 'everycode.chatDraft'
+
+function draftStorageKey(dir: string): string {
+  return `${DRAFT_KEY}:${session.apiBase}:${session.clientId}:${dir}`
+}
+
+function readDraft(dir: string): string {
+  if (!dir) return ''
+  try {
+    return localStorage.getItem(draftStorageKey(dir)) || ''
+  } catch {
+    return ''
+  }
+}
+
+function writeDraft(dir: string, text: string): void {
+  if (!dir) return
+  try {
+    const key = draftStorageKey(dir)
+    if (text.trim()) localStorage.setItem(key, text)
+    else localStorage.removeItem(key)
+  } catch {
+    /* 本地存储不可用时只影响草稿记忆，不影响对话 */
+  }
+}
+
+/** 把目录的草稿填回输入框；空草稿也填，免得把上一个目录的内容带过来。 */
+function restoreDraft(dir: string): void {
+  if (!dir) return
+  composerSeed.value = readDraft(dir)
+  composerSeedKey.value += 1
+}
+
+function onDraftChange(text: string): void {
+  writeDraft(workspace.value, text)
+}
+
+/** 前置条件不满足时把内容放回输入框，别把用户刚打的字吞掉。 */
+function restoreComposer(text: string): void {
+  composerSeed.value = text
+  composerSeedKey.value += 1
+}
+
+/** 当前会话的待发送队列。 */
+const queuedMessages = computed(() => chatRuns.queueOf(activeId.value))
+
+function removeQueued(itemId: number): void {
+  if (activeId.value) chatRuns.dropQueued(activeId.value, itemId)
+}
+
+/** 点排队消息：撤出队列，收回输入框继续编辑。 */
+function pullQueued(item: { id: number; content: string }): void {
+  composerSeed.value = item.content
+  composerSeedKey.value += 1
+  removeQueued(item.id)
+}
+
+// 切换目录（或重新进页面）时把该目录的草稿填回去；同目录里切会话不动，草稿本来还在。
+watch(workspace, (next, prev) => {
+  if (next !== prev) restoreDraft(next)
+})
 /** 编辑器选中区域带过来的代码片段，发送时按输入框里的引用筛选后编译。 */
 const composerContexts = ref<EditorContextBlock[]>([])
 const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null)
@@ -99,7 +235,6 @@ const terminalOpen = ref(false)
 const terminalOpenSessionId = ref('')
 const todoStore = useTodoStore()
 const terminalStore = useTerminalStore()
-const runStore = useRunStore()
 const devDirLabel = computed(() =>
   folderLabel(workspace.value, defaultWorkspace.value, workspaceNames.value[workspace.value] || '')
 )
@@ -290,14 +425,11 @@ function onDevAddContext(blocks: EditorContextBlock[]): void {
 }
 
 let releaseSocket: (() => void) | null = null
-let abort: AbortController | null = null
 const isChat = computed(() => route.name === 'chat')
 const workspaceId = computed(() => routeWorkspaceId(route.query.workspaceId))
 const spaceReady = ref(false)
 let disposed = false
 let bootGeneration = 0
-/** 接手的是后台还在跑的会话（不是本组件发起的），跑完要自己刷新一次消息。 */
-let adoptedRunId: number | null = null
 
 /** 空间下的全部会话（归属以服务端 workspaceId 为准）。 */
 const spaceConversations = computed(() =>
@@ -330,7 +462,10 @@ const recentWorkspaces = computed(() => {
   return list.slice(0, 5)
 })
 
-watch(agentId, (value) => localStorage.setItem('everycode.agentId', value))
+// 全局键只记录「最近一次选择」，给智能体页、定时任务当默认值；会话自己的选择另存。
+watch(agentId, (value) => {
+  if (value) localStorage.setItem('everycode.agentId', value)
+})
 watch(modelId, (value) => {
   if (value) localStorage.setItem('everycode.modelId', String(value))
 })
@@ -409,15 +544,17 @@ watch(
   () => [session.apiBase, session.apiKey],
   () => {
     bootGeneration += 1
-    abort?.abort()
-    abort = null
-    sending.value = false
+    // 换账号：所有运行都属于旧身份，直接清掉，别让旧流回写到新会话。
+    chatRuns.reset()
+    starting.value = false
     releaseSocket?.()
     releaseSocket = null
     spaceReady.value = false
     agents.value = []
     models.value = []
     conversations.value = []
+    // 换账号/换服务端：会话 id 会重复，记忆换一份。
+    conversationAgentIds.value = readConversationAgentIds()
     startNew()
     if (session.loggedIn) {
       void initialize()
@@ -481,7 +618,7 @@ onUnmounted(() => {
   window.removeEventListener('everycode:open-terminal', onExternalTerminalOpen)
   releaseTodoReminder?.()
   releaseTodoReminder = null
-  abort?.abort()
+  // 运行不跟着页面走：切空间/切页签时流继续跑，回来还能接上。
 })
 
 watch(
@@ -526,7 +663,8 @@ async function boot(generation: number): Promise<void> {
     errorText.value = err instanceof Error ? err.message : '同步智能体失败'
   }
   if (disposed || generation !== bootGeneration) return
-  agentId.value = usableAgentId(agentId.value, agents.value)
+  // 进页面时按当前会话恢复；此时还没打开会话，就保持在默认项上。
+  agentId.value = agentForConversation(activeId.value)
   if (!modelId.value && modelList[0]) modelId.value = modelList[0].id
   if (typeof route.query.conversation !== 'string' && route.query.new !== '1') {
     const first = currentConversations.value[0]
@@ -560,7 +698,7 @@ async function applyIntent(): Promise<void> {
   if (runId) await resumeScheduledRun(runId)
 }
 
-/** 接手定时任务的手动运行，把任务提示词发进会话并实时展示过程。 */
+/** 接手定时任务的手动运行：流交给运行中心，页面切走也不会中断结算。 */
 async function resumeScheduledRun(runId: string): Promise<void> {
   const manual = takePendingRun(runId)
   if (!manual) return
@@ -572,81 +710,44 @@ async function resumeScheduledRun(runId: string): Promise<void> {
   }
   activeId.value = manual.conversationId
   agentId.value = task.agentId
+  rememberConversationAgent(manual.conversationId, task.agentId)
   if (task.modelId) modelId.value = task.modelId
-  const controller = manual.controller
-  abort = controller
-  sending.value = true
-  const generation = bootGeneration
   errorText.value = ''
-  timeline.value.push({ kind: 'user', id: nextId('user'), text: task.prompt })
-  await stickToBottom()
-  let streamError = ''
   let asked = false
-  try {
-    if (disposed || generation !== bootGeneration || controller.signal.aborted) {
-      throw new DOMException('已停止', 'AbortError')
+  const outcome = await chatRuns.start({
+    conversationId: manual.conversationId,
+    workspace: workspace.value,
+    prompt: task.prompt,
+    content: task.prompt,
+    agentId: task.agentId,
+    controller: manual.controller,
+    onEvent: (event) => {
+      if (event.type === 'ask_question') asked = true
     }
-    await clientSocketOpened()
-    if (controller.signal.aborted) throw new DOMException('已停止', 'AbortError')
-    await streamChat(
-      manual.conversationId,
-      { content: task.prompt, agentId: task.agentId, clientId: session.clientId },
-      (event) => {
-        if (disposed || generation !== bootGeneration || controller.signal.aborted) return
-        if (event.type === 'error') streamError = event.error || event.text || '执行失败'
-        if (event.type === 'ask_question') asked = true
-        timeline.value = applyChatEvent(timeline.value, event)
-        void stickToBottom()
-      },
-      controller.signal
-    )
-    if (disposed || generation !== bootGeneration) return
-    const detail = await getConversation(manual.conversationId).catch(() => null)
-    if (disposed || generation !== bootGeneration) return
-    if (detail) timeline.value = messagesToTimeline(detail.messages)
-    if (streamError) throw new Error(streamError)
-    const summary = detail?.messages
-      ? [...detail.messages].reverse().find((item) => item.role === 'assistant' && item.content)
-          ?.content || ''
-      : ''
-    if (asked) {
-      await finishScheduledRun(manual, {
-        status: 'waiting',
-        summary: summary || '任务里有需要确认的问题'
-      })
-    } else {
-      await finishScheduledRun(manual, { status: 'success', summary: summary || '任务已完成' })
-    }
-  } catch (err) {
-    if (disposed || generation !== bootGeneration) return
-    if (asked) {
-      await finishScheduledRun(manual, { status: 'waiting', summary: '任务里有需要确认的问题' })
-    } else if (err instanceof DOMException && err.name === 'AbortError') {
-      await finishScheduledRun(manual, { status: 'failed', error: '已停止' })
-      if (!disposed && generation === bootGeneration) {
-        timeline.value.push({ kind: 'note', id: nextId('stop'), text: '已停止', tone: 'info' })
-      }
-    } else {
-      const text = err instanceof Error ? err.message : '执行失败'
-      await finishScheduledRun(manual, { status: 'failed', error: text })
-      if (!disposed && generation === bootGeneration) errorText.value = text
-    }
-  } finally {
-    if (abort === controller) {
-      sending.value = false
-      abort = null
-    }
-    if (!disposed && generation === bootGeneration) await stickToBottom()
+  })
+  if (asked) {
+    await finishScheduledRun(manual, {
+      status: 'waiting',
+      summary: outcome.summary || '任务里有需要确认的问题'
+    })
+    return
   }
+  if (outcome.ok) {
+    await finishScheduledRun(manual, {
+      status: 'success',
+      summary: outcome.summary || '任务已完成'
+    })
+    return
+  }
+  await finishScheduledRun(manual, { status: 'failed', error: outcome.error || '执行失败' })
 }
 
+/** 切会话不再被「正在跑」挡住：运行在 store 里，切走只是换个视图。 */
 async function selectConversation(id: number): Promise<void> {
-  if (sending.value) return
   await openConversation(id)
 }
 
 async function createConversationFromNav(workspacePath = ''): Promise<void> {
-  if (sending.value) return
   const next = workspacePath.trim()
   if (window.api?.loop) {
     // 未指定目录时落到空间当前目录；指定了目录且与当前不同时切换
@@ -664,6 +765,8 @@ async function createConversationFromNav(workspacePath = ''): Promise<void> {
 
 async function openConversation(id: number): Promise<void> {
   const generation = bootGeneration
+  // 上一个会话的发送失败提示不要跟着带过来，切会话重新开始。
+  errorText.value = ''
   try {
     const detail = await getConversation(id)
     if (disposed || generation !== bootGeneration) return
@@ -671,7 +774,12 @@ async function openConversation(id: number): Promise<void> {
       throw new Error('此对话不属于当前工作空间，请从对应空间打开')
     }
     activeId.value = id
-    timeline.value = messagesToTimeline(detail.messages)
+    // 恢复这条会话自己的智能体；没记录过的回落到服务端默认项。
+    agentId.value = agentForConversation(id)
+    // 主动打开这条会话就算看过提示了：绿点/红点顺手清掉（正在跑的还留着 loading）。
+    if (runStore.statusOf(id) !== 'running') runStore.acknowledge(id)
+    // 这个会话正在后台跑：保留实时时间轴，别用服务端快照把它盖回去。
+    chatRuns.hydrate(id, messagesToTimeline(detail.messages))
     if (detail.workspace && window.api?.loop) {
       // 打开会话时切到它所在的目录；目录始终属于当前空间。
       const path = await window.api.loop.setWorkspace(detail.workspace)
@@ -759,9 +867,12 @@ async function selectDirectory(path: string): Promise<void> {
   }
 }
 
-/** 目录栏点击：切目录并清空当前会话视图。 */
+/**
+ * 目录栏点击：切目录并清空当前会话视图。
+ * 不挡「当前会话正在跑」：运行在 chatRunStore 里，切目录只是换个视图，
+ * 后台的流继续跑，回来还能在会话列表里点开。
+ */
 async function onSelectDirectory(path: string): Promise<void> {
-  if (sending.value) return
   const before = directoryKey(workspace.value)
   await selectDirectory(path)
   if (directoryKey(workspace.value) === before) return
@@ -805,7 +916,8 @@ async function onDropDirectory(path: string): Promise<void> {
 
 function startNew(): void {
   activeId.value = null
-  timeline.value = []
+  // 新对话从服务端默认智能体开始，不沿用上一个会话的选择。
+  agentId.value = ''
   errorText.value = ''
 }
 
@@ -830,7 +942,7 @@ async function editAndSend(messageId: number, text: string): Promise<void> {
   try {
     const detail = await revertConversation(conversationId, messageId)
     if (disposed || generation !== bootGeneration || activeId.value !== conversationId) return
-    timeline.value = messagesToTimeline(detail.messages)
+    chatRuns.setItems(conversationId, messagesToTimeline(detail.messages))
   } catch (err) {
     if (disposed || generation !== bootGeneration) return
     errorText.value = err instanceof Error ? err.message : '回退消息失败'
@@ -850,6 +962,8 @@ async function removeConversation(id: number): Promise<void> {
     onPositiveClick: async () => {
       await deleteConversation(id)
       conversations.value = conversations.value.filter((item) => item.id !== id)
+      // 删掉会话就顺手中止它的后台运行，别留下跑向已删除会话的流。
+      chatRuns.forget(id)
       if (activeId.value === id) startNew()
     }
   })
@@ -935,54 +1049,37 @@ async function onWorkspaceCreated(entry: { path: string }): Promise<void> {
 
 /** 输入框目录菜单：回到默认目录（仍属于当前空间）。 */
 async function clearWorkspace(): Promise<void> {
-  if (sending.value) return
   await onSelectDirectory(directoryKey(defaultWorkspace.value))
 }
 
 /** 输入框目录菜单切换目录；目录始终属于当前空间。 */
 async function changeWorkspace(path: string): Promise<void> {
-  if (sending.value) return
   await onSelectDirectory(path)
 }
 
-async function readChatStream(
-  conversationId: number,
-  body: Parameters<typeof streamChat>[1]
-): Promise<string> {
-  let streamError = ''
-  const generation = bootGeneration
-  const signal = abort?.signal
-  if (!signal) throw new Error('发送已中断')
-  await streamChat(
-    conversationId,
-    body,
-    (event) => {
-      if (disposed || generation !== bootGeneration || signal.aborted) return
-      if (event.type === 'error') streamError = event.error || event.text || '模型没有返回内容'
-      timeline.value = applyChatEvent(timeline.value, event)
-      void stickToBottom()
-    },
-    signal
-  )
-  return streamError
-}
-
 async function send(text: string): Promise<void> {
-  if (sending.value) return
+  // 还在建会话：没有会话 id，没地方排队，先把内容放回输入框。
+  if (starting.value && !activeId.value) {
+    restoreComposer(text)
+    return
+  }
   // 只发送输入框里仍然保留的引用；用户删掉 `path:行号` 后对应代码块不再混进消息。
   const contexts = composerContexts.value.filter((block) => text.includes(contextHeader(block)))
   if (!text && contexts.length === 0) return
   if (!spaceReady.value || !workspaceId.value) {
     errorText.value = '请先在主窗口打开一个工作空间'
+    restoreComposer(text)
     return
   }
   errorText.value = ''
   if (!modelId.value) {
     errorText.value = '先选择一个模型'
+    restoreComposer(text)
     return
   }
   if (!workspace.value) {
     errorText.value = '先选择工作目录'
+    restoreComposer(text)
     return
   }
   // 引用头就地展开成代码块：消息里每条引用只出现一次，不会和草稿里的胶囊重复
@@ -990,14 +1087,29 @@ async function send(text: string): Promise<void> {
   const title = text ? text.slice(0, 24) : `查看 ${contexts[0]?.name || '代码'}`
   const generation = bootGeneration
   const selectedSpace = workspaceId.value
-  const controller = new AbortController()
-  abort = controller
-  sending.value = true
-  composerContexts.value = []
-  timeline.value.push({ kind: 'user', id: nextId('user'), text: content })
-  await stickToBottom()
+
+  // 当前会话还在生成，或队里已有积压：排到队尾，按顺序发，不打断正在跑的那一轮。
+  if (activeId.value) {
+    const conversationId = activeId.value
+    const running = runStore.statusOf(conversationId) === 'running'
+    const queued = chatRuns.queueOf(conversationId).length > 0
+    if (running || queued) {
+      chatRuns.enqueue(conversationId, {
+        content,
+        title,
+        workspace: workspace.value,
+        agentId: agentId.value
+      })
+      composerContexts.value = []
+      // 队列有积压但当前没在跑（上一轮失败/停止留下的）：先把队首发出去。
+      if (!running) chatRuns.drainQueue(conversationId)
+      await stickToBottom()
+      return
+    }
+  }
+
+  starting.value = true
   try {
-    if (disposed || generation !== bootGeneration || controller.signal.aborted) return
     if (!activeId.value) {
       const created = await createConversation({
         modelId: modelId.value,
@@ -1006,83 +1118,70 @@ async function send(text: string): Promise<void> {
         workspace: workspace.value,
         workspaceId: selectedSpace
       })
-      if (disposed || generation !== bootGeneration || controller.signal.aborted) return
+      if (disposed || generation !== bootGeneration) return
       conversations.value = [created, ...conversations.value]
       activeId.value = created.id
+      // 新会话落库后把刚才选的（或默认的）智能体记到这条会话名下。
+      rememberConversationAgent(created.id, agentId.value)
     }
-    const streamError = await readChatStream(activeId.value, {
+    const conversationId = activeId.value
+    composerContexts.value = []
+    // 流交给运行中心：切会话、切空间都不打断，侧栏按 runStore 显示 loading / 绿点。
+    const outcome = await chatRuns.start({
+      conversationId,
+      workspace: workspace.value,
+      prompt: content,
       content,
-      agentId: agentId.value,
-      clientId: session.clientId
+      agentId: agentId.value
     })
-    if (disposed || generation !== bootGeneration) return
-    const detail = await getConversation(activeId.value)
-    if (disposed || generation !== bootGeneration) return
-    timeline.value = messagesToTimeline(detail.messages)
-    if (streamError) errorText.value = streamError
-    const current = conversations.value.find((item) => item.id === activeId.value)
-    if (current && detail.title) current.title = detail.title
+    if (outcome.error && outcome.error !== '已停止') errorText.value = outcome.error
+    const current = conversations.value.find((item) => item.id === conversationId)
+    if (current && outcome.title) current.title = outcome.title
   } catch (err) {
     if (disposed || generation !== bootGeneration) return
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      timeline.value.push({ kind: 'note', id: nextId('stop'), text: '已停止', tone: 'info' })
-    } else {
-      errorText.value = err instanceof Error ? err.message : '发送失败'
-    }
+    errorText.value = err instanceof Error ? err.message : '发送失败'
   } finally {
-    if (abort === controller) {
-      sending.value = false
-      abort = null
-    }
-    await stickToBottom()
+    starting.value = false
+    if (!disposed && generation === bootGeneration) await stickToBottom()
   }
 }
 
+/** 停止当前会话的运行；后台别的会话不受影响。 */
 function stop(): void {
-  abort?.abort()
+  if (activeId.value) chatRuns.stop(activeId.value)
 }
 
 async function resumeWithAnswer(payload: QuestionAnswerPayload): Promise<void> {
   if (!modelId.value) throw new Error('先选择一个模型')
   if (!activeId.value) throw new Error('当前没有会话，无法提交')
+  if (sending.value) throw new Error('这个会话正在运行')
   const generation = bootGeneration
   const conversationId = activeId.value
-  const controller = new AbortController()
-  sending.value = true
-  abort = controller
-  try {
-    const streamError = await readChatStream(conversationId, {
-      agentId: agentId.value,
-      clientId: session.clientId,
-      toolResults: [
-        {
-          toolCallId: payload.toolCallId,
-          name: 'AskQuestion',
-          result: JSON.stringify({ answers: payload.answers })
-        }
-      ]
-    })
-    if (disposed || generation !== bootGeneration) return
-    if (streamError) errorText.value = streamError
-    const detail = await getConversation(conversationId)
-    if (disposed || generation !== bootGeneration) return
-    timeline.value = messagesToTimeline(detail.messages)
-    const answered = timeline.value.find(
+  const outcome = await chatRuns.start({
+    conversationId,
+    workspace: workspace.value,
+    content: '',
+    agentId: agentId.value,
+    toolResults: [
+      {
+        toolCallId: payload.toolCallId,
+        name: 'AskQuestion',
+        result: JSON.stringify({ answers: payload.answers })
+      }
+    ]
+  })
+  if (outcome.error && outcome.error !== '已停止') errorText.value = outcome.error
+  const current = conversations.value.find((item) => item.id === conversationId)
+  if (current && outcome.title) current.title = outcome.title
+  if (disposed || generation !== bootGeneration) return
+  const answered = chatRuns
+    .itemsOf(conversationId)
+    .find(
       (item): item is Extract<TimelineItem, { kind: 'tool' }> =>
         item.kind === 'tool' && item.id === payload.toolCallId
     )
-    if (answered?.question?.status === 'pending') {
-      answered.question.error = '答案没有写入这一轮'
-      return
-    }
-    const current = conversations.value.find((item) => item.id === activeId.value)
-    if (current && detail.title) current.title = detail.title
-  } finally {
-    if (abort === controller) {
-      sending.value = false
-      abort = null
-    }
-    if (!disposed && generation === bootGeneration) await stickToBottom()
+  if (answered?.question?.status === 'pending') {
+    answered.question.error = '答案没有写入这一轮'
   }
 }
 
@@ -1131,6 +1230,11 @@ async function onAnswerQuestion(payload: QuestionAnswerPayload): Promise<void> {
     }
   }
 }
+
+/** 时间轴有新内容（新消息 / 流式增量）就贴底，和原来跟着流滚的行为一致。 */
+watch(timeline, () => {
+  if (!disposed) void stickToBottom()
+})
 
 async function stickToBottom(): Promise<void> {
   await nextTick()
@@ -1277,27 +1381,64 @@ function numberOrNull(value: string | null): number | null {
         :open-session-id="terminalOpenSessionId"
       />
       <p
-        v-if="errorText"
+        v-if="errorText || runError"
         class="border-b border-[color-mix(in_srgb,var(--ec-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--ec-danger)_12%,transparent)] px-5 py-2 text-sm text-[var(--ec-danger)]"
       >
-        {{ errorText }}
+        {{ errorText || runError }}
       </p>
       <div ref="scroller" class="min-h-0 flex-1 overflow-auto">
         <ChatTimeline
           :items="timeline"
           :sending="sending"
           :skill-names="agentSkills.map((skill) => skill.name)"
+          :skills="agentSkills"
+          @refresh-skills="onRefreshSkills"
           @answer="onAnswerQuestion"
           @edit-send="editAndSend"
           @open-ref="openEditorAt"
         />
       </div>
+      <!-- 排队中的消息：当前这一轮没结束时先排着，跑完自动发 -->
+      <div v-if="queuedMessages.length" class="px-4 pt-2">
+        <div class="mx-auto flex max-w-3xl flex-col gap-1">
+          <div
+            v-for="item in queuedMessages"
+            :key="item.id"
+            class="flex items-center gap-2 rounded-lg border border-[var(--ec-field-border)] bg-[var(--ec-canvas-inset)] px-2.5 py-1.5 text-xs"
+          >
+            <span class="shrink-0 text-[var(--ec-fg-muted)]">待发送</span>
+            <button
+              type="button"
+              class="min-w-0 flex-1 truncate text-left text-[var(--ec-fg)]"
+              :title="`${item.content}\n\n点击收回输入框重新编辑`"
+              @click="pullQueued(item)"
+            >
+              {{ item.content }}
+            </button>
+            <button
+              type="button"
+              class="grid h-5 w-5 shrink-0 place-items-center rounded text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
+              title="移出队列"
+              aria-label="移出队列"
+              @click="removeQueued(item.id)"
+            >
+              <svg viewBox="0 0 16 16" class="h-3 w-3" fill="none" aria-hidden="true">
+                <path
+                  d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
       <ChatComposer
         ref="composerRef"
-        v-model:agent-id="agentId"
         v-model:model-id="modelId"
+        :agent-id="agentId"
         :agents="agents"
-        :agent-locked="activeId !== null || sending"
         :models="models"
         :sending="sending"
         :skills="agentSkills"
@@ -1309,6 +1450,8 @@ function numberOrNull(value: string | null): number | null {
         :default-workspace="defaultWorkspace"
         :workspace-names="workspaceNames"
         @send="send"
+        @draft-change="onDraftChange"
+        @update:agent-id="onAgentSelect"
         @stop="stop"
         @open-ref="openEditorAt"
         @quick-action="onQuickAction"
@@ -1326,10 +1469,12 @@ function numberOrNull(value: string | null): number | null {
       :workspace="workspace"
       :default-workspace="defaultWorkspace"
       :workspace-id="workspaceId"
+      :runs="runStore.runs"
       @select="selectConversation"
       @create="createConversationFromNav(workspace)"
       @rename="openRename"
       @remove="removeConversation"
+      @acknowledge="runStore.acknowledge"
     />
     <WorkspaceDialog
       v-model:show="workspaceDialogOpen"
