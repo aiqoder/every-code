@@ -1,12 +1,13 @@
-import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } from 'fs'
+import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'fs'
 import { dirname, extname, join, resolve, sep } from 'path'
+import type { EditorDirEntry } from '../../shared/editor'
 
 /**
  * 编辑器文件访问的公共底座：路径守卫、忽略目录、扩展名 → 类型/MIME。
  * 编辑器 IPC、预览协议、文件索引都从这里取同一套口径，避免三处各写一份。
  */
 
-/** 文件树、索引、搜索都跳过的目录：依赖、产物、缓存。 */
+/** 索引、搜索、符号表都剪枝的目录：依赖、产物、缓存，避免把大目录整个走一遍。 */
 export const IGNORED_DIRS = new Set([
   'node_modules',
   '.git',
@@ -49,6 +50,56 @@ export function inside(root: string, rel: string): string | null {
 /** 路径中是否含有忽略目录（索引整树时用来剪枝）。 */
 export function hasIgnoredSegment(rel: string): boolean {
   return rel.split('/').some((part) => IGNORED_DIRS.has(part))
+}
+
+/**
+ * 文件树里真正不列的项：依赖目录、虚拟环境、各类缓存和版本库，展开都没有意义。
+ * dist / out / build / target / coverage 这类构建产物刻意留在树里 —— 用户要能进产物目录
+ * 看文件，是否「不进提交」由 git 状态灰显提示，不用直接藏掉。
+ */
+export const TREE_HIDDEN_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.DS_Store',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.cache',
+  '.idea',
+  '.gradle',
+  '.pytest_cache',
+  '.mypy_cache'
+])
+
+/** 列出一个目录的直接子项（懒加载：只读当前层）。 */
+export function listDirEntries(root: string, rel: string, maxEntries = 2000): EditorDirEntry[] {
+  const target = inside(root, rel)
+  if (!target) throw new Error('路径越界或不存在')
+  if (!statSync(target).isDirectory()) throw new Error('不是目录')
+  const base = rel.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  const entries: EditorDirEntry[] = []
+  for (const item of readdirSync(target, { withFileTypes: true })) {
+    if (TREE_HIDDEN_DIRS.has(item.name) || item.isSymbolicLink()) continue
+    const isDir = item.isDirectory()
+    if (!isDir && !item.isFile()) continue
+    let size = 0
+    if (!isDir) {
+      try {
+        size = statSync(join(target, item.name)).size
+      } catch {
+        size = 0
+      }
+    }
+    entries.push({
+      name: item.name,
+      rel: base ? `${base}/${item.name}` : item.name,
+      dir: isDir,
+      size
+    })
+    if (entries.length >= maxEntries) break
+  }
+  entries.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1))
+  return entries
 }
 
 const KIND_BY_EXT: Record<string, string> = {

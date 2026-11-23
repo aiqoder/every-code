@@ -16,7 +16,10 @@ import type {
 import { useMessage } from '@/components/ui/feedback'
 import { useThemeStore } from '@/stores/themeStore'
 import { fileService } from '@/lib/fileService'
+import { gitService } from '@/lib/gitService'
 import { jumpToLine, pulseExtensions } from '@/lib/editorPulse'
+import { blameExtension, setBlameLines } from './git/blameExtension'
+import type { GitStatusResult } from '@shared/git'
 import PreviewPane from './PreviewPane.vue'
 import FileQuickOpen from './FileQuickOpen.vue'
 import FileIcon from './FileIcon.vue'
@@ -27,11 +30,21 @@ import FileIcon from './FileIcon.vue'
  * 文件访问统一经 lib/fileService：文本读写走 IPC，预览字节走 ecfile:// 协议。
  * 选中文本后，选区上方浮出「添加到对话」，按 `相对路径:起止行` 送出。
  */
-const props = defineProps<{ dir: string }>()
+const props = defineProps<{
+  dir: string
+  /** 顶栏搜索条是否展开（输入框在 DevOverlay 里，结果面板在这里） */
+  searchOpen: boolean
+  searchQuery: string
+  searchMode: 'file' | 'content'
+}>()
 
 const emit = defineEmits<{
   /** 选中的代码段，交给 ChatView 合并进输入框 */
   'add-context': [blocks: EditorContextBlock[]]
+  /** 快捷键请求打开顶栏搜索；'close' 表示结果面板要求收起 */
+  search: [mode: 'file' | 'content' | 'close']
+  /** 搜索面板选中一条结果 */
+  'quick-open': [rel: string, line?: number]
 }>()
 
 const message = useMessage()
@@ -89,8 +102,7 @@ const selectionLabel = computed(() => {
   return `${activeTab.value.rel}:${selectionRange.value.from}-${selectionRange.value.to}`
 })
 
-const quickOpen = ref(false)
-const quickMode = ref<'file' | 'content'>('file')
+const quickRef = ref<InstanceType<typeof FileQuickOpen> | null>(null)
 const candidates = ref<EditorSymbolDef[]>([])
 const candidateOpen = ref(false)
 
@@ -112,6 +124,47 @@ const flatRows = computed<Row[]>(() => {
   walk(rootEntries.value, 0)
   return rows
 })
+
+/**
+ * git 不认的路径（相对仓库根）：未跟踪 + 被 .gitignore 命中。
+ * 文件树里统一灰显，作为「这个文件不会进提交」的视觉提示。
+ */
+const gitStatus = ref<GitStatusResult | null>(null)
+const ignoredPaths = ref<string[]>([])
+
+const mutedRels = computed(() => {
+  const set = new Set<string>()
+  for (const file of gitStatus.value?.unstaged || []) {
+    if (file.kind === '?') set.add(file.rel.replace(/\/+$/, ''))
+  }
+  for (const rel of ignoredPaths.value) set.add(rel.replace(/\/+$/, ''))
+  return set
+})
+
+/** 自身未跟踪/被忽略，或位于某个未跟踪/被忽略目录内。 */
+function isUntracked(rel: string): boolean {
+  const norm = rel.replace(/\/+$/, '')
+  if (mutedRels.value.has(norm)) return true
+  const parts = norm.split('/')
+  for (let i = parts.length - 1; i > 0; i -= 1) {
+    if (mutedRels.value.has(parts.slice(0, i).join('/'))) return true
+  }
+  return false
+}
+
+async function refreshGitStatus(): Promise<void> {
+  if (!props.dir) {
+    gitStatus.value = null
+    ignoredPaths.value = []
+    return
+  }
+  const [status, ignored] = await Promise.all([
+    gitService.status(props.dir),
+    gitService.ignored(props.dir)
+  ])
+  gitStatus.value = status
+  ignoredPaths.value = ignored.paths
+}
 
 function ecTheme(): Extension {
   return EditorView.theme({
@@ -173,10 +226,34 @@ async function lookupDefinition(word: string, line: number): Promise<void> {
   message.info(`没找到「${word}」的定义`)
 }
 
+/** CodeMirror 自带面板（查找 / 替换 / 跳行、右键菜单等）的文案，全部译成中文。 */
+const ZH_PHRASES: Record<string, string> = {
+  Find: '查找',
+  Replace: '替换为',
+  next: '下一个',
+  previous: '上一个',
+  all: '全部选中',
+  'match case': '区分大小写',
+  regexp: '正则表达式',
+  'by word': '全词匹配',
+  replace: '替换',
+  'replace all': '全部替换',
+  close: '关闭',
+  'current match': '当前匹配',
+  'Go to line': '跳到指定行',
+  go: '跳转',
+  'on line': '位于第',
+  'replaced $ matches': '已替换 $ 处',
+  'replaced match on line $': '已替换第 $ 行的匹配'
+  // 面板上的 ⟳ / 折叠等图标按钮没有文字，不需要翻译。
+}
+
 function buildExtensions(): Extension[] {
   return [
     basicSetup,
+    EditorState.phrases.of(ZH_PHRASES),
     pulseExtensions(),
+    blameExtension(),
     themeComp.of(themeExtensions()),
     langComp.of([]),
     Prec.high(
@@ -289,6 +366,21 @@ function languageOf(name: string): string {
   return desc ? desc.name.toLowerCase() : ''
 }
 
+let blameTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 拉取当前文件逐行 blame，注入编辑器注解；文件切换后过期作废。 */
+async function refreshBlame(rel: string): Promise<void> {
+  if (activeRel.value !== rel) return
+  const res = await gitService.blame(props.dir, rel)
+  if (activeRel.value !== rel) return
+  setBlameLines(res.tracked ? res.lines : [], view)
+}
+
+function scheduleBlame(rel: string): void {
+  if (blameTimer) clearTimeout(blameTimer)
+  blameTimer = setTimeout(() => void refreshBlame(rel), 150)
+}
+
 function switchTo(tab: Tab): void {
   activeRel.value = tab.rel
   ensureView()
@@ -302,7 +394,12 @@ function switchTo(tab: Tab): void {
   )
   switching = false
   syncSelection(view.state)
-  if (tab.status === 'ok') void loadLanguage(tab.name)
+  if (tab.status === 'ok') {
+    void loadLanguage(tab.name)
+    scheduleBlame(tab.rel)
+  } else {
+    setBlameLines([], view)
+  }
 }
 
 function makeErrorTab(rel: string, name: string, error: string): Tab {
@@ -499,6 +596,7 @@ function closeTab(rel: string): void {
   }
   activeRel.value = ''
   selectionRange.value = null
+  setBlameLines([], view)
   if (view) {
     switching = true
     view.setState(EditorState.create({ doc: '', extensions: buildExtensions() }))
@@ -639,11 +737,6 @@ function hasDirty(): boolean {
   return tabs.value.some((t) => t.dirty)
 }
 
-function openQuick(mode: 'file' | 'content'): void {
-  quickMode.value = mode
-  quickOpen.value = true
-}
-
 function onGlobalKey(event: KeyboardEvent): void {
   if (event.key === 'Escape' && treeMenu.value) {
     // 先关菜单，别让外层的「Esc 收起编辑器」同时触发
@@ -657,18 +750,17 @@ function onGlobalKey(event: KeyboardEvent): void {
   const key = event.key.toLowerCase()
   if (key === 'p' && !event.shiftKey) {
     event.preventDefault()
-    openQuick('file')
+    emit('search', 'file')
     return
   }
   if (key === 'f' && event.shiftKey) {
     event.preventDefault()
-    openQuick('content')
+    emit('search', 'content')
   }
 }
 
 function onQuickOpen(rel: string, line?: number): void {
-  quickOpen.value = false
-  void openFile(rel, line ? { line } : undefined)
+  emit('quick-open', rel, line)
 }
 
 async function onOpenExternal(): Promise<void> {
@@ -695,6 +787,7 @@ watch(
     selectionRange.value = null
     void loadToken()
     void refreshTree()
+    void refreshGitStatus()
   }
 )
 
@@ -712,7 +805,10 @@ watch(
 onMounted(() => {
   ensureView()
   void loadToken()
-  if (props.dir) void refreshTree()
+  if (props.dir) {
+    void refreshTree()
+    void refreshGitStatus()
+  }
   window.addEventListener('keydown', onGlobalKey)
   window.addEventListener('click', closeTreeMenu)
   window.addEventListener('resize', closeTreeMenu)
@@ -721,6 +817,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (blameTimer) clearTimeout(blameTimer)
   window.removeEventListener('keydown', onGlobalKey)
   window.removeEventListener('click', closeTreeMenu)
   window.removeEventListener('resize', closeTreeMenu)
@@ -735,7 +832,13 @@ function focusEditor(): void {
   view?.focus()
 }
 
-defineExpose({ openFile, hasDirty, focusEditor })
+defineExpose({
+  openFile,
+  hasDirty,
+  focusEditor,
+  /** 把顶栏输入框的方向键 / Enter / Esc 转给结果面板 */
+  quickKey: (event: KeyboardEvent) => quickRef.value?.handleKey(event)
+})
 </script>
 
 <template>
@@ -751,24 +854,6 @@ defineExpose({ openFile, hasDirty, focusEditor })
         >
           {{ dir ? dir.split('/').pop() : '未选择目录' }}
         </span>
-        <button
-          type="button"
-          class="rounded p-1 text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
-          title="按文件名搜索（⌘/Ctrl+P）"
-          @click="openQuick('file')"
-        >
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-          >
-            <circle cx="11" cy="11" r="7" />
-            <path d="M20 20l-3.5-3.5" />
-          </svg>
-        </button>
         <button
           type="button"
           class="rounded p-1 text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
@@ -798,7 +883,9 @@ defineExpose({ openFile, hasDirty, focusEditor })
           :class="
             activeRel === row.entry.rel
               ? 'bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)] text-[var(--ec-accent)]'
-              : 'text-[var(--ec-fg)]'
+              : isUntracked(row.entry.rel)
+                ? 'text-[var(--ec-fg-muted)] opacity-55'
+                : 'text-[var(--ec-fg)]'
           "
           :style="{ paddingLeft: `${8 + row.depth * 14}px` }"
           :data-rel="row.entry.rel"
@@ -1062,12 +1149,14 @@ defineExpose({ openFile, hasDirty, focusEditor })
         <span>UTF-8</span>
       </div>
 
-      <!-- 快速搜索 -->
+      <!-- 快速搜索（输入框在 DevOverlay 顶栏，这里只出结果） -->
       <FileQuickOpen
-        :visible="quickOpen"
+        ref="quickRef"
+        :visible="searchOpen"
         :dir="dir"
-        :mode="quickMode"
-        @close="quickOpen = false"
+        :mode="searchMode"
+        :query="searchQuery"
+        @close="emit('search', 'close')"
         @open="onQuickOpen"
       />
 

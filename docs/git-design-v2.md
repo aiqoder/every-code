@@ -51,10 +51,11 @@
 | --- | --- | --- |
 | 变更 | status 分组（未暂存 / 已暂存 / 冲突 / 未跟踪）、文件级 stage / unstage / discard、hunk 级 stage（`git apply --cached`） | P0（hunk 为 P1） |
 | 提交 | 信息框、`commit -F -`（stdin 传信息，避开引号与换行）、amend、空提交、sign-off、hooks 输出原样回显 | P0 |
-| 分支 | 本地/远程列表、创建、切换、重命名、删除、设置上游、ahead/behind | P0 |
-| 远程 | fetch、pull（ff-only / merge / rebase 三策略）、push、`push -u`、`--force-with-lease` | P0 |
+| 分支 | 按工作区（worktree）分组的本地分支、创建（弹窗）、切换、重命名、删除、设置上游、ahead/behind | P0 |
+| 工作区 | `worktree list`，显示目录/占用分支，移除工作区、prune 清理失效登记；被占用的分支不提供删除入口 | P0 |
+| 远程 | fetch、pull（弹窗选择远端与分支 + ff-only / merge / rebase 三策略）、push、`push -u`、`--force-with-lease` | P0 |
 | 历史 | log 分页 + 拓扑图 + 提交详情（作者/父提交/文件统计）+ 提交 diff | P0（图 P1） |
-| 储藏 | save / list / apply / pop / drop / show | P1 |
+| 储藏 | save（默认 `--include-untracked`）/ list / apply / pop / drop，变更页顶部有一键「储藏改动」 | P1 |
 | 标签 | 轻量/附注、创建、删除、推送 | P1 |
 | 合并 / 变基 | merge（ff / no-ff / squash）、rebase、continue / abort / skip、冲突工作台 | P1 |
 | 撤销类 | reset（soft/mixed/hard）、revert、restore、cherry-pick | P2 |
@@ -211,4 +212,13 @@ git:progress     (event) → { phase, percent, text }
 - **交互式命令需要 TTY**：`add -p`、`rebase -i` 一律不用；hunk 走 `apply --cached` 补丁，交互变基走脚本化 `sequence.editor`。
 - **凭据**：不内嵌密码框，依赖 SSH agent 与系统 credential helper；HTTPS + 2FA 给「在浏览器完成授权」的提示。
 - **不做（首版）**：内置合并编辑器的行级手工编辑、LFS 指针处理、子模块嵌套状态、Git 图形化配置编辑器。
-- **AI 结合保持可选**：commit message 生成、diff 解释只作为按钮，不改变主流程；不把 git 数据默认发往服务端。
+- **AI 结合保持可选**：commit message 生成、diff 解释只作为按钮，且只在显式点击时把补丁发往服务端；不随仓库状态自动上传。
+
+## 9. 提交说明生成（后台配置智能体）
+
+- **入口**：提交框尾部图标按钮。只有点击才发请求，不点不传任何 diff。
+- **智能体**：不在代码里内置提示词。管理员在后台新建/复用一个全局智能体并写好系统提示词，客户端在「设置 - 通用 - 提交说明智能体」里选择；选过之后记在本地，每次生成用它的 `agentId`。没手动选时优先命中后台约定标识 `git-engineer`，都没有就提示去配置。生成不建会话、不落聊天消息。
+- **取哪部分改动**：暂存区非空时按暂存区（即将提交的内容）；暂存区为空时按工作区全部改动，未跟踪文件用 `--no-index` 补成「全新增」。逐文件复用已有 diff 解析，补丁总量上限 60k 字符，超出标记截断。
+- **服务端接口**：`POST /api/git/commit-message`。服务端按 `agentId` 取该智能体的系统提示词（找不到或提示词为空时直接报错，不静默兜底）；模型沿用客户端记录的 `everycode.modelId`，没传时取该账号可用列表里的第一个。
+- **输出清理**：去掉代码块围栏、引导语与首尾引号，只保留提交说明本身；正文里的行尾空白一并清掉。
+- **失败处理**：读取改动失败、暂存区与工作区都为空、服务端未更新（404）都直接提示，不静默回填半成品。

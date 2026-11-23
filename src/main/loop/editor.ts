@@ -1,5 +1,5 @@
 import { ipcMain, shell } from 'electron'
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'fs'
+import { readFileSync, statSync, writeFileSync } from 'fs'
 import type {
   EditorDirEntry,
   EditorFileRead,
@@ -7,7 +7,7 @@ import type {
   EditorSearchOptions,
   EditorStat
 } from '../../shared/editor'
-import { inside, IGNORED_DIRS, kindOf } from './editorFs'
+import { inside, kindOf, listDirEntries } from './editorFs'
 import { definitionOf, searchContent, searchFiles } from './editorIndex'
 import { ensureRootToken } from './editorProtocol'
 
@@ -22,34 +22,7 @@ const MAX_WRITE = 4 * 1024 * 1024
 const MAX_ENTRIES = 2000
 
 function listDir(root: string, rel: string): EditorDirEntry[] {
-  const target = inside(root, rel)
-  if (!target) throw new Error('路径越界或不存在')
-  const stat = statSync(target)
-  if (!stat.isDirectory()) throw new Error('不是目录')
-  const base = rel.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-  const entries: EditorDirEntry[] = []
-  for (const item of readdirSync(target, { withFileTypes: true })) {
-    if (IGNORED_DIRS.has(item.name) || item.isSymbolicLink()) continue
-    const isDir = item.isDirectory()
-    if (!isDir && !item.isFile()) continue
-    let size = 0
-    if (!isDir) {
-      try {
-        size = statSync(`${target}/${item.name}`).size
-      } catch {
-        size = 0
-      }
-    }
-    entries.push({
-      name: item.name,
-      rel: base ? `${base}/${item.name}` : item.name,
-      dir: isDir,
-      size
-    })
-    if (entries.length >= MAX_ENTRIES) break
-  }
-  entries.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1))
-  return entries
+  return listDirEntries(root, rel, MAX_ENTRIES)
 }
 
 function readFile(root: string, rel: string): EditorFileRead {

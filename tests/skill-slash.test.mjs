@@ -10,8 +10,10 @@
  */
 import {
   applySkillPick,
+  filterQuickActions,
   filterSkills,
-  findSlashToken
+  findSlashToken,
+  removeSlashToken
 } from '../src/renderer/src/views/chat/skillSlash.ts'
 
 let failed = 0
@@ -110,6 +112,36 @@ check('选中替换与光标落位', () => {
 check('替换后不再触发菜单', () => {
   const picked = applySkillPick('/ht', { start: 0, query: 'ht' }, 'html')
   eq(findSlashToken(picked.text, picked.caret), null, '光标在空格后')
+})
+
+check('快捷功能过滤', () => {
+  eq(
+    filterQuickActions('').map((a) => a.name),
+    ['git', 'edit'],
+    '空 query 列出 git 与 edit'
+  )
+  eq(
+    filterQuickActions('gi').map((a) => a.name),
+    ['git'],
+    '按名称过滤'
+  )
+  eq(
+    filterQuickActions('编辑器').map((a) => a.name),
+    ['edit'],
+    '按描述兜底'
+  )
+  eq(filterQuickActions('不存在').length, 0, '无命中')
+})
+
+check('快捷功能只删 token 不插文本', () => {
+  const token = findSlashToken('帮我 /git', 7)
+  const picked = removeSlashToken('帮我 /git', token)
+  eq(picked.text, '帮我 ', '去掉 /git')
+  eq(picked.caret, 3, '光标回到 token 起点')
+  const head = removeSlashToken('/ed', { start: 0, query: 'ed' })
+  eq(head.text, '', '顶格 token 删完为空')
+  eq(head.caret, 0, '光标在开头')
+  eq(findSlashToken(picked.text, picked.caret), null, '删完不再触发菜单')
 })
 
 if (failed) {

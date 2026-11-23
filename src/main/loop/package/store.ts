@@ -10,12 +10,6 @@ export interface PackageRecord {
   remoteId: number | null
   installedAt: string
   updatedAt: string
-  /**
-   * 用户在客户端勾选的服务端预定义工具，覆盖 manifest 的声明。
-   * undefined = 没改过，沿用 manifest（manifest 也没写就交服务端默认名单）；
-   * [] = 用户明确表示一个都不装。
-   */
-  predefinedTools?: string[]
 }
 
 /** 老索引里还带着 env 和 builtin，读一次就搬到 env 文件，之后索引里不再出现。 */
@@ -85,31 +79,6 @@ export function clearRecordEnv(id: string): PackageRecord {
   return next
 }
 
-/**
- * 保存用户勾选的预定义工具。传 undefined 表示恢复成「按 manifest / 服务端默认」。
- * 空数组要原样存下来，它和 undefined 语义不同。
- */
-export function setRecordPredefinedTools(id: string, names?: string[]): PackageRecord {
-  const record = findRecord(id)
-  if (!record) throw new Error('插件未安装')
-  const next: PackageRecord = { ...record, updatedAt: new Date().toISOString() }
-  if (names === undefined) {
-    delete next.predefinedTools
-  } else {
-    const seen = new Set<string>()
-    next.predefinedTools = names
-      .map((name) => String(name ?? '').trim())
-      .filter((name) => {
-        const key = name.toLowerCase()
-        if (!name || seen.has(key)) return false
-        seen.add(key)
-        return true
-      })
-  }
-  upsertRecord(next)
-  return next
-}
-
 export function setRecordRemoteId(id: string, remoteId: number): PackageRecord {
   const record = findRecord(id)
   if (!record) throw new Error('插件未安装')
@@ -151,11 +120,7 @@ function readIndex(): IndexFile {
       installedAt: typeof item.installedAt === 'string' ? item.installedAt : '',
       updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : ''
     }
-    // 选装名单要区分「没存过」和「存了空数组」，所以只在字段真实存在时带上。
-    const picked = (item as PackageRecord).predefinedTools
-    if (Array.isArray(picked)) {
-      record.predefinedTools = picked.filter((name): name is string => typeof name === 'string')
-    }
+    // 老索引里的 predefinedTools 直接丢弃：选装名单只由 manifest 声明。
     packages.push(record)
   }
   if (migrated) {

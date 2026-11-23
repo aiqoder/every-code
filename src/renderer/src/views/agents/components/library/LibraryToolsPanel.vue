@@ -11,16 +11,7 @@ import {
   type LibraryToolBody
 } from '@/api/library'
 import ToolFormDialog from './ToolFormDialog.vue'
-import {
-  EXECUTOR_LABELS,
-  ORIGIN_LABELS,
-  canEditTool,
-  countParams,
-  executorOf,
-  originOf,
-  readonlyToolTip,
-  toolWhere
-} from './rules'
+import { canEditTool, isPackageEntry, originOf, readonlyToolTip } from './rules'
 
 /**
  * 服务端工具库（当前账号自己的条目）。
@@ -29,6 +20,8 @@ import {
 
 const props = defineProps<{
   loggedIn: boolean
+  /** 能力中心触发一键重新同步时自增，面板据此重拉列表。 */
+  reloadToken?: number
 }>()
 
 const emit = defineEmits<{
@@ -44,40 +37,25 @@ const saving = ref(false)
 const tools = ref<LibraryTool[]>([])
 const keyword = ref('')
 
-type OriginFilter = 'all' | 'custom' | 'package'
-const originFilter = ref<OriginFilter>('all')
-
 const formOpen = ref(false)
 const editing = ref<LibraryTool | null>(null)
 
-/** 只展示当前账号自己的工具：预定义 / 全局条目留给服务端与后台。 */
+/**
+ * 只展示用户自己建的工具：管理员全局、服务端预定义、插件包同步的条目
+ * 都不进这个视角，避免用户在这里改到插件的东西。
+ */
 const ownTools = computed(() =>
-  tools.value.filter((item) => !item.isGlobal && originOf(item) !== 'predefined')
+  tools.value.filter(
+    (item) => !item.isGlobal && originOf(item) !== 'predefined' && !isPackageEntry(item)
+  )
 )
-
-const originCounts = computed(() => {
-  const counts: Record<OriginFilter, number> = {
-    all: ownTools.value.length,
-    custom: 0,
-    package: 0
-  }
-  for (const item of ownTools.value) {
-    const origin = originOf(item)
-    if (origin === 'custom' || origin === 'package') counts[origin] += 1
-  }
-  return counts
-})
 
 const filtered = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return ownTools.value.filter((item) => {
-    if (originFilter.value !== 'all' && originOf(item) !== originFilter.value) return false
-    if (!kw) return true
-    return [item.name, item.displayName, item.description, item.protocol, item.packageId]
-      .join('\n')
-      .toLowerCase()
-      .includes(kw)
-  })
+  if (!kw) return ownTools.value
+  return ownTools.value.filter((item) =>
+    [item.name, item.displayName, item.description].join('\n').toLowerCase().includes(kw)
+  )
 })
 
 const takenNames = computed(() =>
@@ -86,13 +64,21 @@ const takenNames = computed(() =>
     .map((item) => item.name.toLowerCase())
 )
 
-watch(ownTools, (list) => emit('count', list.length), { immediate: true })
+/** 列表加载后再上报：挂载瞬间 ownTools 必然是空数组，立即上报会把侧栏数字刷成 0。 */
+watch(ownTools, (list) => emit('count', list.length))
 
 watch(
   () => props.loggedIn,
   (loggedIn) => {
     if (loggedIn) void load()
     else tools.value = []
+  }
+)
+
+watch(
+  () => props.reloadToken,
+  () => {
+    if (props.loggedIn) void load()
   }
 )
 
@@ -171,12 +157,6 @@ function remove(tool: LibraryTool): void {
     }
   })
 }
-
-const FILTERS: { key: OriginFilter; label: string }[] = [
-  { key: 'all', label: '全部' },
-  { key: 'custom', label: '自建' },
-  { key: 'package', label: '插件包' }
-]
 </script>
 
 <template>
@@ -185,23 +165,6 @@ const FILTERS: { key: OriginFilter; label: string }[] = [
       class="window-drag flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--ec-border)] px-5 py-2.5"
     >
       <p class="min-w-0 flex-1 truncate text-sm font-medium">工具库</p>
-      <div class="flex shrink-0 overflow-hidden rounded-md border border-[var(--ec-border)]">
-        <button
-          v-for="item in FILTERS"
-          :key="item.key"
-          type="button"
-          class="px-2 py-1 text-xs"
-          :class="[
-            item.key !== 'all' ? 'border-l border-[var(--ec-border)]' : '',
-            originFilter === item.key
-              ? 'bg-[color-mix(in_srgb,var(--ec-accent)_16%,transparent)] text-[var(--ec-accent)]'
-              : 'text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]'
-          ]"
-          @click="originFilter = item.key"
-        >
-          {{ item.label }} {{ originCounts[item.key] }}
-        </button>
-      </div>
       <input
         v-model="keyword"
         type="search"
@@ -222,7 +185,7 @@ const FILTERS: { key: OriginFilter; label: string }[] = [
       <template v-else>
         <p class="mb-3 text-xs leading-5 text-[var(--ec-fg-muted)]">
           这里维护你自己创建的工具，智能体在服务端控制台绑定它们；客户端执行的工具需要 Every Buddy
-          在线才能运行。插件包带来的工具随插件同步，只读。
+          在线才能运行。插件包带来的工具随插件同步，不在这个视角展示。
         </p>
         <p v-if="loading" class="py-3 text-xs text-[var(--ec-fg-muted)]">正在加载工具库…</p>
         <p v-else-if="failed" class="py-3 text-xs text-[var(--ec-danger)]">
@@ -236,12 +199,7 @@ const FILTERS: { key: OriginFilter; label: string }[] = [
                 class="border-b border-[var(--ec-border)] text-left text-xs text-[var(--ec-fg-muted)]"
               >
                 <th class="py-2 pr-3 font-medium">名称</th>
-                <th class="py-2 pr-3 font-medium">来源</th>
-                <th class="py-2 pr-3 font-medium">执行方</th>
                 <th class="py-2 pr-3 font-medium">说明</th>
-                <th class="py-2 pr-3 font-medium">执行位置 / 来源包</th>
-                <th class="py-2 pr-3 text-center font-medium">参数</th>
-                <th class="py-2 pr-3 text-center font-medium">引用</th>
                 <th class="py-2 text-right font-medium">操作</th>
               </tr>
             </thead>
@@ -254,27 +212,11 @@ const FILTERS: { key: OriginFilter; label: string }[] = [
                 <td class="max-w-[180px] py-2 pr-3">
                   <span class="block truncate font-medium" :title="tool.name">{{ tool.name }}</span>
                 </td>
-                <td class="py-2 pr-3 text-xs text-[var(--ec-fg-muted)]">
-                  {{ ORIGIN_LABELS[originOf(tool)] || originOf(tool) }}
-                </td>
-                <td class="py-2 pr-3 text-xs text-[var(--ec-fg-muted)]">
-                  {{ EXECUTOR_LABELS[executorOf(tool)] || executorOf(tool) }}
-                </td>
                 <td class="max-w-[240px] py-2 pr-3">
                   <span class="line-clamp-2 text-xs leading-5 text-[var(--ec-fg-muted)]">
                     {{ tool.description || '—' }}
                   </span>
                 </td>
-                <td class="max-w-[200px] py-2 pr-3">
-                  <span
-                    class="block truncate font-mono text-xs text-[var(--ec-fg-muted)]"
-                    :title="toolWhere(tool)"
-                  >
-                    {{ toolWhere(tool) }}
-                  </span>
-                </td>
-                <td class="py-2 pr-3 text-center text-xs">{{ countParams(tool.parameters) }}</td>
-                <td class="py-2 pr-3 text-center text-xs">{{ tool.usedBy }}</td>
                 <td class="py-2 text-right whitespace-nowrap">
                   <template v-if="canEditTool(tool)">
                     <button

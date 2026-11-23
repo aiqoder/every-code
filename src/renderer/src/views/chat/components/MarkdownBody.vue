@@ -77,11 +77,13 @@ async function copyText(text: string): Promise<void> {
 }
 
 function markCopied(button: HTMLButtonElement): void {
-  button.textContent = '已复制'
   button.classList.add('is-copied')
+  button.setAttribute('aria-label', '已复制')
+  button.setAttribute('title', '已复制')
   window.setTimeout(() => {
-    button.textContent = '复制'
     button.classList.remove('is-copied')
+    button.setAttribute('aria-label', '复制')
+    button.setAttribute('title', '复制')
   }, 1500)
 }
 
@@ -240,20 +242,39 @@ async function onClick(event: MouseEvent): Promise<void> {
 }
 
 .ec-md :deep(.ec-md-copy) {
+  display: grid;
   flex-shrink: 0;
-  padding: 2px 8px;
-  border: 1px solid var(--ec-border);
-  border-radius: 999px;
-  background: var(--ec-skin);
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--ec-fg-muted);
-  font-size: var(--ec-text-meta);
   cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
 }
 
-.ec-md :deep(.ec-md-copy:hover),
+.ec-md :deep(.ec-md-code:hover .ec-md-copy),
+.ec-md :deep(.ec-md-copy:focus-visible),
 .ec-md :deep(.ec-md-copy.is-copied) {
+  opacity: 1;
+}
+
+.ec-md :deep(.ec-md-copy svg) {
+  width: 14px;
+  height: 14px;
+}
+
+.ec-md :deep(.ec-md-copy:hover) {
+  background: color-mix(in srgb, var(--ec-fg) 8%, transparent);
   color: var(--ec-fg);
-  border-color: var(--ec-accent);
+}
+
+.ec-md :deep(.ec-md-copy.is-copied) {
+  color: var(--ec-accent);
 }
 
 .ec-md :deep(.ec-md-code pre),

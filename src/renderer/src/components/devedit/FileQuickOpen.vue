@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { EditorContentHit, EditorFileHit } from '@shared/editor'
 import { fileService } from '@/lib/fileService'
 
 /**
- * 编辑器里的快速搜索浮层：⌘P 按文件名、⌘⇧F 按内容。
- * 排序和扫描都在主进程做，这里只负责输入、键盘选择和渲染前几十条结果。
+ * 编辑器快速搜索的结果面板。
+ *
+ * 输入框已经搬到 DevOverlay 的顶栏里，这里只渲染结果、处理键盘选择：
+ * 查询词和模式都由父组件传入，父组件把顶栏输入框的按键转发到 `handleKey`。
  */
 const props = defineProps<{
   visible: boolean
   dir: string
   mode: 'file' | 'content'
+  query: string
 }>()
 
 const emit = defineEmits<{
@@ -18,7 +21,6 @@ const emit = defineEmits<{
   open: [rel: string, line?: number]
 }>()
 
-const query = ref('')
 const files = ref<EditorFileHit[]>([])
 const matches = ref<EditorContentHit[]>([])
 const active = ref(0)
@@ -27,48 +29,37 @@ const errorText = ref('')
 const truncated = ref(false)
 const total = ref(0)
 const regex = ref(false)
-const inputRef = ref<HTMLInputElement | null>(null)
 
 let timer: ReturnType<typeof setTimeout> | null = null
 let seq = 0
 
 const isContent = computed(() => props.mode === 'content')
-const placeholder = computed(() =>
-  isContent.value ? '在目录里搜内容（至少 2 个字符）' : '按文件名搜索，支持路径和驼峰缩写'
-)
 
 const rows = computed(() => {
   if (isContent.value) return matches.value.length
   return files.value.length
 })
 
+/** 可见性 / 模式 / 查询词变化都重新搜：文件名防抖 80ms，内容 220ms。 */
 watch(
-  () => props.visible,
-  async (visible) => {
+  () => [props.visible, props.mode, props.query] as const,
+  ([visible, mode]) => {
     if (!visible) {
-      timer && clearTimeout(timer)
-      query.value = ''
+      if (timer) clearTimeout(timer)
       files.value = []
       matches.value = []
       errorText.value = ''
+      loading.value = false
       return
     }
     active.value = 0
-    await nextTick()
-    inputRef.value?.focus()
-    void search()
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => void search(), mode === 'content' ? 220 : 80)
   }
 )
 
-watch([query, regex], () => {
-  if (!props.visible) return
-  active.value = 0
-  if (timer) clearTimeout(timer)
-  timer = setTimeout(() => void search(), isContent.value ? 220 : 80)
-})
-
 async function search(): Promise<void> {
-  const text = query.value.trim()
+  const text = props.query.trim()
   const mine = ++seq
   errorText.value = ''
   truncated.value = false
@@ -78,6 +69,7 @@ async function search(): Promise<void> {
   }
   if (isContent.value && text.length < 2) {
     matches.value = []
+    total.value = 0
     return
   }
   loading.value = true
@@ -119,11 +111,11 @@ function move(delta: number): void {
   const count = rows.value
   if (count === 0) return
   active.value = (active.value + delta + count) % count
-  const el = document.querySelector('.ec-quick-row.active')
-  el?.scrollIntoView({ block: 'nearest' })
+  document.querySelector('.ec-quick-row.active')?.scrollIntoView({ block: 'nearest' })
 }
 
-function onKeydown(event: KeyboardEvent): void {
+/** 顶栏输入框把方向键 / Enter / Esc 转过来，这里只管列表导航。 */
+function handleKey(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'ArrowDown') {
     event.preventDefault()
@@ -186,42 +178,34 @@ function dirOfRel(rel: string): string {
 const contentRows = computed(() =>
   matches.value.map((item) => ({ ...item, parts: matchParts(item) }))
 )
+
+defineExpose({ handleKey, pick })
 </script>
 
 <template>
   <div
     v-if="visible"
-    class="absolute inset-x-3 top-3 z-40 mx-auto max-w-2xl overflow-hidden rounded-xl border border-[var(--ec-border)] bg-[var(--ec-canvas)] shadow-2xl"
+    class="absolute inset-x-3 top-9 z-40 mx-auto max-w-2xl overflow-hidden rounded-xl border border-[var(--ec-border)] bg-[var(--ec-canvas)] shadow-2xl"
   >
-    <div class="flex items-center gap-2 border-b border-[var(--ec-border)] px-3 py-2">
-      <span
-        class="rounded bg-[var(--ec-canvas-inset)] px-1.5 py-0.5 text-[11px] text-[var(--ec-fg-muted)]"
-      >
-        {{ isContent ? '内容' : '文件名' }}
-      </span>
-      <input
-        ref="inputRef"
-        v-model="query"
-        class="min-w-0 flex-1 bg-transparent text-sm text-[var(--ec-fg)] outline-none placeholder:text-[var(--ec-fg-muted)]"
-        :placeholder="placeholder"
-        spellcheck="false"
-        @keydown="onKeydown"
-      />
+    <div
+      class="flex items-center gap-2 border-b border-[var(--ec-border)] px-3 py-1.5 text-[11px] text-[var(--ec-fg-muted)]"
+    >
+      <span>{{ isContent ? '在工作区搜内容' : '按文件名搜索' }}</span>
       <button
         v-if="isContent"
         type="button"
-        class="rounded px-1.5 py-0.5 text-[11px]"
+        class="rounded px-1.5 py-0.5"
         :class="
           regex
             ? 'bg-[color-mix(in_srgb,var(--ec-accent)_16%,transparent)] text-[var(--ec-accent)]'
-            : 'text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)]'
+            : 'hover:bg-[var(--ec-canvas-inset)]'
         "
         title="按正则搜索"
         @click="regex = !regex"
       >
         .*
       </button>
-      <span class="text-[11px] text-[var(--ec-fg-muted)]">
+      <span class="ml-auto shrink-0">
         {{ loading ? '搜索中…' : truncated ? `${total}+` : total }}
       </span>
     </div>
@@ -250,7 +234,7 @@ const contentRows = computed(() =>
           class="ec-quick-row flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs"
           :class="{ active: index === active }"
           @mouseenter="active = index"
-          @click="pick(index)"
+          @mousedown.prevent="pick(index)"
         >
           <span class="min-w-0 flex-1 truncate">
             <span class="text-[var(--ec-fg-muted)]">{{ dirOfRel(item.rel) }}</span>
@@ -272,7 +256,7 @@ const contentRows = computed(() =>
           class="ec-quick-row flex w-full flex-col gap-0.5 px-3 py-1.5 text-left"
           :class="{ active: index === active }"
           @mouseenter="active = index"
-          @click="pick(index)"
+          @mousedown.prevent="pick(index)"
         >
           <span class="flex items-center gap-2 text-[11px] text-[var(--ec-fg-muted)]">
             <span class="truncate">{{ item.rel }}</span>

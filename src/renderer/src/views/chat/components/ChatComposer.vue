@@ -10,9 +10,13 @@ import type { EditorLineRef } from '@shared/editor'
 import { agentLabel, type AgentItem, type ModelItem } from '@/api/catalog'
 import {
   applySkillPick,
+  filterQuickActions,
   filterSkills,
   findSlashToken,
+  removeSlashToken,
+  type QuickAction,
   type SkillOption,
+  type SlashMenuItem,
   type SlashToken
 } from '../skillSlash'
 
@@ -44,6 +48,10 @@ const emit = defineEmits<{
   stop: []
   /** 点击输入框里的代码引用，交给 ChatView 跳到编辑器 */
   'open-ref': [ref: EditorLineRef]
+  /** 选中 /git、/edit 这类快捷功能：打开对应页面 */
+  'quick-action': [page: QuickAction['page']]
+  /** 菜单刚打开：让上层静默刷新当前智能体绑定的技能（服务端可能刚改过绑定） */
+  'refresh-skills': []
   changeWorkspace: [path: string]
   clearWorkspace: []
   createWorkspace: []
@@ -104,13 +112,27 @@ const slashDismissed = ref(false)
 /** 选中替换后、光标落位前，忽略 keyup 触发的重算，避免菜单闪回。 */
 const slashPicking = ref(false)
 
-const slashItems = computed<SkillOption[]>(() => {
+const slashItems = computed<SlashMenuItem[]>(() => {
   const token = slashToken.value
   if (!token || slashDismissed.value) return []
-  return filterSkills(props.skills || [], token.query)
+  const actions = filterQuickActions(token.query).map<SlashMenuItem>((item) => ({
+    kind: 'action',
+    name: item.name,
+    description: item.description,
+    page: item.page
+  }))
+  const skills = filterSkills(props.skills || [], token.query).map<SlashMenuItem>((item) => ({
+    kind: 'skill',
+    name: item.name,
+    description: item.description
+  }))
+  return [...actions, ...skills]
 })
 
 const skillNames = computed(() => (props.skills || []).map((skill) => skill.name))
+
+/** 当前智能体一共绑定了多少个技能；用来区分「没绑定」和「过滤没命中」。 */
+const skillTotal = computed(() => (props.skills || []).length)
 
 const slashOpen = computed(() => slashItems.value.length > 0)
 
@@ -137,6 +159,8 @@ function refreshSlash(): void {
   if (slashPicking.value) return
   const token = findSlashToken(draft.value, caret.value)
   const prev = slashToken.value
+  // 菜单从关闭变成打开：先让上层刷新一次技能绑定，避免刚在服务端绑好的技能看不到。
+  if (token && !prev) emit('refresh-skills')
   if (!token || !prev || token.start !== prev.start || token.query !== prev.query) {
     slashDismissed.value = false
     slashActive.value = 0
@@ -150,10 +174,24 @@ function moveSlashActive(delta: number): void {
   slashActive.value = (slashActive.value + delta + count) % count
 }
 
-function pickSkill(index: number): void {
+function pickSlash(index: number): void {
   const token = slashToken.value
   const item = slashItems.value[index]
   if (!token || !item) return
+  // 快捷功能不插文本：去掉刚输入的 /git，再让上层打开页面。
+  if (item.kind === 'action') {
+    const result = removeSlashToken(draft.value, token)
+    draft.value = result.text
+    slashToken.value = null
+    slashDismissed.value = false
+    slashPicking.value = true
+    void nextTick(() => {
+      areaRef.value?.setValue(result.text, result.caret)
+      slashPicking.value = false
+    })
+    if (item.page) emit('quick-action', item.page)
+    return
+  }
   const result = applySkillPick(draft.value, token, item.name)
   draft.value = result.text
   slashToken.value = null
@@ -183,7 +221,7 @@ function onKeydown(event: KeyboardEvent): void {
     }
     if (event.key === 'Enter' || event.key === 'Tab') {
       event.preventDefault()
-      pickSkill(slashActive.value)
+      pickSlash(slashActive.value)
       return
     }
     if (event.key === 'Escape') {
@@ -232,7 +270,8 @@ defineExpose({ insertText, focus })
         v-if="slashOpen"
         :items="slashItems"
         :active="slashActive"
-        @pick="pickSkill"
+        :skill-total="skillTotal"
+        @pick="pickSlash"
         @hover="(index) => (slashActive = index)"
       />
       <ChatInput
@@ -240,7 +279,7 @@ defineExpose({ insertText, focus })
         v-model="draft"
         :rows="2"
         :skill-names="skillNames"
-        placeholder="想干什么就告诉我？输入 / 选择技能"
+        placeholder="想干什么就告诉我？输入 / 打开快捷功能或选技能"
         class="select-text"
         @keydown="onKeydown"
         @input="onInput"

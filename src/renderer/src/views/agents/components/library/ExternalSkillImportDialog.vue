@@ -48,10 +48,21 @@ const allChecked = computed(
   () => entries.value.length > 0 && checkedList.value.length === entries.value.length
 )
 
+// 面板由父组件用 v-if 挂载，挂载时 show 已经是 true：
+// 只监听变化会错过首次打开，必须立即扫描一次。
 watch(
   () => props.show,
   (show) => {
     if (show) void load()
+  },
+  { immediate: true }
+)
+
+// 在同一面板里切换来源（claude ↔ opencode）时 show 不变，按 source 重新扫描。
+watch(
+  () => props.source,
+  () => {
+    if (props.show) void load()
   }
 )
 

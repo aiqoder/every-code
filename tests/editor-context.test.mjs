@@ -27,6 +27,11 @@ async function main() {
   try {
     await mkdir(join(root, 'src', 'utils'), { recursive: true })
     await mkdir(join(root, 'node_modules', 'ignored'), { recursive: true })
+    // 构建产物与版本库：产物要能在树里看见，node_modules / .git 不该出现。
+    await mkdir(join(root, 'dist'), { recursive: true })
+    await mkdir(join(root, '.git'), { recursive: true })
+    await writeFile(join(root, 'dist', 'index.html'), '<!doctype html>\n', 'utf8')
+    await writeFile(join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
     await writeFile(
       join(root, 'src', 'index.ts'),
       [
@@ -115,6 +120,24 @@ async function main() {
         check('绝对路径被拒绝', fs.inside(root, '/etc/passwd') === null)
         check('忽略目录被识别', fs.hasIgnoredSegment('node_modules/x/a.ts'))
         check('普通路径不算忽略', !fs.hasIgnoredSegment('src/index.ts'))
+
+        // 4.5 文件树列表：构建产物要显示，依赖/版本库要藏，路径守卫照旧生效。
+        const rootNames = fs.listDirEntries(root, '').map((entry) => entry.name)
+        check('dist 出现在文件树', rootNames.includes('dist'), rootNames.join(','))
+        check('普通目录正常显示', rootNames.includes('src'))
+        check('node_modules 不进行文件树', !rootNames.includes('node_modules'))
+        check('.git 不进行文件树', !rootNames.includes('.git'))
+        check(
+          'dist 展开后能看到产物文件',
+          fs.listDirEntries(root, 'dist').some((entry) => entry.name === 'index.html')
+        )
+        let rejected = null
+        try {
+          fs.listDirEntries(root, '../')
+        } catch (err) {
+          rejected = err
+        }
+        check('树列表仍禁止越界', rejected !== null)
 
         // 5. 类型判定：扩展名优先，未知后缀嗅 NUL。
         check('ts 视为文本', fs.kindOf(join(root, 'src/index.ts')).kind === 'text')

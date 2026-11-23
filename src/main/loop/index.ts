@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, shell, type WebContents } from 'electron'
+import { BrowserWindow, app, dialog, ipcMain, shell, type WebContents } from 'electron'
 import type { LoopMessage, McpServerConfig } from '../../shared/loop'
 import { dispatch } from './agent/dispatch'
 import { syncMcpServers } from './mcp/manager'
@@ -18,14 +18,15 @@ import {
   installPackageFile,
   installedEnv,
   saveInstalledEnv,
-  setInstalledPredefinedTools,
   setInstalledRemoteId,
   uninstallInstalledPackage
 } from './package/install'
 import { listPackageViews } from './package/view'
-import { userToolsDir } from './package/paths'
+import { archiveExists, packageArchive, writeArchive } from './package/export'
+import { packagesRoot, userToolsDir } from './package/paths'
 import { registerHttpProxy } from './proxy'
 import { registerEditorIpc } from './editor'
+import { registerGitIpc } from './git'
 import { builtinToolNames, toolNotes } from './tool'
 import { listExternalSkills, readExternalSkill } from './skill/external'
 
@@ -33,6 +34,7 @@ export function registerLoop(): void {
   ipcMain.handle('loop:dispatch', async (_event, message: LoopMessage) => dispatch(message))
   registerHttpProxy()
   registerEditorIpc()
+  registerGitIpc()
   ipcMain.handle('loop:list-inventory', async () => listInventory())
   // 渲染层从服务端拉到本机 MCP 配置后交给主进程连接；返回目录结果供回传服务端。
   ipcMain.handle('loop:mcp-sync', (_event, configs: McpServerConfig[], force?: boolean) =>
@@ -83,15 +85,24 @@ export function registerLoop(): void {
   ipcMain.handle('loop:set-package-remote', (_event, id: string, remoteId: number) => {
     return setInstalledRemoteId(typeof id === 'string' ? id : '', Number(remoteId))
   })
-  ipcMain.handle('loop:set-package-predefined', (_event, id: string, names?: string[]) => {
-    // 传 null/undefined 表示恢复默认（按 manifest 或服务端默认名单）；
-    // 传空数组表示一个都不装，两者不能混。
-    const list = Array.isArray(names) ? names.filter((n) => typeof n === 'string') : undefined
-    return setInstalledPredefinedTools(typeof id === 'string' ? id : '', list)
-  })
   ipcMain.handle('loop:open-tools-dir', async () => {
     const opened = await shell.openPath(userToolsDir())
     if (opened) throw new Error(opened)
+  })
+  ipcMain.handle('loop:open-packages-dir', async () => {
+    const opened = await shell.openPath(packagesRoot())
+    if (opened) throw new Error(opened)
+  })
+  // 「打包输出」：把已安装的包重新打成 <id>-<version>.cpk，写到用户选的目录。
+  ipcMain.handle('loop:export-package', async (event, id: string) => {
+    const trimmed = typeof id === 'string' ? id.trim() : ''
+    if (!trimmed) return ''
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const archive = packageArchive(trimmed)
+    const dir = await pickExportDirectory(win)
+    if (!dir) return ''
+    if (archiveExists(dir, archive) && !(await confirmOverwrite(win, archive.file))) return ''
+    return writeArchive(dir, archive)
   })
   // 从 Claude Code / OpenCode 导入技能：先列候选，选中后再读文件回渲染层。
   ipcMain.handle('loop:list-external-skills', (_event, source: string) =>
@@ -129,4 +140,43 @@ async function pickPackage(sender: WebContents, filePath: string | undefined): P
     : await dialog.showOpenDialog(options)
   if (result.canceled || !result.filePaths[0]) return ''
   return result.filePaths[0]
+}
+
+/** 「打包输出」的目录选择：默认停在系统下载目录，用户可以另选。 */
+async function pickExportDirectory(win: BrowserWindow | null): Promise<string> {
+  const options = {
+    title: '选择打包输出目录',
+    buttonLabel: '导出到此处',
+    defaultPath: downloadsPath(),
+    properties: ['openDirectory', 'createDirectory'] as 'openDirectory'[]
+  }
+  const result = win
+    ? await dialog.showOpenDialog(win, options)
+    : await dialog.showOpenDialog(options)
+  if (result.canceled || !result.filePaths[0]) return ''
+  return result.filePaths[0]
+}
+
+function downloadsPath(): string {
+  try {
+    return app.getPath('downloads')
+  } catch {
+    return ''
+  }
+}
+
+/** 输出目录里已有同名包时先问一句，避免悄悄覆盖用户上一份产物。 */
+async function confirmOverwrite(win: BrowserWindow | null, file: string): Promise<boolean> {
+  const options = {
+    type: 'warning' as const,
+    buttons: ['覆盖', '取消'],
+    defaultId: 0,
+    cancelId: 1,
+    message: `目录里已有 ${file}`,
+    detail: '继续会覆盖同名文件。'
+  }
+  const result = win
+    ? await dialog.showMessageBox(win, options)
+    : await dialog.showMessageBox(options)
+  return result.response === 0
 }

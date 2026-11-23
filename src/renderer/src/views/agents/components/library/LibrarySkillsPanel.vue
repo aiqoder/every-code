@@ -6,7 +6,6 @@ import { useDialog, useMessage } from '@/components/ui/feedback'
 import {
   createLibrarySkill,
   deleteLibrarySkill,
-  downloadSkillZip,
   importSkillZip,
   listLibrarySkills,
   type LibrarySkill,
@@ -15,7 +14,7 @@ import {
 import SkillFormDialog from './SkillFormDialog.vue'
 import SkillDetailPanel from './SkillDetailPanel.vue'
 import ExternalSkillImportDialog from './ExternalSkillImportDialog.vue'
-import { PROTOCOL_LABELS, skillWhere } from './rules'
+import { isPackageEntry } from './rules'
 
 /**
  * 服务端技能库（当前账号自己的条目）。
@@ -24,6 +23,8 @@ import { PROTOCOL_LABELS, skillWhere } from './rules'
 
 const props = defineProps<{
   loggedIn: boolean
+  /** 能力中心触发一键重新同步时自增，面板据此重拉列表。 */
+  reloadToken?: number
 }>()
 
 const emit = defineEmits<{
@@ -37,7 +38,6 @@ const loading = ref(false)
 const failed = ref(false)
 const saving = ref(false)
 const importing = ref(false)
-const downloadingId = ref(0)
 const skills = ref<LibrarySkill[]>([])
 const keyword = ref('')
 
@@ -45,14 +45,16 @@ const formOpen = ref(false)
 /** 打开详情的技能 ID；0 表示列表视角。 */
 const detailId = ref(0)
 
-/** 只展示当前账号自己的技能：管理员维护的全局技能留给后台。 */
-const ownSkills = computed(() => skills.value.filter((item) => !item.isGlobal))
+/** 只展示用户自己的技能：全局技能留给后台，插件包同步的技能不进这个视角。 */
+const ownSkills = computed(() =>
+  skills.value.filter((item) => !item.isGlobal && !isPackageEntry(item))
+)
 
 const filtered = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   if (!kw) return ownSkills.value
   return ownSkills.value.filter((item) =>
-    [item.name, item.description, item.protocol, item.folder].join('\n').toLowerCase().includes(kw)
+    [item.name, item.description].join('\n').toLowerCase().includes(kw)
   )
 })
 
@@ -60,7 +62,8 @@ const takenNames = computed(() =>
   ownSkills.value.filter((item) => item.id !== detailId.value).map((item) => item.name)
 )
 
-watch(ownSkills, (list) => emit('count', list.length), { immediate: true })
+/** 列表加载后再上报：挂载瞬间 ownSkills 必然是空数组，立即上报会把侧栏数字刷成 0。 */
+watch(ownSkills, (list) => emit('count', list.length))
 
 watch(
   () => props.loggedIn,
@@ -70,6 +73,13 @@ watch(
       skills.value = []
       detailId.value = 0
     }
+  }
+)
+
+watch(
+  () => props.reloadToken,
+  () => {
+    if (props.loggedIn && !detailId.value) void load()
   }
 )
 
@@ -167,18 +177,6 @@ async function onImportChange(event: Event): Promise<void> {
   }
 }
 
-async function download(skill: LibrarySkill): Promise<void> {
-  if (downloadingId.value) return
-  downloadingId.value = skill.id
-  try {
-    await downloadSkillZip(skill.id, skill.folder || skill.name)
-  } catch (err) {
-    message.error(err instanceof Error ? err.message : '下载失败')
-  } finally {
-    downloadingId.value = 0
-  }
-}
-
 function onDetailBack(): void {
   detailId.value = 0
   void load()
@@ -243,10 +241,7 @@ function onExternalImported(skillId: number): void {
                 class="border-b border-[var(--ec-border)] text-left text-xs text-[var(--ec-fg-muted)]"
               >
                 <th class="py-2 pr-3 font-medium">名称</th>
-                <th class="py-2 pr-3 font-medium">协议</th>
                 <th class="py-2 pr-3 font-medium">说明</th>
-                <th class="py-2 pr-3 font-medium">位置 / URL</th>
-                <th class="py-2 pr-3 text-center font-medium">引用</th>
                 <th class="py-2 text-right font-medium">操作</th>
               </tr>
             </thead>
@@ -261,23 +256,11 @@ function onExternalImported(skillId: number): void {
                     {{ skill.name }}
                   </span>
                 </td>
-                <td class="py-2 pr-3 text-xs text-[var(--ec-fg-muted)]">
-                  {{ PROTOCOL_LABELS[skill.protocol] || skill.protocol }}
-                </td>
                 <td class="max-w-[260px] py-2 pr-3">
                   <span class="line-clamp-2 text-xs leading-5 text-[var(--ec-fg-muted)]">
                     {{ skill.description || '—' }}
                   </span>
                 </td>
-                <td class="max-w-[220px] py-2 pr-3">
-                  <span
-                    class="block truncate font-mono text-xs text-[var(--ec-fg-muted)]"
-                    :title="skillWhere(skill)"
-                  >
-                    {{ skillWhere(skill) }}
-                  </span>
-                </td>
-                <td class="py-2 pr-3 text-center text-xs">{{ skill.usedBy }}</td>
                 <td class="py-2 text-right whitespace-nowrap">
                   <button
                     type="button"
@@ -285,14 +268,6 @@ function onExternalImported(skillId: number): void {
                     @click="detailId = skill.id"
                   >
                     查看
-                  </button>
-                  <button
-                    type="button"
-                    class="rounded-md px-1.5 text-xs text-[var(--ec-accent)] hover:underline disabled:opacity-40"
-                    :disabled="downloadingId !== 0"
-                    @click="download(skill)"
-                  >
-                    下载
                   </button>
                   <button
                     type="button"

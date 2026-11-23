@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, renameSync, rmSync, mkdirSync } 
 import { join, extname, resolve } from 'path'
 import type { LoopPackage } from '../../../shared/loop'
 import { assertJsToolFile } from '../tool/jsTool'
-import { assertClientVersion, parseManifest, PROMPT_FILE, type Manifest } from './manifest'
+import { assertClientVersion, parseManifest } from './manifest'
 import { readEnv } from './envFile'
 import { packageDir, packagesRoot } from './paths'
 import {
@@ -11,37 +11,13 @@ import {
   findRecord,
   removeRecord,
   saveRecordEnv,
-  setRecordPredefinedTools,
   setRecordRemoteId,
   upsertRecord
 } from './store'
 import { packageView } from './view'
+import { assertPackageContent } from './verify'
 import { extractPackage, readPackageZip, zipText } from './zip'
 import { compareVersions } from './version'
-
-const maxUiBytes = 8 * 1024 * 1024
-const uiTypes = new Set([
-  'html',
-  'htm',
-  'css',
-  'js',
-  'mjs',
-  'json',
-  'map',
-  'txt',
-  'svg',
-  'png',
-  'jpg',
-  'jpeg',
-  'gif',
-  'webp',
-  'ico',
-  'woff',
-  'woff2',
-  'ttf',
-  'otf',
-  'wasm'
-])
 
 /** 安装或升级 .cpk / .agent。reserved 是已占用的工具名，插件不能再用。 */
 export function installPackageFile(filePath: string, reserved: Iterable<string>): LoopPackage {
@@ -51,12 +27,8 @@ export function installPackageFile(filePath: string, reserved: Iterable<string>)
   const files = readPackageZip(readFileSync(target))
   const manifest = parseManifest(zipText(files, 'manifest.yaml'))
   assertClientVersion(manifest.minClientVersion, clientVersion())
-  if (!files.has(PROMPT_FILE)) {
-    throw new Error(`包内缺少系统提示词文件: ${PROMPT_FILE}`)
-  }
-  assertSkills(files, manifest)
-  assertToolPaths()
-  assertUi(files)
+  // 与「打包输出」共用同一套内容检查：提示词、技能、配置界面。
+  assertPackageContent(files, manifest)
 
   const previous = findRecord(manifest.id)
   if (previous && compareVersions(manifest.version, previous.version) < 0) {
@@ -125,59 +97,6 @@ export function setInstalledRemoteId(id: string, remoteId: number): LoopPackage 
   const view = packageView(record.id)
   if (!view) throw new Error('插件未安装')
   return view
-}
-
-/** 保存选装的服务端预定义工具。names 为 undefined 表示恢复默认。 */
-export function setInstalledPredefinedTools(id: string, names?: string[]): LoopPackage {
-  const record = setRecordPredefinedTools(id.trim(), names)
-  const view = packageView(record.id)
-  if (!view) throw new Error('插件未安装')
-  return view
-}
-
-function assertSkills(files: Map<string, Uint8Array>, manifest: Manifest): void {
-  const declared = manifest.skills.length > 0 ? manifest.skills : discoveredSkills(files)
-  for (const name of declared) {
-    if (!files.has(`skills/${name}/SKILL.md`)) throw new Error(`技能 ${name} 缺少 SKILL.md`)
-  }
-}
-
-function discoveredSkills(files: Map<string, Uint8Array>): string[] {
-  const found = new Set<string>()
-  for (const name of files.keys()) {
-    if (!name.startsWith('skills/')) continue
-    const rest = name.slice('skills/'.length)
-    const slash = rest.indexOf('/')
-    if (slash > 0) found.add(rest.slice(0, slash))
-  }
-  return [...found]
-}
-
-function assertToolPaths(): void {
-  // tools/ 下只识别根目录的 .js 工具文件，子目录（如 tools/lib/）与非 .js 文件一律忽略。
-}
-
-/**
- * 配置界面约定：包内 ui/index.html 是入口，其余文件都是它引用的静态资源。
- * 只允许相对路径，宿主通过 ecpkg:// 协议按需读取，不执行任何包内代码在主进程。
- */
-function assertUi(files: Map<string, Uint8Array>): void {
-  let total = 0
-  let hasUi = false
-  for (const [name, bytes] of files) {
-    if (name !== 'ui' && !name.startsWith('ui/')) continue
-    hasUi = true
-    total += bytes.byteLength
-    if (name.endsWith('/')) continue
-    const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
-    if (name.lastIndexOf('.') <= name.lastIndexOf('/')) {
-      throw new Error(`ui 目录里不能有没后缀的文件: ${name}`)
-    }
-    if (!uiTypes.has(ext)) throw new Error(`ui 目录不支持 .${ext} 文件: ${name}`)
-  }
-  if (!hasUi) return
-  if (total > maxUiBytes) throw new Error('ui 目录超过 8MB')
-  if (!files.has('ui/index.html')) throw new Error('包内有 ui 目录时必须提供 ui/index.html')
 }
 
 function assertToolModules(dir: string, reserved: Set<string>): void {

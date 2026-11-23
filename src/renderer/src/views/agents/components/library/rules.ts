@@ -48,6 +48,15 @@ export function originOf(tool: LibraryTool): string {
   return tool.origin || 'custom'
 }
 
+/**
+ * 插件包同步出来的库条目（工具 / 技能）。
+ * 客户端工具库、技能库只维护用户自己建的东西，包条目随插件同步，不进这两个视角。
+ * 服务端老版本可能只给 packageId 不给 origin，两种都认。
+ */
+export function isPackageEntry(item: { origin?: string; packageId?: string }): boolean {
+  return item.origin === 'package' || (item.packageId ?? '').trim() !== ''
+}
+
 /** 执行方才是「谁真正跑这个工具」的权威字段；protocol 只是传输形式。 */
 export function executorOf(tool: LibraryTool): string {
   if (tool.executor) return tool.executor

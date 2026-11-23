@@ -56,8 +56,8 @@ function toView(
     maxSteps: manifest.maxSteps,
     remoteId: record.remoteId,
     skills: skillsOf(root, manifest),
-    // 用户在客户端勾选过就以勾选为准，否则沿用 manifest 的声明。
-    predefinedTools: record.predefinedTools ?? manifest.predefinedTools,
+    // 选装哪些服务端预定义工具只由插件清单声明，用户在客户端不能改。
+    predefinedTools: manifest.predefinedTools,
     tools: tools.map((tool) => ({
       name: tool.name,
       description: tool.description,

@@ -8,6 +8,29 @@ export interface SkillOption {
   description: string
 }
 
+/** 斜杠菜单里的快捷功能：选中后直接跳到对应页面，不往输入框里插文本。 */
+export interface QuickAction {
+  /** 菜单里展示与过滤用的标识，也是「/xxx」的 xxx。 */
+  name: string
+  description: string
+  /** 目标页面：Git 面板 / 代码编辑器。 */
+  page: 'git' | 'editor'
+}
+
+/** 内置快捷功能。技能来自会话/插件，不在这里。 */
+export const QUICK_ACTIONS: QuickAction[] = [
+  { name: 'git', description: '打开 Git 面板：查看改动、暂存并提交', page: 'git' },
+  { name: 'edit', description: '打开代码编辑器，继续修改工作区文件', page: 'editor' }
+]
+
+/** 菜单条目：快捷功能 + 技能混排，active 下标在两段之间连续。 */
+export interface SlashMenuItem {
+  kind: 'action' | 'skill'
+  name: string
+  description: string
+  page?: 'git' | 'editor'
+}
+
 /** 光标前正在输入的斜杠 token：start 是「/」的下标，query 是其后已输入的过滤词。 */
 export interface SlashToken {
   start: number
@@ -44,6 +67,20 @@ export function filterSkills(skills: SkillOption[], query: string): SkillOption[
   })
 }
 
+/** 按名称/描述过滤快捷功能；名称命中的排前面。 */
+export function filterQuickActions(query: string): QuickAction[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return QUICK_ACTIONS
+  const hits = QUICK_ACTIONS.filter(
+    (action) =>
+      action.name.toLowerCase().includes(q) || action.description.toLowerCase().includes(q)
+  )
+  return hits.sort((a, b) => {
+    const rank = (action: QuickAction): number => (action.name.toLowerCase().startsWith(q) ? 0 : 1)
+    return rank(a) - rank(b) || a.name.localeCompare(b.name)
+  })
+}
+
 /** 选中技能：把斜杠 token 替换成「/技能名 」，光标落在末尾空格后。 */
 export function applySkillPick(
   text: string,
@@ -54,4 +91,10 @@ export function applySkillPick(
   const end = token.start + 1 + token.query.length
   const next = text.slice(0, token.start) + insert + text.slice(end)
   return { text: next, caret: token.start + insert.length }
+}
+
+/** 选中快捷功能：只把斜杠 token 去掉，光标回到 token 起点。 */
+export function removeSlashToken(text: string, token: SlashToken): { text: string; caret: number } {
+  const end = token.start + 1 + token.query.length
+  return { text: text.slice(0, token.start) + text.slice(end), caret: token.start }
 }

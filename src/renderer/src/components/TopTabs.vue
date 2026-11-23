@@ -48,7 +48,7 @@ const spaceTabs = computed(() =>
 )
 
 /**
- * 顶部页签：空间 tab 追加在「主窗口」之后，智能体和设置仍在最后。
+ * 顶部页签：空间 tab 追加在「主窗口」之后，能力中心和设置仍在最后。
  * main 的页签走固定路由，工作空间 tab 带 workspaceId 回到对话页（空间内页签切换不丢归属）。
  */
 const navTabs = computed(() => [
@@ -60,7 +60,7 @@ const navTabs = computed(() => [
     label: item.label,
     main: false as const
   })),
-  { key: 'agents', id: 'agents' as const, label: '智能体', main: true as const },
+  { key: 'agents', id: 'agents' as const, label: '能力中心', main: true as const },
   { key: 'settings', id: 'settings' as const, label: '设置', main: true as const }
 ])
 

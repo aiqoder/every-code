@@ -15,6 +15,7 @@ import {
   emptyParam,
   executorOf,
   httpUrlError,
+  isPackageEntry,
   paramsError,
   skillWhere,
   toolWhere
@@ -117,6 +118,13 @@ check('只读规则：预定义 / 插件包 / 全局不可编辑', () => {
   assert(!canEditTool(tool({ readonly: true, origin: 'package' })), '包条目应只读')
   assert(!canEditTool(tool({ readonly: true, origin: 'predefined' })), '预定义应只读')
   assert(!canEditTool(tool({ isGlobal: true })), '全局条目应只读')
+})
+
+check('插件包条目不进用户库视角', () => {
+  assert(!isPackageEntry(tool()), '自建工具不是包条目')
+  assert(isPackageEntry(tool({ origin: 'package' })), 'origin=package 是包条目')
+  assert(isPackageEntry(tool({ origin: 'custom', packageId: 'demo' })), '有 packageId 也是包条目')
+  assert(!isPackageEntry({ origin: 'custom', packageId: '' }), '空 packageId 的自建条目保留')
 })
 
 check('执行方与位置展示', () => {

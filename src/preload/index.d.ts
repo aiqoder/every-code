@@ -11,6 +11,16 @@ import type {
 } from '../shared/loop'
 import type { UpdateCheckResult, UpdateStatus } from '../shared/updater'
 import type { LegacyScheduleRead } from '../shared/schedule'
+import type { TodoReminderEntry } from '../shared/todo'
+import type {
+  TerminalAttachRequest,
+  TerminalAvailability,
+  TerminalCreateRequest,
+  TerminalDataEvent,
+  TerminalExitEvent,
+  TerminalCreateResult,
+  TerminalSessionInfo
+} from '../shared/terminal'
 import type {
   EditorContentSearch,
   EditorDefinitionResult,
@@ -21,6 +31,23 @@ import type {
   EditorSearchOptions,
   EditorStat
 } from '../shared/editor'
+import type {
+  BlameResult,
+  GitBranchListResult,
+  GitCommitContext,
+  GitCommitDetail,
+  GitCommitInput,
+  GitDiffResult,
+  GitInlineChanges,
+  GitLogResult,
+  GitMutationResult,
+  GitRemoteListResult,
+  GitRepoInfo,
+  GitStashListResult,
+  GitIgnoredResult,
+  GitStatusResult,
+  GitWorktreeListResult
+} from '../shared/git'
 
 export interface DesktopApi {
   loop: {
@@ -52,9 +79,11 @@ export interface DesktopApi {
     savePackageEnv: (id: string, values: Record<string, string>) => Promise<LoopPackage>
     clearPackageEnv: (id: string) => Promise<LoopPackage>
     setPackageRemoteId: (id: string, remoteId: number) => Promise<LoopPackage>
-    /** 保存选装的服务端预定义工具；不传 names 表示恢复默认名单。 */
-    setPackagePredefinedTools: (id: string, names?: string[]) => Promise<LoopPackage>
     openToolsDir: () => Promise<void>
+    /** 打开本机插件（智能体包）安装目录。 */
+    openPackagesDir: () => Promise<void>
+    /** 把已安装的包重新打成 .cpk 写到用户选的目录（默认下载目录），返回落盘路径；取消返回空串。 */
+    exportPackage: (id: string) => Promise<string>
     /** 列出本机 Claude Code / OpenCode 的技能候选（source: 'claude' | 'opencode'）。 */
     listExternalSkills: (source: 'claude' | 'opencode') => Promise<unknown[]>
     /** 读取选中的外部技能目录文件，内容为 base64。 */
@@ -87,8 +116,71 @@ export interface DesktopApi {
     openExternal: (root: string, rel: string) => Promise<{ ok: boolean; error?: string }>
     openInFolder: (root: string, rel: string) => Promise<{ ok: boolean; error?: string }>
   }
+  git: {
+    repo: (root: string) => Promise<GitRepoInfo>
+    init: (root: string) => Promise<GitMutationResult>
+    status: (root: string) => Promise<GitStatusResult>
+    ignored: (root: string) => Promise<GitIgnoredResult>
+    blame: (
+      root: string,
+      rel: string,
+      options?: { ignoreWhitespace?: boolean }
+    ) => Promise<BlameResult>
+    diff: (
+      root: string,
+      rel: string,
+      options?: { staged?: boolean; context?: number; against?: string }
+    ) => Promise<GitDiffResult>
+    inlineChanges: (root: string, rel: string) => Promise<GitInlineChanges>
+    stage: (root: string, rels: string[]) => Promise<GitMutationResult>
+    unstage: (root: string, rels: string[]) => Promise<GitMutationResult>
+    discard: (root: string, rels: string[]) => Promise<GitMutationResult>
+    commit: (root: string, input: GitCommitInput) => Promise<GitMutationResult>
+    log: (
+      root: string,
+      options?: { limit?: number; skip?: number; rel?: string; ref?: string }
+    ) => Promise<GitLogResult>
+    commitDetail: (root: string, oid: string) => Promise<GitCommitDetail>
+    commitContext: (root: string) => Promise<GitCommitContext>
+    branches: (root: string) => Promise<GitBranchListResult>
+    branch: (root: string, op: unknown) => Promise<GitMutationResult>
+    worktrees: (root: string) => Promise<GitWorktreeListResult>
+    worktree: (root: string, op: unknown) => Promise<GitMutationResult>
+    remotes: (root: string) => Promise<GitRemoteListResult>
+    remote: (root: string, op: unknown) => Promise<GitMutationResult>
+    stashList: (root: string) => Promise<GitStashListResult>
+    stash: (root: string, op: unknown) => Promise<GitMutationResult>
+    reset: (
+      root: string,
+      options: { mode: 'soft' | 'mixed' | 'hard'; target?: string }
+    ) => Promise<GitMutationResult>
+    revert: (root: string, oid: string) => Promise<GitMutationResult>
+    backups: (root: string) => Promise<{
+      ok: boolean
+      error?: string
+      refs: { ref: string; oid: string; time: number }[]
+    }>
+  }
   schedule: {
     legacyTasks: () => Promise<LegacyScheduleRead>
+  }
+  todo: {
+    notify: (entries: TodoReminderEntry[]) => Promise<{ ok: boolean; reason?: string }>
+    setBadge: (count: number) => void
+    onPoll: (cb: () => void) => () => void
+    onOpen: (cb: (id: string) => void) => () => void
+  }
+  terminal: {
+    availability: () => Promise<TerminalAvailability>
+    create: (request: TerminalCreateRequest) => Promise<TerminalCreateResult>
+    attach: (request: TerminalAttachRequest) => Promise<TerminalCreateResult>
+    list: () => Promise<TerminalSessionInfo[]>
+    write: (id: string, data: string) => void
+    resize: (id: string, cols: number, rows: number) => void
+    kill: (id: string) => Promise<void>
+    onChanged: (cb: () => void) => () => void
+    onData: (cb: (event: TerminalDataEvent) => void) => () => void
+    onExit: (cb: (event: TerminalExitEvent) => void) => () => void
   }
   updater: {
     version: () => Promise<string>

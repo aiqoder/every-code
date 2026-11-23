@@ -1,0 +1,474 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { useTodoStore } from '@/stores/todoStore'
+import { useTerminalStore } from '@/stores/terminalStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { setPendingTodoOpen } from '@/lib/todoReminder'
+import { setPendingTerminalOpen } from '@/lib/pendingTerminal'
+import type { TerminalSessionInfo } from '@shared/terminal'
+import { routeWorkspaceId } from '@/api/workspaces'
+import { formatDue, todoTitleFromNote, type TodoItem } from '@shared/todo'
+
+/**
+ * 后台运行指示器：跨空间常驻的右下角小坞。
+ *
+ * 关掉终端弹窗、离开待办后，用户仍然要知道「有没有东西在后台跑」：
+ * - 终端：按目录列出还活着的会话（标题 + 目录名），可以单个结束或全部结束；
+ * - 待办：列出还没完成的条目（超期/今天排前面），点一条就跳到它所在空间并打开详细弹窗。
+ *
+ * 整块胶囊可以拖动，位置记在 localStorage，下次打开还在拖到的地方；
+ * 拖动用位移阈值区分「拖」和「点」，不会误触展开面板。
+ */
+const terminalStore = useTerminalStore()
+const todoStore = useTodoStore()
+const spaces = useWorkspaceStore()
+const route = useRoute()
+const router = useRouter()
+
+const expanded = ref<'terminal' | 'todo' | null>(null)
+
+const DOCK_POS_KEY = 'everycode.dock.pos'
+const dockRef = ref<HTMLElement | null>(null)
+const pos = ref<{ left: number; top: number } | null>(readSavedPos())
+/** 拖动刚结束时抑制一次点击，避免松手那一下顺手把面板点开。 */
+let suppressClickUntil = 0
+let pending = false
+let dragging = false
+let startX = 0
+let startY = 0
+let startLeft = 0
+let startTop = 0
+
+const dockStyle = computed<CSSProperties>(() =>
+  pos.value
+    ? {
+        position: 'fixed',
+        left: `${Math.round(pos.value.left)}px`,
+        top: `${Math.round(pos.value.top)}px`,
+        right: 'auto',
+        bottom: 'auto'
+      }
+    : {}
+)
+
+function readSavedPos(): { left: number; top: number } | null {
+  try {
+    const raw = localStorage.getItem(DOCK_POS_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { left?: unknown; top?: unknown }
+    if (typeof parsed.left !== 'number' || typeof parsed.top !== 'number') return null
+    return { left: parsed.left, top: parsed.top }
+  } catch {
+    return null
+  }
+}
+
+function clampDock(left: number, top: number): { left: number; top: number } {
+  const node = dockRef.value
+  const width = node?.offsetWidth ?? 180
+  const height = node?.offsetHeight ?? 32
+  const maxLeft = Math.max(8, window.innerWidth - width - 8)
+  const maxTop = Math.max(8, window.innerHeight - height - 8)
+  return {
+    left: Math.min(Math.max(left, 8), maxLeft),
+    top: Math.min(Math.max(top, 8), maxTop)
+  }
+}
+
+function savePos(): void {
+  if (!pos.value) return
+  try {
+    localStorage.setItem(DOCK_POS_KEY, JSON.stringify(pos.value))
+  } catch {
+    // 存不下就只保住本次会话的位置
+  }
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (event.button !== 0) return
+  const node = dockRef.value
+  if (!node) return
+  const rect = node.getBoundingClientRect()
+  pending = true
+  dragging = false
+  startX = event.clientX
+  startY = event.clientY
+  startLeft = rect.left
+  startTop = rect.top
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('pointerup', onPointerUp)
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!pending) return
+  const dx = event.clientX - startX
+  const dy = event.clientY - startY
+  // 超过 4px 才算拖动，点按仍然走 click。
+  if (!dragging && Math.hypot(dx, dy) < 4) return
+  dragging = true
+  pos.value = clampDock(startLeft + dx, startTop + dy)
+}
+
+function onPointerUp(): void {
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', onPointerUp)
+  if (dragging) {
+    suppressClickUntil = Date.now() + 260
+    savePos()
+  }
+  pending = false
+  dragging = false
+}
+
+function onResize(): void {
+  if (pos.value) pos.value = clampDock(pos.value.left, pos.value.top)
+  void terminalStore.refresh()
+}
+
+const terminalCount = computed(() => terminalStore.count)
+const todoCount = computed(() => todoStore.openCount)
+
+/** 待办预览：未完成的前 6 条，按 store 的到期排序（超期、今天在前）。 */
+const todoPreview = computed<TodoItem[]>(() =>
+  todoStore.groups
+    .flatMap((group) => group.items)
+    .filter((item) => !item.done)
+    .slice(0, 6)
+)
+
+const currentWorkspaceId = computed(() => routeWorkspaceId(route.query.workspaceId))
+
+function dirName(cwd: string): string {
+  const trimmed = cwd.replace(/[\\/]+$/, '')
+  return trimmed.split(/[\\/]/).pop() || cwd
+}
+
+function toggle(kind: 'terminal' | 'todo'): void {
+  // 刚拖完的那一下不当作点击。
+  if (Date.now() < suppressClickUntil) return
+  expanded.value = expanded.value === kind ? null : kind
+  if (expanded.value === 'terminal') void terminalStore.refresh()
+  if (expanded.value === 'todo') void todoStore.load()
+}
+
+function dueLabel(item: TodoItem): string {
+  if (item.done) return '已完成'
+  return item.dueAt ? formatDue(item.dueAt) : '无截止'
+}
+
+/** 目录路径 → 所属空间 id（待办和终端都用这套反查）。 */
+async function workspaceIdForDir(dir: string): Promise<number | null> {
+  if (!dir) return null
+  if (!spaces.items.length) await spaces.load().catch(() => undefined)
+  const currentId = currentWorkspaceId.value
+  if (currentId && spaces.directories(currentId).includes(dir)) return currentId
+  return spaces.items.find((space) => spaces.directories(space.id).includes(dir))?.id ?? null
+}
+
+/**
+ * 待办的 workspace 字段存的是**目录路径**（不是空间 id），所以先反查它属于哪个空间：
+ * 命中当前空间就直接在当前会话里展开，否则先跳过去，由 ChatView 挂载后取用待打开队列。
+ */
+async function openTodo(item: TodoItem): Promise<void> {
+  if (Date.now() < suppressClickUntil) return
+  expanded.value = null
+  const dir = item.workspace || ''
+  const targetId = await workspaceIdForDir(dir)
+  if (!targetId) return
+  const currentId = currentWorkspaceId.value
+
+  setPendingTodoOpen(item.id)
+  if (targetId === currentId) {
+    window.dispatchEvent(new CustomEvent('everycode:open-todo', { detail: { id: item.id } }))
+    return
+  }
+  void router.push({ name: 'chat', query: { workspaceId: String(targetId) } })
+}
+
+/** 全部结束/全部完成后自动收起面板，别留一个空壳。 */
+watch([terminalCount, todoCount], () => {
+  if (expanded.value === 'terminal' && terminalCount.value === 0) expanded.value = null
+  if (expanded.value === 'todo' && todoCount.value === 0) expanded.value = null
+})
+
+/**
+ * 点小坞里的后台会话：跳到它所在的目录，并把这个会话对应的页签展开。
+ * 同目录直接发事件；跨空间/跨目录先记待打开意图，跳过去后由 ChatView 接。
+ */
+async function openTerminal(session: TerminalSessionInfo): Promise<void> {
+  if (Date.now() < suppressClickUntil) return
+  expanded.value = null
+  const targetId = await workspaceIdForDir(session.cwd)
+  if (!targetId) return
+  // 空间下可能有多个目录，先把当前目录切到会话那一层，ChatView 进来才是对的 cwd。
+  spaces.setCurrentDirectory(targetId, session.cwd)
+
+  const detail = { sessionId: session.id, cwd: session.cwd, workspaceId: targetId }
+  if (currentWorkspaceId.value === targetId) {
+    window.dispatchEvent(new CustomEvent('everycode:open-terminal', { detail }))
+    return
+  }
+  setPendingTerminalOpen(detail)
+  void router.push({ name: 'chat', query: { workspaceId: String(targetId) } })
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && expanded.value) expanded.value = null
+}
+
+function onWindowFocus(): void {
+  void terminalStore.refresh()
+}
+
+onMounted(() => {
+  terminalStore.init()
+  void todoStore.load()
+  // store.init 里已经订阅了 changed；这里只补窗口聚焦时的一次校准。
+  window.addEventListener('focus', onWindowFocus)
+  window.addEventListener('keydown', onKeydown, true)
+  window.addEventListener('resize', onResize)
+  // 恢复上次拖到的位置时先按当前窗口收一次边。
+  if (pos.value) pos.value = clampDock(pos.value.left, pos.value.top)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', onWindowFocus)
+  window.removeEventListener('keydown', onKeydown, true)
+  window.removeEventListener('resize', onResize)
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', onPointerUp)
+})
+</script>
+
+<template>
+  <div
+    v-if="terminalCount > 0 || todoCount > 0"
+    ref="dockRef"
+    class="dock"
+    :style="dockStyle"
+    role="status"
+  >
+    <div v-show="expanded" class="dock__panel">
+      <template v-if="expanded === 'terminal'">
+        <header class="dock__head">
+          <span>后台终端 · {{ terminalCount }}</span>
+          <button type="button" class="dock__link" @click="terminalStore.killAll()">
+            全部结束
+          </button>
+        </header>
+        <ul class="dock__list">
+          <li v-for="session in terminalStore.sessions" :key="session.id" class="dock__row">
+            <button
+              type="button"
+              class="dock__todo"
+              :title="`打开 ${session.cwd} 的终端`"
+              @click="openTerminal(session)"
+            >
+              <span class="dock__dot" />
+              <span class="dock__title">{{ session.title }}</span>
+              <span class="dock__sub" :title="session.cwd">{{ dirName(session.cwd) }}</span>
+            </button>
+            <button type="button" class="dock__link" @click="terminalStore.kill(session.id)">
+              结束
+            </button>
+          </li>
+        </ul>
+        <p v-if="terminalStore.sessions.length === 0" class="dock__empty">没有后台终端</p>
+      </template>
+
+      <template v-else>
+        <header class="dock__head">
+          <span>未完成待办 · {{ todoCount }}</span>
+          <button
+            type="button"
+            class="dock__link"
+            @click="
+              () => {
+                if (todoPreview[0]) openTodo(todoPreview[0])
+              }
+            "
+          >
+            打开清单
+          </button>
+        </header>
+        <ul class="dock__list">
+          <li v-for="item in todoPreview" :key="item.id" class="dock__row">
+            <button type="button" class="dock__todo" :title="item.note" @click="openTodo(item)">
+              <span class="dock__title">{{ todoTitleFromNote(item.note) }}</span>
+              <span class="dock__sub">{{ dueLabel(item) }}</span>
+            </button>
+          </li>
+        </ul>
+        <p v-if="todoPreview.length === 0" class="dock__empty">没有未完成的待办</p>
+      </template>
+    </div>
+
+    <div class="dock__chips" title="拖动可以移动这块胶囊" @pointerdown="onPointerDown">
+      <button
+        v-if="terminalCount > 0"
+        type="button"
+        class="dock__chip"
+        :class="{ 'dock__chip--active': expanded === 'terminal' }"
+        title="查看后台终端"
+        @click="toggle('terminal')"
+      >
+        <span class="dock__dot" />
+        终端 {{ terminalCount }}
+      </button>
+      <button
+        v-if="todoCount > 0"
+        type="button"
+        class="dock__chip"
+        :class="{ 'dock__chip--active': expanded === 'todo' }"
+        title="查看未完成待办"
+        @click="toggle('todo')"
+      >
+        <span class="dock__dot dock__dot--todo" />
+        待办 {{ todoCount }}
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.dock {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 3800;
+  font-size: 11px;
+}
+
+.dock__chips {
+  display: flex;
+  gap: 6px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  border: 1px solid var(--ec-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ec-canvas) 78%, transparent);
+  padding: 3px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  backdrop-filter: blur(8px);
+}
+
+.dock__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  padding: 3px 9px;
+  color: var(--ec-fg-muted);
+  cursor: pointer;
+}
+
+.dock__chip:hover,
+.dock__chip--active {
+  background: var(--ec-canvas-inset);
+  color: var(--ec-fg);
+}
+
+.dock__panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: 300px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--ec-border);
+  border-radius: 10px;
+  background: var(--ec-canvas);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.3);
+}
+
+.dock__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--ec-border);
+  background: var(--ec-canvas-subtle);
+  padding: 6px 10px;
+  color: var(--ec-fg);
+}
+
+.dock__list {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+}
+
+.dock__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+
+.dock__row:hover {
+  background: var(--ec-canvas-inset);
+}
+
+.dock__dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--ec-success, #3ba55d);
+}
+
+.dock__dot--todo {
+  background: var(--ec-accent, #4c8dff);
+}
+
+.dock__title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--ec-fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dock__sub {
+  flex-shrink: 0;
+  color: var(--ec-fg-muted);
+}
+
+.dock__todo {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.dock__link {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  color: var(--ec-fg-muted);
+  cursor: pointer;
+}
+
+.dock__link:hover {
+  color: var(--ec-fg);
+}
+
+.dock__empty {
+  padding: 10px;
+  color: var(--ec-fg-muted);
+  text-align: center;
+}
+</style>

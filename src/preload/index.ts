@@ -12,6 +12,17 @@ import type {
 } from '../shared/loop'
 import type { UpdateCheckResult, UpdateStatus } from '../shared/updater'
 import type { LegacyScheduleRead } from '../shared/schedule'
+import type { TodoReminderEntry } from '../shared/todo'
+import {
+  TerminalChannel,
+  type TerminalAttachRequest,
+  type TerminalAvailability,
+  type TerminalCreateRequest,
+  type TerminalDataEvent,
+  type TerminalExitEvent,
+  type TerminalCreateResult,
+  type TerminalSessionInfo
+} from '../shared/terminal'
 import type {
   EditorContentSearch,
   EditorDefinitionResult,
@@ -22,6 +33,24 @@ import type {
   EditorSearchOptions,
   EditorStat
 } from '../shared/editor'
+import {
+  GitChannel,
+  type BlameResult,
+  type GitBranchListResult,
+  type GitCommitContext,
+  type GitCommitDetail,
+  type GitCommitInput,
+  type GitIgnoredResult,
+  type GitDiffResult,
+  type GitInlineChanges,
+  type GitLogResult,
+  type GitMutationResult,
+  type GitRemoteListResult,
+  type GitRepoInfo,
+  type GitStashListResult,
+  type GitStatusResult,
+  type GitWorktreeListResult
+} from '../shared/git'
 
 const api = {
   loop: {
@@ -80,9 +109,10 @@ const api = {
       ipcRenderer.invoke('loop:clear-package-env', id),
     setPackageRemoteId: (id: string, remoteId: number): Promise<LoopPackage> =>
       ipcRenderer.invoke('loop:set-package-remote', id, remoteId),
-    setPackagePredefinedTools: (id: string, names?: string[]): Promise<LoopPackage> =>
-      ipcRenderer.invoke('loop:set-package-predefined', id, names),
     openToolsDir: (): Promise<void> => ipcRenderer.invoke('loop:open-tools-dir'),
+    openPackagesDir: (): Promise<void> => ipcRenderer.invoke('loop:open-packages-dir'),
+    /** 把已安装的包导出成 .cpk，返回落盘路径；用户取消返回空串。 */
+    exportPackage: (id: string): Promise<string> => ipcRenderer.invoke('loop:export-package', id),
     listExternalSkills: (source: string): Promise<unknown[]> =>
       ipcRenderer.invoke('loop:list-external-skills', source),
     readExternalSkill: (source: string, name: string): Promise<unknown> =>
@@ -129,9 +159,138 @@ const api = {
     openInFolder: (root: string, rel: string): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke('editor:open-in-folder', root, rel)
   },
+  git: {
+    repo: (root: string): Promise<GitRepoInfo> => ipcRenderer.invoke(GitChannel.repo, root),
+    /** 在当前目录初始化 Git 仓库。 */
+    init: (root: string): Promise<GitMutationResult> => ipcRenderer.invoke(GitChannel.init, root),
+    status: (root: string): Promise<GitStatusResult> => ipcRenderer.invoke(GitChannel.status, root),
+    ignored: (root: string): Promise<GitIgnoredResult> =>
+      ipcRenderer.invoke(GitChannel.ignored, root),
+    blame: (
+      root: string,
+      rel: string,
+      options?: { ignoreWhitespace?: boolean }
+    ): Promise<BlameResult> => ipcRenderer.invoke(GitChannel.blame, root, rel, options),
+    diff: (
+      root: string,
+      rel: string,
+      options?: { staged?: boolean; context?: number; against?: string }
+    ): Promise<GitDiffResult> => ipcRenderer.invoke(GitChannel.diff, root, rel, options),
+    inlineChanges: (root: string, rel: string): Promise<GitInlineChanges> =>
+      ipcRenderer.invoke(GitChannel.inlineChanges, root, rel),
+    stage: (root: string, rels: string[]): Promise<GitMutationResult> =>
+      ipcRenderer.invoke(GitChannel.stage, root, rels),
+    unstage: (root: string, rels: string[]): Promise<GitMutationResult> =>
+      ipcRenderer.invoke(GitChannel.unstage, root, rels),
+    discard: (root: string, rels: string[]): Promise<GitMutationResult> =>
+      ipcRenderer.invoke(GitChannel.discard, root, rels),
+    commit: (root: string, input: GitCommitInput): Promise<GitMutationResult> =>
+      ipcRenderer.invoke(GitChannel.commit, root, input),
+    log: (
+      root: string,
+      options?: { limit?: number; skip?: number; rel?: string; ref?: string }
+    ): Promise<GitLogResult> => ipcRenderer.invoke(GitChannel.log, root, options),
+    commitDetail: (root: string, oid: string): Promise<GitCommitDetail> =>
+      ipcRenderer.invoke(GitChannel.commitDetail, root, oid),
+    /** 生成提交说明用的只读上下文：文件清单 + 补丁 + 近期提交风格。 */
+    commitContext: (root: string): Promise<GitCommitContext> =>
+      ipcRenderer.invoke(GitChannel.commitContext, root),
+    branches: (root: string): Promise<GitBranchListResult> =>
+      ipcRenderer.invoke(GitChannel.branch, root),
+    branch: (root: string, op: unknown): Promise<GitMutationResult> =>
+      ipcRenderer.invoke(GitChannel.branch, root, op),
+    worktrees: (root: string): Promise<GitWorktreeListResult> =>
+      ipcRenderer.invoke(GitChannel.worktree, root),
+    worktree: (root: string, op: unknown): Promise<GitMutationResult> =>
+      ipcRenderer.invoke(GitChannel.worktree, root, op),
+    remotes: (root: string): Promise<GitRemoteListResult> =>
+      ipcRenderer.invoke(GitChannel.remote, root),
+    remote: (root: string, op: unknown): Promise<GitMutationResult> =>
+      ipcRenderer.invoke(GitChannel.remote, root, op),
+    stashList: (root: string): Promise<GitStashListResult> =>
+      ipcRenderer.invoke(GitChannel.stash, root),
+    stash: (root: string, op: unknown): Promise<GitMutationResult> =>
+      ipcRenderer.invoke(GitChannel.stash, root, op),
+    reset: (
+      root: string,
+      options: { mode: 'soft' | 'mixed' | 'hard'; target?: string }
+    ): Promise<GitMutationResult> => ipcRenderer.invoke(GitChannel.reset, root, options),
+    revert: (root: string, oid: string): Promise<GitMutationResult> =>
+      ipcRenderer.invoke(GitChannel.revert, root, oid),
+    backups: (
+      root: string
+    ): Promise<{
+      ok: boolean
+      error?: string
+      refs: { ref: string; oid: string; time: number }[]
+    }> => ipcRenderer.invoke(GitChannel.backups, root)
+  },
   schedule: {
     /** 只读旧版本本机 schedules.json，用于一次性迁移到服务端。 */
     legacyTasks: (): Promise<LegacyScheduleRead> => ipcRenderer.invoke('schedule:legacy-tasks')
+  },
+  todo: {
+    /** 交给主进程弹系统通知；通知权限被拒时返回 ok=false，渲染层回滚这一轮领取。 */
+    notify: (entries: TodoReminderEntry[]): Promise<{ ok: boolean; reason?: string }> =>
+      ipcRenderer.invoke('todo:notify', entries),
+    /** Dock 角标（macOS），传 0 清空。 */
+    setBadge: (count: number): void => ipcRenderer.send('todo:badge', count),
+    /** 主进程 60 秒节拍：通知渲染层「该轮询了」。 */
+    onPoll: (cb: () => void): (() => void) => {
+      const listener = (): void => cb()
+      ipcRenderer.on('todo:poll', listener)
+      return () => {
+        ipcRenderer.removeListener('todo:poll', listener)
+      }
+    },
+    /** 点系统通知：主进程已经聚焦窗口，这里只带着待办 id 让界面切过去。 */
+    onOpen: (cb: (id: string) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, id: unknown): void => {
+        cb(typeof id === 'string' ? id : '')
+      }
+      ipcRenderer.on('todo:open', listener)
+      return () => {
+        ipcRenderer.removeListener('todo:open', listener)
+      }
+    }
+  },
+  terminal: {
+    /** 本机能不能开终端（node-pty 是否加载成功、默认 shell 是谁）。 */
+    availability: (): Promise<TerminalAvailability> =>
+      ipcRenderer.invoke(TerminalChannel.availability),
+    create: (request: TerminalCreateRequest): Promise<TerminalCreateResult> =>
+      ipcRenderer.invoke(TerminalChannel.create, request),
+    /** 接上已有会话（切页签 / 重开面板），返回会话信息与历史输出。 */
+    attach: (request: TerminalAttachRequest): Promise<TerminalCreateResult> =>
+      ipcRenderer.invoke(TerminalChannel.attach, request),
+    /** 本窗口还活着的会话，用来恢复页签。 */
+    list: (): Promise<TerminalSessionInfo[]> => ipcRenderer.invoke(TerminalChannel.list),
+    /** 键盘输入走 send：每次按键都要过一趟 IPC，不能再等一个 promise。 */
+    write: (id: string, data: string): void => ipcRenderer.send(TerminalChannel.write, id, data),
+    resize: (id: string, cols: number, rows: number): void =>
+      ipcRenderer.send(TerminalChannel.resize, id, cols, rows),
+    kill: (id: string): Promise<void> => ipcRenderer.invoke(TerminalChannel.kill, id),
+    onChanged: (cb: () => void): (() => void) => {
+      const listener = (): void => cb()
+      ipcRenderer.on(TerminalChannel.changed, listener)
+      return () => {
+        ipcRenderer.removeListener(TerminalChannel.changed, listener)
+      }
+    },
+    onData: (cb: (event: TerminalDataEvent) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: TerminalDataEvent): void => cb(payload)
+      ipcRenderer.on(TerminalChannel.data, listener)
+      return () => {
+        ipcRenderer.removeListener(TerminalChannel.data, listener)
+      }
+    },
+    onExit: (cb: (event: TerminalExitEvent) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: TerminalExitEvent): void => cb(payload)
+      ipcRenderer.on(TerminalChannel.exit, listener)
+      return () => {
+        ipcRenderer.removeListener(TerminalChannel.exit, listener)
+      }
+    }
   },
   updater: {
     version: (): Promise<string> => ipcRenderer.invoke('updater:version'),

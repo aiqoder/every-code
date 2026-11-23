@@ -11,6 +11,8 @@ files:
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
 asarUnpack:
   - resources/**
+  # node-pty 是原生模块，.node 与 spawn-helper 不能留在 asar 里，否则加载不到/无法执行
+  - node_modules/node-pty/**
 # pdfjs 的中文 CMap 与标准字体放到 resources/pdfjs，由 ecfile://asset 协议读取
 extraResources:
   - from: node_modules/pdfjs-dist/cmaps
@@ -36,7 +38,7 @@ mac:
   # CI 没有 Developer ID。不签名时只剩链接器的临时签名，ShipIt 会报
   # 「代码不含资源，但签名指示这些资源必须存在」。"-" 是 ad-hoc。
   # 有正式证书后删掉 identity，并把 hardenedRuntime 改回 true。
-  identity: "-"
+  identity: '-'
   hardenedRuntime: false
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:

@@ -138,7 +138,7 @@ check('缺目录的技能被剔除，避免服务端校验失败', () => {
   assert(body.skills.length === 0, '空目录技能应被过滤')
 })
 
-// 选装结果存在本机安装记录里，覆盖 manifest。用临时目录，不碰真实 ~/.every-buddy。
+// 安装记录只保存安装事实；选装名单只由 manifest 声明，客户端不再落盘用户选择。
 const tmpRoot = await mkdtemp(join(tmpdir(), 'everycode-pkg-sync-'))
 const savedHome = process.env.EVERYCODE_HOME
 process.env.EVERYCODE_HOME = join(tmpRoot, 'data')
@@ -153,35 +153,13 @@ try {
     }
     store.upsertRecord(record)
 
-    check('未勾选过时记录里没有 predefinedTools', () => {
+    check('安装记录里没有选装名单字段', () => {
       const found = store.findRecord('demo-pkg')
-      assert(found.predefinedTools === undefined, '应为 undefined，沿用 manifest')
+      assert(found.predefinedTools === undefined, '选装名单不应落盘')
     })
 
-    check('勾选结果落盘并去重（大小写无关）', () => {
-      store.setRecordPredefinedTools('demo-pkg', ['read', 'edit', 'READ', '  '])
-      const found = store.findRecord('demo-pkg')
-      assert(found.predefinedTools.join(',') === 'read,edit', `实际 ${found.predefinedTools}`)
-    })
-
-    check('显式清空要存成空数组，不能退回 undefined', () => {
-      store.setRecordPredefinedTools('demo-pkg', [])
-      const found = store.findRecord('demo-pkg')
-      assert(
-        Array.isArray(found.predefinedTools) && found.predefinedTools.length === 0,
-        '空数组必须保留，它表示一个都不装'
-      )
-    })
-
-    check('传 undefined 恢复默认，字段被移除', () => {
-      store.setRecordPredefinedTools('demo-pkg', undefined)
-      const found = store.findRecord('demo-pkg')
-      assert(found.predefinedTools === undefined, '恢复默认后不应残留该字段')
-    })
-
-    check('保存选装不影响 remoteId 等其他字段', () => {
+    check('保存 remoteId 不影响其他字段', () => {
       store.setRecordRemoteId('demo-pkg', 42)
-      store.setRecordPredefinedTools('demo-pkg', ['read'])
       const found = store.findRecord('demo-pkg')
       assert(found.remoteId === 42, `remoteId 实际 ${found.remoteId}`)
       assert(found.version === '1.0.0', 'version 不应被改写')

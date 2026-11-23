@@ -37,6 +37,14 @@ import DirectorySidebar from './components/DirectorySidebar.vue'
 import WorkspaceNav from '@/components/WorkspaceNav.vue'
 import RenameDialog from './components/RenameDialog.vue'
 import DevOverlay from '@/components/devedit/DevOverlay.vue'
+import TerminalPopover from '@/components/terminal/TerminalPopover.vue'
+import { useTodoStore } from '@/stores/todoStore'
+import { useTerminalStore } from '@/stores/terminalStore'
+import { useRunStore } from '@/stores/runStore'
+import { setPendingTodoOpen, startTodoReminder, takePendingTodoOpen } from '@/lib/todoReminder'
+import { takePendingTerminalOpen, type TerminalOpenIntent } from '@/lib/pendingTerminal'
+import { fileService } from '@/lib/fileService'
+import type { TodoRef } from '@shared/todo'
 import { folderLabel } from '@/lib/workspaceLabel'
 import { contextHeader, inlineContexts, mergeContextBlocks } from '@shared/editorSearch'
 import type { EditorContextBlock, EditorLineRef } from '@shared/editor'
@@ -83,16 +91,164 @@ const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null)
 /** 开发浮窗：会话顶部「代码编辑器」入口，全屏浮层。 */
 const devOverlayShow = ref(false)
 const devOverlayRef = ref<InstanceType<typeof DevOverlay> | null>(null)
+/** 待办图标在工具条上，也是终端弹窗的锚点：弹窗从它底边往下展开。 */
+const todoAnchor = ref<HTMLElement | null>(null)
+/** 终端弹窗开关，与待办共用同一个锚点，避免两套定位逻辑。 */
+const terminalOpen = ref(false)
+/** 从后台小坞点进来的会话：弹窗展开后要直接切到这一页签 */
+const terminalOpenSessionId = ref('')
+const todoStore = useTodoStore()
+const terminalStore = useTerminalStore()
+const runStore = useRunStore()
 const devDirLabel = computed(() =>
   folderLabel(workspace.value, defaultWorkspace.value, workspaceNames.value[workspace.value] || '')
 )
 
-function openDevOverlay(): void {
+/** 当前目录还活着的终端数，角标提示「这个目录有 shell 在后台」。 */
+const terminalBadge = computed(() => terminalStore.countIn(workspace.value))
+
+/**
+ * 待办角标：当前目录**还没完成**的条数，和浮窗左栏「共 N 条未完成」同一口径。
+ * store 还没拉到数据时先退回服务端给的汇总数，避免首屏是 0。
+ */
+const todoPendingCount = computed(() => {
+  if (!todoStore.loadedOnce) return todoStore.openCount
+  const dir = workspace.value
+  if (!dir) return todoStore.openCount
+  return todoStore.items.filter((item) => !item.done && item.workspace === dir).length
+})
+
+const todoBadge = computed(() => {
+  const count = todoPendingCount.value
+  if (count <= 0) return ''
+  return count > 99 ? '99+' : String(count)
+})
+
+/** 待办不依赖目录：没选目录也能打开（编辑器区域只是空提示）。 */
+function openTodoOverlay(id?: string): void {
+  devOverlayShow.value = true
+  void nextTick(() => devOverlayRef.value?.openTodo(id))
+}
+
+/** 系统通知点进来时，如果不在对话页就先记下 id，回到对话页再补开。 */
+/**
+ * 后台小坞点了某个正在跑的终端：切到它的目录，再把终端弹窗展开到对应页签。
+ * 目录不同时先走一遍正常的切目录流程（会重建会话列表），避免弹窗接错 cwd。
+ */
+async function openTerminalFromDock(intent: TerminalOpenIntent): Promise<void> {
+  if (intent.cwd && directoryKey(intent.cwd) !== directoryKey(workspace.value)) {
+    await selectDirectory(intent.cwd)
+  }
+  terminalOpenSessionId.value = intent.sessionId
+  terminalOpen.value = true
+}
+
+function onExternalTerminalOpen(event: Event): void {
+  const detail = (event as CustomEvent<TerminalOpenIntent>).detail
+  if (detail?.sessionId) void openTerminalFromDock(detail)
+}
+
+/** 后台指示器（右下角小坞）点某条待办时，直接在当前会话里展开它。 */
+function onExternalTodoOpen(event: Event): void {
+  const id = (event as CustomEvent<{ id?: string }>).detail?.id
+  if (id) openTodoOverlay(id)
+}
+
+function openTodoFromNotification(id: string): void {
+  if (route.name !== 'chat') {
+    setPendingTodoOpen(id)
+    return
+  }
+  openTodoOverlay(id)
+}
+
+/** Dock 角标：只看逾期数，归零即清空。 */
+watch(
+  () => todoStore.counts.overdue,
+  (count) => window.api?.todo?.setBadge(count),
+  { immediate: true }
+)
+
+/** 去处理：把待办文本与关联代码填进输入框，由用户自己回车发送。 */
+async function onTodoFill(payload: {
+  text: string
+  refs: TodoRef[]
+  itemId: string
+}): Promise<void> {
+  const before = new Set(
+    composerContexts.value.map((block) => `${block.rel}:${block.from}-${block.to}`)
+  )
+  const blocks = await buildTodoRefBlocks(payload.refs)
+  const merged = mergeContextBlocks(composerContexts.value, blocks)
+  composerContexts.value = merged.blocks
+  const fresh = merged.blocks
+    .filter((block) => !before.has(`${block.rel}:${block.from}-${block.to}`))
+    .map(contextHeader)
+  const text = fresh.length > 0 ? `${payload.text}\n\n${fresh.join(' ')}` : payload.text
+  composerSeed.value = text
+  composerSeedKey.value += 1
+  devOverlayShow.value = false
+  await nextTick()
+  composerRef.value?.focus()
+  if (merged.dropped > 0) {
+    message.warning(`引用已到上限，${merged.dropped} 段没加进去`)
+  }
+}
+
+const LANGUAGE_BY_EXT: Record<string, string> = {
+  ts: 'typescript',
+  tsx: 'tsx',
+  js: 'javascript',
+  jsx: 'jsx',
+  vue: 'vue',
+  go: 'go',
+  py: 'python',
+  rs: 'rust',
+  java: 'java',
+  sql: 'sql',
+  json: 'json',
+  md: 'markdown',
+  css: 'css',
+  scss: 'scss',
+  yaml: 'yaml',
+  yml: 'yaml'
+}
+
+/** 把待办里的 `文件:行号` 读成代码块，失败就跳过这一条引用。 */
+async function buildTodoRefBlocks(refs: TodoRef[]): Promise<EditorContextBlock[]> {
+  if (!workspace.value || refs.length === 0) return []
+  const blocks: EditorContextBlock[] = []
+  for (const ref of refs) {
+    try {
+      const read = await fileService.readText(workspace.value, ref.rel)
+      if (!read.ok || !read.content) continue
+      const lines = read.content.split('\n')
+      const line = ref.line && ref.line >= 1 && ref.line <= lines.length ? ref.line : 1
+      const ext = ref.rel.split('.').pop()?.toLowerCase() || ''
+      blocks.push({
+        rel: ref.rel,
+        name: ref.rel.split('/').pop() || ref.rel,
+        language: LANGUAGE_BY_EXT[ext] || 'text',
+        from: line,
+        to: line,
+        text: lines[line - 1] || '',
+        dirty: false
+      })
+    } catch {
+      // 文件读不到（删了 / 越界）不影响把待办文字带进对话。
+    }
+  }
+  return blocks
+}
+
+/** 头部快捷入口与输入框 /git、/edit 共用：打开浮窗并直接切到对应视图。 */
+function onQuickAction(page: 'git' | 'editor'): void {
   if (!workspace.value) {
     message.warning('请先选择目录')
     return
   }
   devOverlayShow.value = true
+  void nextTick(() => devOverlayRef.value?.openView(page))
 }
 
 /** 关闭浮窗后把焦点还给输入框，接着对话。 */
@@ -140,6 +296,8 @@ const workspaceId = computed(() => routeWorkspaceId(route.query.workspaceId))
 const spaceReady = ref(false)
 let disposed = false
 let bootGeneration = 0
+/** 接手的是后台还在跑的会话（不是本组件发起的），跑完要自己刷新一次消息。 */
+let adoptedRunId: number | null = null
 
 /** 空间下的全部会话（归属以服务端 workspaceId 为准）。 */
 const spaceConversations = computed(() =>
@@ -217,12 +375,34 @@ async function loadAgentSkills(id: number | null, force = false): Promise<void> 
     skillsCache.set(id, list)
     if (currentAgentDbId.value === id) agentSkills.value = list
   } catch {
-    if (currentAgentDbId.value === id) agentSkills.value = []
+    // 强制刷新失败时保留现有列表：网络抖动不该让「/」里的技能凭空消失。
+    if (!force && currentAgentDbId.value === id) agentSkills.value = []
   }
 }
 
+/** 菜单打开时静默刷新一次绑定：控制台改绑定、插件同步后缓存会滞后。 */
+let skillsRefreshAt = 0
+function onRefreshSkills(): void {
+  const now = Date.now()
+  if (now - skillsRefreshAt < 2000) return
+  skillsRefreshAt = now
+  void loadAgentSkills(currentAgentDbId.value, true)
+}
+
+let releaseTodoReminder: (() => void) | null = null
+
 onMounted(() => {
-  if (session.loggedIn) void initialize()
+  if (session.loggedIn) {
+    void initialize()
+    void todoStore.load()
+  }
+  releaseTodoReminder = startTodoReminder((id) => openTodoFromNotification(id))
+  window.addEventListener('everycode:open-todo', onExternalTodoOpen)
+  window.addEventListener('everycode:open-terminal', onExternalTerminalOpen)
+  const pendingTerminal = takePendingTerminalOpen()
+  if (pendingTerminal) void openTerminalFromDock(pendingTerminal)
+  const pending = takePendingTodoOpen()
+  if (pending) void nextTick(() => openTodoOverlay(pending))
 })
 
 watch(
@@ -239,7 +419,10 @@ watch(
     models.value = []
     conversations.value = []
     startNew()
-    if (session.loggedIn) void initialize()
+    if (session.loggedIn) {
+      void initialize()
+      void todoStore.load(true)
+    }
   }
 )
 
@@ -294,6 +477,10 @@ onUnmounted(() => {
   bootGeneration += 1
   releaseSocket?.()
   releaseSocket = null
+  window.removeEventListener('everycode:open-todo', onExternalTodoOpen)
+  window.removeEventListener('everycode:open-terminal', onExternalTerminalOpen)
+  releaseTodoReminder?.()
+  releaseTodoReminder = null
   abort?.abort()
 })
 
@@ -984,9 +1171,10 @@ function numberOrNull(value: string | null): number | null {
         <div class="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            class="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
+            class="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ec-fg-muted)] transition-colors hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
             title="代码编辑器（当前目录）"
-            @click="openDevOverlay()"
+            :disabled="!workspace"
+            @click="onQuickAction('editor')"
           >
             <svg
               width="16"
@@ -999,8 +1187,95 @@ function numberOrNull(value: string | null): number | null {
               <path d="M8 6l-6 6 6 6M16 6l6 6-6 6" />
             </svg>
           </button>
+          <button
+            type="button"
+            class="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ec-fg-muted)] transition-colors hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+            title="Git 源代码管理（当前目录）"
+            :disabled="!workspace"
+            @click="onQuickAction('git')"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <circle cx="6" cy="6" r="3" />
+              <circle cx="6" cy="18" r="3" />
+              <circle cx="18" cy="9" r="3" />
+              <path d="M6 9v6M18 12a6 6 0 0 1-6 6H9" />
+            </svg>
+          </button>
+          <button
+            ref="todoAnchor"
+            type="button"
+            class="relative flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ec-fg-muted)] transition-colors hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
+            title="待办"
+            @click="openTodoOverlay()"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <rect x="4" y="4" width="16" height="16" rx="3" />
+              <path d="M8.5 12.5l2.5 2.5 4.5-5" />
+            </svg>
+            <span
+              v-if="todoBadge"
+              class="absolute -right-0.5 -top-0.5 min-w-[15px] rounded-full bg-[var(--ec-danger)] px-1 py-[1px] text-center text-[10px] font-semibold leading-none text-white"
+              :title="`${todoPendingCount} 条待办未完成`"
+            >
+              {{ todoBadge }}
+            </span>
+          </button>
+          <button
+            type="button"
+            class="relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors"
+            :class="
+              terminalOpen
+                ? 'bg-[color-mix(in_srgb,var(--ec-accent)_16%,transparent)] text-[var(--ec-accent)]'
+                : 'text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]'
+            "
+            title="终端（当前目录）"
+            aria-label="打开终端"
+            :aria-expanded="terminalOpen"
+            @click="terminalOpen = !terminalOpen"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <rect x="3" y="4" width="18" height="16" rx="3" />
+              <path d="M7 9l3 3-3 3M13 15h4" />
+            </svg>
+            <span
+              v-if="terminalBadge"
+              class="absolute -right-0.5 -top-0.5 min-w-[15px] rounded-full bg-[var(--ec-accent)] px-1 py-[1px] text-center text-[10px] font-semibold leading-none text-white"
+              :title="`当前目录还有 ${terminalBadge} 个终端在后台`"
+            >
+              {{ terminalBadge }}
+            </span>
+          </button>
         </div>
       </header>
+      <!-- 终端弹窗：锚在待办图标底边，向右工具条左侧展开 -->
+      <TerminalPopover
+        v-model:show="terminalOpen"
+        :anchor="todoAnchor"
+        :cwd="workspace"
+        :dir-label="devDirLabel"
+        :open-session-id="terminalOpenSessionId"
+      />
       <p
         v-if="errorText"
         class="border-b border-[color-mix(in_srgb,var(--ec-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--ec-danger)_12%,transparent)] px-5 py-2 text-sm text-[var(--ec-danger)]"
@@ -1036,6 +1311,8 @@ function numberOrNull(value: string | null): number | null {
         @send="send"
         @stop="stop"
         @open-ref="openEditorAt"
+        @quick-action="onQuickAction"
+        @refresh-skills="onRefreshSkills"
         @change-workspace="changeWorkspace"
         @clear-workspace="clearWorkspace"
         @create-workspace="openWorkspaceDialog()"
@@ -1074,6 +1351,7 @@ function numberOrNull(value: string | null): number | null {
       :dir="workspace"
       :dir-label="devDirLabel"
       @add-context="onDevAddContext"
+      @fill-chat="onTodoFill"
     />
   </div>
 </template>

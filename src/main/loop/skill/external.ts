@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, existsSync, statSync } from 'fs'
 import { homedir } from 'os'
 import { basename, join, sep } from 'path'
+import { parse as parseYaml } from 'yaml'
 
 /**
  * 本机已有技能生态的导入：Claude Code（~/.claude/skills）与
@@ -39,24 +40,43 @@ function sourceRoots(source: ExternalSkillSource): string[] {
   if (source === 'claude') {
     return [join(home, '.claude', 'skills')]
   }
-  return [join(home, '.config', 'opencode', 'skill'), join(home, '.opencode', 'skill')]
+  // OpenCode 历史上用单数 skill，新版用复数 skills，两个都要扫。
+  return [
+    join(home, '.config', 'opencode', 'skill'),
+    join(home, '.config', 'opencode', 'skills'),
+    join(home, '.opencode', 'skill'),
+    join(home, '.opencode', 'skills')
+  ]
 }
 
 function normalizeSource(source: unknown): ExternalSkillSource {
   return source === 'claude' ? 'claude' : 'opencode'
 }
 
-/** 解析 SKILL.md 头部的 name / description（YAML frontmatter，只取纯文本行）。 */
+/** 解析 SKILL.md 头部的 name / description（YAML frontmatter）。 */
 function parseSkillMeta(content: string): { name: string; description: string } {
+  const head = content.slice(0, 8000)
+  const match = head.match(/^---\r?\n([\s\S]*?)\r?\n---/)
+  if (match) {
+    try {
+      const data = parseYaml(match[1]) as Record<string, unknown> | null
+      // description 常写成 `>` / `|` 折叠块，按 YAML 解析才不会只剩一个 ">"。
+      const name = typeof data?.name === 'string' ? data.name.trim() : ''
+      const description =
+        typeof data?.description === 'string' ? data.description.trim().replace(/\s+/g, ' ') : ''
+      if (name || description) return { name, description }
+    } catch {
+      // YAML 不合法时退回逐行解析，尽量给出可读的候选。
+    }
+  }
   let name = ''
   let description = ''
-  const head = content.slice(0, 4000)
-  const match = head.match(/^---\r?\n([\s\S]*?)\r?\n---/)
   const body = match ? match[1] : head
   for (const line of body.split(/\r?\n/)) {
     const pair = line.match(/^(name|description)\s*:\s*(.+)\s*$/)
     if (!pair) continue
     const value = pair[2].trim().replace(/^["']|["']$/g, '')
+    if (value === '>' || value === '|') continue
     if (pair[1] === 'name' && !name) name = value
     if (pair[1] === 'description' && !description) description = value
     if (name && description) break
@@ -113,9 +133,14 @@ export function readExternalSkill(source: unknown, name: string): ExternalSkillR
   if (!wanted || wanted.includes('/') || wanted.includes('\\') || wanted.includes('..')) {
     throw new Error('技能名无效')
   }
-  const root = sourceRoots(kind)
+  let root = sourceRoots(kind)
     .map((dir) => join(dir, wanted))
     .find((dir) => existsSync(join(dir, SKILL_FILE)))
+  if (!root) {
+    // 列表里展示的是 SKILL.md 的 name，目录名可能和它不同，按元信息名再找一次。
+    const hit = listExternalSkills(kind).find((item) => item.name === wanted)
+    if (hit) root = hit.path
+  }
   if (!root)
     throw new Error(
       `在 ${kind === 'claude' ? 'Claude Code' : 'OpenCode'} 技能目录里没找到「${wanted}」`

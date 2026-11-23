@@ -64,6 +64,10 @@ export interface LibrarySkill {
   http: LibraryHttpConfig | null
   usedBy: number
   isGlobal: boolean
+  /** 来源：custom 自建 / package 插件包同步；老版本服务端可能不返回。 */
+  origin?: string
+  /** 包私有条目所属的插件包 ID；自建条目为空串。 */
+  packageId?: string
 }
 
 export interface LibraryToolBody {
@@ -369,7 +373,9 @@ function normalizeSkill(raw: unknown): LibrarySkill {
     content: typeof data.content === 'string' ? data.content : '',
     http: normalizeHttp(data.http),
     usedBy: typeof data.usedBy === 'number' ? data.usedBy : 0,
-    isGlobal: data.isGlobal === true
+    isGlobal: data.isGlobal === true,
+    origin: typeof data.origin === 'string' && data.origin ? data.origin : 'custom',
+    packageId: typeof data.packageId === 'string' ? data.packageId : ''
   }
 }
 

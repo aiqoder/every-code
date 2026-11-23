@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import type { EditorLineRef } from '@shared/editor'
-import type { QuestionAnswerPayload, TimelineItem } from '../types'
+import type { QuestionAnswerPayload, TimelineItem, ToolTimelineItem } from '../types'
 import AskQuestionCard from './AskQuestionCard.vue'
 import ChevronIcon from './ChevronIcon.vue'
 import MarkdownBody from './MarkdownBody.vue'
 import ReasoningBlock from './ReasoningBlock.vue'
 import TaskCard from './TaskCard.vue'
 import TodoWriterCard from './TodoWriterCard.vue'
+import CopyIcon from './icons/CopyIcon.vue'
+import EditIcon from './icons/EditIcon.vue'
 import {
   refLabel,
   splitMessageSegments,
@@ -128,14 +130,118 @@ async function writeClipboard(text: string): Promise<void> {
   if (!ok) throw new Error('复制失败')
 }
 
-function toolOpen(id: string, pending: boolean): boolean {
+function toolOpen(id: string): boolean {
   const chosen = openTools.value[id]
-  return chosen === undefined ? pending : chosen
+  return chosen === undefined ? false : chosen
 }
 
-function toggleTool(id: string, pending: boolean): void {
-  openTools.value[id] = !toolOpen(id, pending)
+function toggleTool(id: string): void {
+  openTools.value[id] = !toolOpen(id)
 }
+
+/** 这些工具自带卡片（任务计划 / 子代理 / 提问），不并入工具统计 */
+const CARD_TOOL_NAMES = new Set(['todowriter', 'Task', 'AskQuestion'])
+
+const openGroups = ref<Record<string, boolean>>({})
+
+/** 当前鼠标所在的轮次，用来只在悬停时露出该轮的复制按钮 */
+const hoveredSeg = ref('')
+
+function groupOpen(key: string): boolean {
+  return openGroups.value[key] === true
+}
+
+function toggleGroup(key: string): void {
+  openGroups.value[key] = !groupOpen(key)
+}
+
+type TimelineRow = { seg: string } & (
+  | { type: 'item'; key: string; item: TimelineItem; index: number }
+  | { type: 'capsule'; key: string; tools: ToolTimelineItem[] }
+  | { type: 'copy'; key: string; text: string }
+)
+
+/**
+ * 生成期间只保留最新一个正在执行的工具行，避免刷屏；
+ * 一轮对话结束后，同一轮的工具合并成一条「已使用工具 x 次」放在该轮最顶部，
+ * 并在该轮末尾只挂一个复制按钮。
+ */
+const rows = computed<TimelineRow[]>(() => {
+  const items = props.items
+  let lastUser = -1
+  for (let cursor = items.length - 1; cursor >= 0; cursor -= 1) {
+    if (items[cursor]?.kind === 'user') {
+      lastUser = cursor
+      break
+    }
+  }
+
+  /** 按用户消息切分轮次，每段包含一条用户消息及其后的回复 */
+  const segments: Array<[number, number]> = []
+  let start = 0
+  for (let cursor = 1; cursor <= items.length; cursor += 1) {
+    if (cursor === items.length || items[cursor]?.kind === 'user') {
+      segments.push([start, cursor])
+      start = cursor
+    }
+  }
+
+  const out: TimelineRow[] = []
+  for (const [from, to] of segments) {
+    const live = props.sending && lastUser >= from && lastUser < to
+    const seg = `seg-${from}`
+    const tools: ToolTimelineItem[] = []
+    let latestTool = -1
+    const texts: string[] = []
+    for (let cursor = from; cursor < to; cursor += 1) {
+      const item = items[cursor]
+      if (item?.kind === 'assistant' && item.text.trim()) texts.push(item.text.trim())
+      if (item?.kind === 'tool' && !CARD_TOOL_NAMES.has(item.name)) {
+        tools.push(item)
+        latestTool = cursor
+      }
+    }
+    let capsuleDone = false
+    // 生成中只在最后一个工具还没被正文接过时显示它，避免旧工具行一直挂着
+    let toolVisible = latestTool >= 0
+    if (toolVisible) {
+      for (let cursor = latestTool + 1; cursor < to; cursor += 1) {
+        const later = items[cursor]
+        if (later?.kind === 'assistant' && later.text.trim()) {
+          toolVisible = false
+          break
+        }
+      }
+    }
+    const pushCapsule = (): void => {
+      if (live || capsuleDone || !tools.length) return
+      capsuleDone = true
+      out.push({ type: 'capsule', seg, key: `group-${tools[0]?.id ?? out.length}`, tools })
+    }
+    for (let cursor = from; cursor < to; cursor += 1) {
+      const item = items[cursor]
+      if (!item) continue
+      if (item.kind === 'user') {
+        out.push({ type: 'item', seg, key: item.id, item, index: cursor })
+        pushCapsule()
+        continue
+      }
+      pushCapsule()
+      if (!live && item.kind === 'tool' && !CARD_TOOL_NAMES.has(item.name)) continue
+      // 生成中只显示最新一个仍在执行的工具，之前的工具行不再占位
+      if (live && item.kind === 'tool' && !CARD_TOOL_NAMES.has(item.name)) {
+        if (!toolVisible || cursor !== latestTool) continue
+      }
+      // 思考块结束后（此刻既没有正文也不在思考）整条助手消息不再占位
+      if (item.kind === 'assistant' && !item.text.trim() && !assistantStreaming(cursor)) continue
+      out.push({ type: 'item', seg, key: item.id, item, index: cursor })
+    }
+    pushCapsule()
+    if (!live && texts.length)
+      out.push({ type: 'copy', seg, key: `copy-${from}`, text: texts.join('\n\n') })
+  }
+  return out
+})
 
 function toolPreview(args: string, result: string): string {
   return (result.trim() || args.trim()).replace(/\s+/g, ' ')
@@ -164,169 +270,233 @@ function assistantStreaming(index: number): boolean {
         消息直接发给服务端会话。读文件、改代码、跑命令和技能脚本在这台电脑上执行。
       </p>
     </div>
-    <div v-else class="mx-auto flex max-w-3xl flex-col gap-4">
-      <article v-for="(item, index) in items" :key="item.id" class="min-w-0">
-        <div
-          v-if="item.kind === 'user'"
-          class="group ml-auto flex w-full max-w-[85%] flex-col items-end"
-        >
-          <form
-            v-if="editingId === item.id"
-            class="w-full rounded-2xl border border-[var(--ec-field-border)] bg-[var(--ec-field)] px-3 pt-2 pb-2 focus-within:border-[var(--ec-accent)]"
-            @submit.prevent="submitEdit(item)"
-          >
-            <textarea
-              ref="editorRef"
-              v-model="draft"
-              rows="3"
-              class="w-full resize-none border-0 bg-transparent text-sm leading-6 text-[var(--ec-fg)] outline-none"
-              aria-label="编辑消息"
-              @keydown="onEditKeydown($event, item)"
-            />
-            <div class="mt-1 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                class="rounded-md px-2 py-1 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
-                @click="cancelEdit"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                class="rounded-full px-3 py-1 text-xs disabled:cursor-default"
-                :class="
-                  draft.trim()
-                    ? 'bg-[var(--ec-accent)] text-[var(--ec-on-accent)] hover:bg-[var(--accent-hover)]'
-                    : 'bg-[color-mix(in_srgb,var(--ec-fg)_12%,transparent)] text-[var(--ec-fg-muted)]'
-                "
-                :disabled="!draft.trim() || sending"
-              >
-                发送
-              </button>
-            </div>
-          </form>
-          <template v-else>
-            <div
-              class="rounded-2xl bg-[var(--ec-accent)] px-4 py-3 text-sm leading-6 break-words whitespace-pre-wrap text-[var(--ec-on-accent)] select-text"
-            >
-              <template v-for="(seg, segIndex) in segments(item.text)" :key="segIndex">
-                <span v-if="seg.kind === 'text'">{{ seg.text }}</span>
-                <button
-                  v-else-if="seg.kind === 'ref'"
-                  type="button"
-                  class="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--ec-on-accent)_38%,transparent)] bg-[color-mix(in_srgb,var(--ec-on-accent)_15%,transparent)] px-2 py-0 align-middle font-mono text-[0.92em] leading-5 whitespace-nowrap hover:bg-[color-mix(in_srgb,var(--ec-on-accent)_28%,transparent)]"
-                  :title="`在编辑器中打开 ${seg.token}`"
-                  @click="emit('open-ref', seg.ref)"
-                >
-                  {{ refLabel(seg.token) }}
-                </button>
-                <span
-                  v-else
-                  class="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-full border border-[color-mix(in_srgb,#d4a017_45%,transparent)] bg-[color-mix(in_srgb,#d4a017_18%,transparent)] px-2 py-0 align-middle font-mono text-[0.92em] font-semibold leading-5 whitespace-nowrap text-[#d4a017]"
-                  title="技能"
-                >
-                  {{ seg.text }}
-                </span>
-              </template>
-            </div>
-            <div
-              class="mt-1 flex gap-1"
-              :class="
-                copiedId === item.id
-                  ? 'opacity-100'
-                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-              "
-            >
-              <button
-                type="button"
-                class="rounded-md px-1.5 py-0.5 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
-                @click="copyMessage(item.id, item.text)"
-              >
-                {{ copiedId === item.id ? '已复制' : '复制' }}
-              </button>
-              <button
-                v-if="canEdit(item)"
-                type="button"
-                class="rounded-md px-1.5 py-0.5 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
-                @click="startEdit(item)"
-              >
-                编辑
-              </button>
-            </div>
-          </template>
-        </div>
-        <div
-          v-else-if="item.kind === 'assistant'"
-          class="group min-w-0 text-sm leading-6 text-[var(--ec-fg)]"
-        >
-          <ReasoningBlock
-            v-if="item.reasoning.trim()"
-            :content="item.reasoning"
-            :live="assistantStreaming(index) && !item.text.trim()"
-          />
-          <MarkdownBody
-            v-if="item.text"
-            :content="item.text"
-            :streaming="assistantStreaming(index)"
-          />
-          <div
-            v-if="item.text.trim() || item.reasoning.trim()"
-            class="mt-1 flex"
-            :class="
-              copiedId === item.id
-                ? 'opacity-100'
-                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-            "
-          >
-            <button
-              type="button"
-              class="rounded-md px-1.5 py-0.5 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
-              @click="copyMessage(item.id, item.text || item.reasoning)"
-            >
-              {{ copiedId === item.id ? '已复制' : '复制' }}
-            </button>
-          </div>
-        </div>
-        <TodoWriterCard
-          v-else-if="item.kind === 'tool' && item.name === 'todowriter'"
-          :item="item"
-        />
-        <TaskCard v-else-if="item.kind === 'tool' && item.name === 'Task'" :item="item" />
-        <AskQuestionCard
-          v-else-if="item.kind === 'tool' && item.name === 'AskQuestion'"
-          :item="item"
-          @answer="emit('answer', $event)"
-        />
-        <div v-else-if="item.kind === 'tool'">
+    <div v-else class="mx-auto flex max-w-3xl flex-col gap-4" @mouseleave="hoveredSeg = ''">
+      <template v-for="row in rows" :key="row.key">
+        <article v-if="row.type === 'capsule'" class="min-w-0" @mouseenter="hoveredSeg = row.seg">
           <button
             type="button"
-            class="flex w-full min-w-0 items-center gap-1.5 py-0.5 text-left text-xs text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]"
-            :aria-expanded="toolOpen(item.id, item.pending)"
-            @click="toggleTool(item.id, item.pending)"
+            class="flex w-full min-w-0 items-center gap-1.5 py-0.5 text-left text-xs text-[var(--ec-fg-muted)] opacity-80 hover:text-[var(--ec-fg)] hover:opacity-100"
+            :aria-expanded="groupOpen(row.key)"
+            @click="toggleGroup(row.key)"
           >
-            <ChevronIcon :open="toolOpen(item.id, item.pending)" />
-            <span class="shrink-0 font-mono" :class="item.pending ? 'text-[var(--ec-accent)]' : ''"
-              >{{ item.name }}{{ toolPreview(item.args, item.result) ? ':' : '' }}</span
-            >
-            <span
-              v-if="toolPreview(item.args, item.result)"
-              class="min-w-0 flex-1 truncate font-mono"
-              >{{ toolPreview(item.args, item.result) }}</span
-            >
+            <ChevronIcon :open="groupOpen(row.key)" />
+            <span>已使用工具 {{ row.tools.length }} 次</span>
           </button>
-          <pre
-            v-if="toolOpen(item.id, item.pending)"
-            class="mt-1 max-h-64 overflow-auto pl-5 font-mono text-xs leading-5 whitespace-pre-wrap text-[var(--ec-fg)] select-text"
-            >{{ item.args }}{{ item.result ? '\n' + item.result : '' }}</pre>
-        </div>
-        <p
-          v-else
-          class="text-sm"
-          :class="item.tone === 'error' ? 'text-[var(--ec-danger)]' : 'text-[var(--ec-fg-muted)]'"
+          <div v-if="groupOpen(row.key)" class="mt-1.5 flex flex-col gap-0.5 pl-1">
+            <div v-for="tool in row.tools" :key="tool.id" class="min-w-0">
+              <button
+                type="button"
+                class="flex w-full min-w-0 items-center gap-1.5 py-0.5 text-left text-xs text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]"
+                :aria-expanded="toolOpen(tool.id)"
+                @click="toggleTool(tool.id)"
+              >
+                <ChevronIcon :open="toolOpen(tool.id)" />
+                <span class="shrink-0 font-mono">{{ tool.name }}</span>
+                <span
+                  v-if="toolPreview(tool.args, tool.result)"
+                  class="min-w-0 flex-1 truncate font-mono"
+                  >{{ toolPreview(tool.args, tool.result) }}</span
+                >
+              </button>
+              <pre
+                v-if="toolOpen(tool.id)"
+                class="mt-1 max-h-64 overflow-auto pl-5 font-mono text-xs leading-5 whitespace-pre-wrap text-[var(--ec-fg)] select-text"
+                >{{ tool.args }}{{ tool.result ? '\n' + tool.result : '' }}</pre>
+            </div>
+          </div>
+        </article>
+        <article
+          v-else-if="row.type === 'copy'"
+          class="flex justify-start transition-opacity"
+          :class="hoveredSeg === row.seg ? 'opacity-100' : 'opacity-0 focus-within:opacity-100'"
+          @mouseenter="hoveredSeg = row.seg"
         >
-          {{ item.text }}
-        </p>
-      </article>
+          <button
+            type="button"
+            class="grid h-6 w-6 place-items-center rounded-md hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]"
+            :class="
+              copiedId === row.key
+                ? 'text-[var(--ec-accent)]'
+                : 'text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]'
+            "
+            :title="copiedId === row.key ? '已复制' : '复制'"
+            :aria-label="copiedId === row.key ? '已复制' : '复制'"
+            @click="copyMessage(row.key, row.text)"
+          >
+            <CopyIcon class="h-3.5 w-3.5" />
+          </button>
+        </article>
+        <article v-else class="min-w-0" @mouseenter="hoveredSeg = row.seg">
+          <div
+            v-if="row.item.kind === 'user'"
+            class="ml-auto flex w-full max-w-[85%] flex-col items-end"
+          >
+            <form
+              v-if="editingId === row.item.id"
+              class="w-full rounded-2xl border border-[var(--ec-field-border)] bg-[var(--ec-field)] px-3 pt-2 pb-2 focus-within:border-[var(--ec-accent)]"
+              @submit.prevent="submitEdit(row.item)"
+            >
+              <textarea
+                ref="editorRef"
+                v-model="draft"
+                rows="3"
+                class="w-full resize-none border-0 bg-transparent text-sm leading-6 text-[var(--ec-fg)] outline-none"
+                aria-label="编辑消息"
+                @keydown="onEditKeydown($event, row.item)"
+              />
+              <div class="mt-1 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  class="rounded-md px-2 py-1 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
+                  @click="cancelEdit"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  class="rounded-full px-3 py-1 text-xs disabled:cursor-default"
+                  :class="
+                    draft.trim()
+                      ? 'bg-[var(--ec-accent)] text-[var(--ec-on-accent)] hover:bg-[var(--accent-hover)]'
+                      : 'bg-[color-mix(in_srgb,var(--ec-fg)_12%,transparent)] text-[var(--ec-fg-muted)]'
+                  "
+                  :disabled="!draft.trim() || sending"
+                >
+                  发送
+                </button>
+              </div>
+            </form>
+            <div v-else class="group flex max-w-full flex-col items-end">
+              <div
+                class="max-w-full min-w-0 rounded-2xl bg-[var(--ec-accent)] px-4 py-3 text-sm leading-6 break-words whitespace-pre-wrap [overflow-wrap:anywhere] text-[var(--ec-on-accent)] select-text"
+              >
+                <template v-for="(seg, segIndex) in segments(row.item.text)" :key="segIndex">
+                  <span v-if="seg.kind === 'text'">{{ seg.text }}</span>
+                  <button
+                    v-else-if="seg.kind === 'ref'"
+                    type="button"
+                    class="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--ec-on-accent)_38%,transparent)] bg-[color-mix(in_srgb,var(--ec-on-accent)_15%,transparent)] px-2 py-0 align-middle font-mono text-[0.92em] leading-5 whitespace-nowrap hover:bg-[color-mix(in_srgb,var(--ec-on-accent)_28%,transparent)]"
+                    :title="`在编辑器中打开 ${seg.token}`"
+                    @click="emit('open-ref', seg.ref)"
+                  >
+                    {{ refLabel(seg.token) }}
+                  </button>
+                  <span
+                    v-else
+                    class="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-full border border-[color-mix(in_srgb,#d4a017_45%,transparent)] bg-[color-mix(in_srgb,#d4a017_18%,transparent)] px-2 py-0 align-middle font-mono text-[0.92em] font-semibold leading-5 whitespace-nowrap text-[#d4a017]"
+                    title="技能"
+                  >
+                    {{ seg.text }}
+                  </span>
+                </template>
+              </div>
+              <div
+                class="mt-1 flex gap-1 transition-opacity"
+                :class="
+                  copiedId === row.item.id
+                    ? 'opacity-100'
+                    : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                "
+              >
+                <button
+                  type="button"
+                  class="grid h-6 w-6 place-items-center rounded-md hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]"
+                  :class="
+                    copiedId === row.item.id
+                      ? 'text-[var(--ec-accent)]'
+                      : 'text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]'
+                  "
+                  :title="copiedId === row.item.id ? '已复制' : '复制'"
+                  :aria-label="copiedId === row.item.id ? '已复制' : '复制'"
+                  @click="copyMessage(row.item.id, row.item.text)"
+                >
+                  <CopyIcon class="h-3.5 w-3.5" />
+                </button>
+                <button
+                  v-if="canEdit(row.item)"
+                  type="button"
+                  class="grid h-6 w-6 place-items-center rounded-md text-[var(--ec-fg-muted)] transition-colors hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
+                  title="编辑"
+                  aria-label="编辑"
+                  @click="startEdit(row.item)"
+                >
+                  <EditIcon class="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+          <div
+            v-else-if="row.item.kind === 'assistant'"
+            class="group min-w-0 text-sm leading-6 text-[var(--ec-fg)]"
+          >
+            <ReasoningBlock
+              v-if="row.item.reasoning.trim()"
+              :content="row.item.reasoning"
+              :live="assistantStreaming(row.index) && !row.item.text.trim()"
+            />
+            <MarkdownBody
+              v-if="row.item.text"
+              :content="row.item.text"
+              :streaming="assistantStreaming(row.index)"
+            />
+          </div>
+          <TodoWriterCard
+            v-else-if="row.item.kind === 'tool' && row.item.name === 'todowriter'"
+            :item="row.item"
+          />
+          <TaskCard
+            v-else-if="row.item.kind === 'tool' && row.item.name === 'Task'"
+            :item="row.item"
+          />
+          <AskQuestionCard
+            v-else-if="row.item.kind === 'tool' && row.item.name === 'AskQuestion'"
+            :item="row.item"
+            @answer="emit('answer', $event)"
+          />
+          <div v-else-if="row.item.kind === 'tool'">
+            <button
+              type="button"
+              class="flex w-full min-w-0 items-center gap-1.5 py-0.5 text-left text-xs text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]"
+              :aria-expanded="toolOpen(row.item.id)"
+              @click="toggleTool(row.item.id)"
+            >
+              <ChevronIcon :open="toolOpen(row.item.id)" />
+              <span
+                class="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                :class="
+                  row.item.pending
+                    ? 'animate-pulse bg-[var(--ec-accent)]'
+                    : 'bg-[var(--ec-fg-muted)]'
+                "
+              />
+              <span
+                class="shrink-0 font-mono"
+                :class="row.item.pending ? 'text-[var(--ec-accent)]' : ''"
+                >{{ row.item.name
+                }}{{ toolPreview(row.item.args, row.item.result) ? ':' : '' }}</span
+              >
+              <span
+                v-if="toolPreview(row.item.args, row.item.result)"
+                class="min-w-0 flex-1 truncate font-mono"
+                >{{ toolPreview(row.item.args, row.item.result) }}</span
+              >
+            </button>
+            <pre
+              v-if="toolOpen(row.item.id)"
+              class="mt-1 max-h-64 overflow-auto pl-5 font-mono text-xs leading-5 whitespace-pre-wrap text-[var(--ec-fg)] select-text"
+              >{{ row.item.args }}{{ row.item.result ? '\n' + row.item.result : '' }}</pre>
+          </div>
+          <p
+            v-else
+            class="text-sm"
+            :class="
+              row.item.tone === 'error' ? 'text-[var(--ec-danger)]' : 'text-[var(--ec-fg-muted)]'
+            "
+          >
+            {{ row.item.text }}
+          </p>
+        </article>
+      </template>
       <p v-if="sending" class="text-xs text-[var(--ec-fg-muted)]">正在生成…</p>
     </div>
   </div>

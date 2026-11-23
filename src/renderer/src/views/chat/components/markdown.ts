@@ -61,7 +61,7 @@ function wrapCodeBlocks(html: string): string {
     (_match, cls: string = '', body: string) => {
       const lang = (cls.match(/language-([\w#+.-]+)/) || [])[1] || ''
       const label = lang && lang !== 'plaintext' ? escapeHtml(lang) : ''
-      return `<div class="ec-md-code"><div class="ec-md-code-bar"><span class="ec-md-lang">${label}</span><button type="button" class="ec-md-copy" data-md-copy aria-label="复制" title="复制">复制</button></div><pre><code class="${cls}">${body}</code></pre></div>`
+      return `<div class="ec-md-code"><div class="ec-md-code-bar"><span class="ec-md-lang">${label}</span><button type="button" class="ec-md-copy" data-md-copy aria-label="复制" title="复制"><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5.9 5.9V3.9c0-.5.4-.9.9-.9h5.3c.5 0 .9.4.9.9v5.3c0 .5-.4.9-.9.9h-2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.9 5.3h5.1c.5 0 .9.4.9.9v5.3c0 .5-.4.9-.9.9H3.9c-.5 0-.9-.4-.9-.9V6.2c0-.5.4-.9.9-.9Z" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div><pre><code class="${cls}">${body}</code></pre></div>`
     }
   )
 }
