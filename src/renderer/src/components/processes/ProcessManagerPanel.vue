@@ -17,17 +17,25 @@ const emit = defineEmits<{ close: [] }>()
 const tree = ref<ProcessTree | null>(null)
 const error = ref('')
 const busyPid = ref(0)
+/** 首次加载中：Windows 的快照要起一次 PowerShell（约 1s），不能先闪一句“还没有进程”。 */
+const loading = ref(true)
 /** 折叠起来的 pid：默认全展开，点箭头才收起 */
 const collapsed = ref(new Set<number>())
 
 async function load(): Promise<void> {
   const api = window.api?.processManager
-  if (!api) return
+  if (!api) {
+    loading.value = false
+    return
+  }
+  loading.value = true
   try {
     tree.value = await api.tree()
     error.value = ''
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    loading.value = false
   }
 }
 
@@ -150,7 +158,7 @@ function formatElapsed(ms: number): string {
 
 /** 目录只留末尾两段，路径太长会把一行撑开；完整路径放在 title 里。 */
 function dirLabel(cwd: string): string {
-  const parts = cwd.split('/').filter(Boolean)
+  const parts = cwd.split(/[\\/]/).filter(Boolean)
   if (parts.length <= 2) return cwd
   return `…/${parts.slice(-2).join('/')}`
 }
@@ -230,7 +238,14 @@ function rowTitle(node: ProcessNode): string {
       </div>
 
       <div
-        v-if="rows.length === 0 && !error"
+        v-if="rows.length === 0 && !error && loading"
+        class="flex h-full flex-col items-center justify-center gap-2 text-xs text-[var(--ec-fg-muted)]"
+      >
+        <span>正在读取进程列表…</span>
+      </div>
+
+      <div
+        v-else-if="rows.length === 0 && !error"
         class="flex h-full flex-col items-center justify-center gap-2 text-xs text-[var(--ec-fg-muted)]"
       >
         <svg

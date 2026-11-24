@@ -2,7 +2,7 @@ import { execFileSync, spawn, type ChildProcess } from 'child_process'
 import { randomBytes } from 'crypto'
 import type { IPty } from 'node-pty'
 import type { ShellSpec } from './shellSpec'
-import { buildShellEnv, killPtyTree, resolveShell } from './shellSpec'
+import { buildShellEnv, killPtyTree, resolveShell, taskkillTree } from './shellSpec'
 import { createPaths, type WorkspacePaths } from './paths'
 import { guardShellCommand } from './guard'
 import { readTerminalGroups, type TerminalGroupInfo } from './processSources'
@@ -814,6 +814,7 @@ interface PsRow {
  * ps 不可用（极简容器）时返回空表，面板退化成只列会话。
  */
 function psSnapshot(): PsRow[] | null {
+  if (process.platform === 'win32') return winSnapshot()
   let text: string
   try {
     // 干净的命令行：不带 env，标题和成员预览才不会被环境变量刷屏。
@@ -868,6 +869,172 @@ function psEnvTags(): Map<number, string> {
     if (tag) tags.set(Number(matched[1]), tag)
   }
   return tags
+}
+
+/** Windows 上的一次性快照由 PowerShell 给：CIM 提供命令行/内存/创建时间，perf 计数提供 CPU%。 */
+interface WinProcRow {
+  pid: number
+  ppid: number
+  rss: number
+  ageMs: number
+  name: string
+  command: string
+  cpu: number
+}
+
+/**
+ * 跑一段 PowerShell 并把结果取回来。
+ *
+ * Windows 没有 ps，进程管理器只能靠它。两次尝试：系统自带的 Windows PowerShell
+ * 优先（一定存在），其次 PowerShell 7。输出编码强制 UTF-8，否则中文命令行会按
+ * 936 编码吐出来，整段 JSON 变乱码。
+ */
+function runPowerShell(script: string): string | null {
+  for (const exe of ['powershell.exe', 'pwsh.exe']) {
+    try {
+      return execFileSync(
+        exe,
+        [
+          '-NoLogo',
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          script
+        ],
+        { encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true }
+      )
+    } catch {
+      // 换下一个解释器；两个都失败就当快照不可用
+    }
+  }
+  return null
+}
+
+/**
+ * 快照脚本：
+ * - Win32_PerfFormattedData_PerfProc_Process 给瞬时 CPU%（多核要除核数，ps 的口径是按单核算）
+ * - Win32_Process 给 pid / ppid / 内存 / 创建时间 / 完整命令行
+ * 一次进程枚举就够，不要按 pid 逐条查，几百个进程会慢到几秒。
+ */
+const WIN_SNAPSHOT_SCRIPT = [
+  // 用来在结果里认出「本次快照自己的 PowerShell 进程」，避免面板里多出一行幽灵
+  '#everycode-proc-snapshot',
+  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  "$ErrorActionPreference = 'Stop'",
+  '$cpu = @{}',
+  'try {',
+  '  Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop | ForEach-Object {',
+  '    $id = [int]$_.IDProcess',
+  '    if ($id -gt 0) { $cpu[$id] = [double]$_.PercentProcessorTime }',
+  '  }',
+  '} catch { }',
+  '$now = Get-Date',
+  'Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {',
+  '  $id = [int]$_.ProcessId',
+  '  $age = 0',
+  '  if ($_.CreationDate) { $age = [int64]($now - $_.CreationDate).TotalMilliseconds }',
+  '  $pct = 0.0',
+  // 口径对齐 ps 的 pcpu：占满一个核就是 100，多核机器上不除核数
+  '  if ($cpu.ContainsKey($id)) { $pct = [math]::Round([math]::Min(100, [double]$cpu[$id]), 1) }',
+  '  [pscustomobject]@{',
+  '    pid = $id',
+  '    ppid = [int]$_.ParentProcessId',
+  '    rss = [int64]($_.WorkingSetSize / 1KB)',
+  '    ageMs = $age',
+  '    name = [string]$_.Name',
+  '    command = [string]$_.CommandLine',
+  '    cpu = $pct',
+  '  }',
+  '} | ConvertTo-Json -Compress -Depth 3'
+].join('\n')
+
+/** 毫秒 → ps 的 etime 口径（`36:12:05`，小时不封顶），下游 parseEtimeMs 直接吃。 */
+function msToEtime(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${hours}:${pad(minutes)}:${pad(seconds)}`
+}
+
+/**
+ * Windows 没有进程组，pid == pgid 那套不成立。
+ *
+ * 这里按「谁是主应用的直接子进程」倒推组号：pty 拉起的 shell 就是主应用的直接
+ * 子进程（实测 conhost 不占这一层），它下面的一切都归到它这一组。这样面板的
+ * 「N 个子进程」「整组结束」和终端页签登记的 pgid 能对上。
+ */
+function assignWindowsGroups(rows: PsRow[]): void {
+  const byPid = new Map<number, PsRow>()
+  for (const row of rows) byPid.set(row.pid, row)
+  for (const row of rows) {
+    if (row.pid === process.pid) {
+      row.pgid = row.pid
+      continue
+    }
+    let root = row
+    for (let guard = 0; guard < 64; guard += 1) {
+      const parent = byPid.get(root.ppid)
+      if (!parent || parent.pid === process.pid) break
+      root = parent
+    }
+    row.pgid = root.pid
+  }
+}
+
+/** Windows 版快照；拿不到（PowerShell 被策略挡住 / 超时）时返回 null，面板退回只列会话。 */
+function winSnapshot(): PsRow[] | null {
+  const text = runPowerShell(WIN_SNAPSHOT_SCRIPT)
+  if (text === null) return null
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return null
+  }
+  // 只有一个进程时 ConvertTo-Json 给的是对象而不是数组
+  const list = (Array.isArray(parsed) ? parsed : [parsed]) as WinProcRow[]
+  const rows: PsRow[] = []
+  for (const item of list) {
+    const pid = Number(item?.pid)
+    if (!Number.isFinite(pid) || pid <= 0) continue
+    const command = String(item.command ?? '').trim() || String(item.name ?? '').trim()
+    rows.push({
+      pid,
+      ppid: Number(item.ppid) || 0,
+      pgid: 0,
+      etime: msToEtime(Number(item.ageMs) || 0),
+      cpu: Math.min(100, Math.max(0, Number(item.cpu) || 0)),
+      rss: Number(item.rss) || 0,
+      command,
+      // Windows 读不到别的进程的环境变量，tag 认领这条路在这是空的
+      tag: ''
+    })
+  }
+  if (rows.length === 0) return null
+  assignWindowsGroups(rows)
+  /*
+   * 两次剔除：
+   * - 本次快照自己的 PowerShell（命令行里带着上面那个注释）和它拉起的 conhost；
+   *   不排除的话，每次刷新都会多一行马上就会消失的幽灵进程。
+   * - conhost.exe：Windows 控制台的附属进程，装了 pty 之后每个会话都有一个，
+   *   对用户没有意义，macOS 的 ps 里也没有对应物。
+   */
+  const snapshotPids = new Set(
+    rows.filter((row) => row.command.includes('everycode-proc-snapshot')).map((row) => row.pid)
+  )
+  return rows.filter((row) => {
+    if (snapshotPids.has(row.pid) || snapshotPids.has(row.ppid)) return false
+    // 命令行可能是 `conhost.exe ...`、`"C:\...\conhost.exe" ...`，也可能是 NT 路径
+    // `\??\C:\WINDOWS\system32\conhost.exe ...`，所以只认「路径边界 + conhost.exe」
+    if (/(?:^|["\\/])conhost\.exe(\s|$)/i.test(row.command.trim())) return false
+    return true
+  })
 }
 
 function previewMembers(rows: PsRow[]): Array<{ pid: number; command: string }> {
@@ -1228,11 +1395,11 @@ export function listManagedProcesses(): ProcessInfo[] {
   return items
 }
 
-/** 展示名：`/usr/local/bin/npm run dev` → `npm run dev`，过长截断。 */
+/** 展示名：`/usr/local/bin/npm run dev` → `npm run dev`，`C:\...\node.exe` 同理，过长截断。 */
 function processName(command: string): string {
   const trimmed = command.trim()
   const [first, ...rest] = trimmed.split(/\s+/)
-  const base = first ? first.split('/').pop() || first : ''
+  const base = first ? first.split(/[\\/]/).pop() || first : ''
   const text = [base, ...rest].join(' ')
   return text.length > 100 ? `${text.slice(0, 100)}…` : text
 }
@@ -1301,8 +1468,10 @@ export function managedProcessTree(): ProcessTree {
   const self = byPid.get(process.pid)
   return {
     root: self ? build(self) : null,
-    // 组合并那份只取「逃出进程树」的行：它们的 shell 已经退出，树上根本找不到
-    detached: listManagedProcesses().filter((item) => item.detached)
+    // 组合并那份只取「逃出进程树」的行：它们的 shell 已经退出，树上根本找不到。
+    // Windows 没有 tag / 进程组，「认领游离进程」这条路本来就不存在，省掉一次全表扫描。
+    detached:
+      process.platform === 'win32' ? [] : listManagedProcesses().filter((item) => item.detached)
   }
 }
 
@@ -1325,13 +1494,15 @@ export async function killManagedProcess(request: ProcessKillRequest): Promise<b
     session.kill()
     await collect(session, 300)
     sessions.delete(session.id)
-    // 组杀之后再把带 tag 的漏网进程补掉
-    for (const row of psSnapshot() ?? []) {
-      if (row.tag !== session.tag) continue
-      try {
-        process.kill(row.pid, 'SIGKILL')
-      } catch {
-        // 已经跟着组杀一起没了
+    // 组杀之后再把带 tag 的漏网进程补掉（Windows 读不到别的进程的环境，没这条路）
+    if (process.platform !== 'win32') {
+      for (const row of psSnapshot() ?? []) {
+        if (row.tag !== session.tag) continue
+        try {
+          process.kill(row.pid, 'SIGKILL')
+        } catch {
+          // 已经跟着组杀一起没了
+        }
       }
     }
     return true
@@ -1348,7 +1519,12 @@ export async function killManagedProcess(request: ProcessKillRequest): Promise<b
     }
   }
   if (!pgid || pgid <= 1) return false
-  if (process.platform === 'win32') return false
+  // Windows：pgid 就是组首领的 pid（见 assignWindowsGroups），按树杀
+  if (process.platform === 'win32') {
+    const ok = taskkillTree(pgid)
+    if (ok) aiGroups.delete(pgid)
+    return ok
+  }
   const tag = request.tag ?? ''
   const members = (psSnapshot() ?? []).filter(
     (row) => row.pgid === pgid || (tag && row.tag === tag)

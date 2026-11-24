@@ -136,6 +136,26 @@ export interface KillablePty {
 }
 
 /**
+ * Windows 上没有进程组，`kill(-pgid)` 会直接抛错；`process.kill(pid)` 只死自己。
+ * taskkill 的 /T 是唯一能一次带走整棵子树的手段（实测：pty 的 shell 和它拉起的
+ * node 一起没，端口随即释放）。
+ */
+export function taskkillTree(pid: number): boolean {
+  if (!Number.isFinite(pid) || pid <= 0) return false
+  try {
+    execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+      timeout: 15_000,
+      stdio: 'ignore',
+      windowsHide: true
+    })
+    return true
+  } catch {
+    // 进程可能已经自己退了，或者权限不够
+    return false
+  }
+}
+
+/**
  * 结束一个 pty 会话，连同它的子孙进程。
  *
  * forkpty 出来的子进程是新的会话首进程（setsid），所以它的 pid 同时也是进程组号。
@@ -144,10 +164,24 @@ export interface KillablePty {
  * 光靠组杀还不够：子进程里如果自己 setsid 过（少数 daemon 会这么干），就脱离了
  * 原进程组。所以先拍一张进程树快照（ps 一次，约 10ms），组杀之后把快照里剩下的
  * pid 逐个补杀——顺序借自 CodeBuddy 的 killProcessGroupTree。
+ *
+ * Windows 走 taskkill /T：node-pty 的 kill() 在那边是空操作（conpty 只关伪控制台，
+ * 不杀进程），不换手段的话「结束」按钮点了等于没点。
  */
 export function killPtyTree(proc: KillablePty): void {
   const pid = proc.pid
-  if (process.platform === 'win32' || pid <= 0) {
+  if (process.platform === 'win32') {
+    // 注意：node-pty 在 Windows 上 kill() 是空操作（conpty 只关伪控制台，不杀进程），
+    // 所以必须走 taskkill，否则「结束」按钮点了等于没点。
+    if (pid > 0 && taskkillTree(pid)) return
+    try {
+      proc.kill('SIGKILL')
+    } catch {
+      // 进程可能已经自己退了
+    }
+    return
+  }
+  if (pid <= 0) {
     try {
       proc.kill('SIGKILL')
     } catch {
