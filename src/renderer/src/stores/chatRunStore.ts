@@ -1,6 +1,7 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { ref } from 'vue'
-import { streamChat, type ChatEvent, type ChatToolResult } from '@/api/chat'
+import type { ChatEvent, ChatToolResult } from '@/api/chat'
+import { startRun, stopRun, subscribeRunEvents, type RunFrame } from '@/api/runs'
 import { getConversation } from '@/api/conversations'
 import { clientSocketOpened, retainClientSocket } from '@/lib/clientSocket'
 import { applyChatEvent, messagesToTimeline } from '@/views/chat/applyEvent'
@@ -28,6 +29,8 @@ export interface ChatRunInput {
   prompt?: string
   content: string
   agentId: string
+  /** 本轮使用的模型；客户端按会话记在本机，随请求带上去 */
+  modelId?: number
   toolResults?: ChatToolResult[]
   /** 定时任务手动运行会带着页面给的句柄进来 */
   controller?: AbortController
@@ -47,18 +50,64 @@ export interface QueuedChat {
   workspace: string
   /** 入队时选中的智能体，留空交给服务端默认项 */
   agentId: string
+  /** 入队时选中的模型 */
+  modelId?: number
 }
 
 const EMPTY_QUEUE: QueuedChat[] = []
 
+/** 一轮运行的结算结果，由订阅侧在运行落库后交给发起方。 */
+interface RunEnd {
+  ok: boolean
+  stopped: boolean
+  error: string
+  title: string
+  summary: string
+}
+
+interface RunWaiter {
+  resolve: (end: RunEnd) => void
+  onEvent?: (event: ChatEvent) => void
+}
+
 /**
- * 聊天运行中心：流式请求不再挂在 ChatView 上。
+ * 一条会话的常驻事件订阅。发起走 POST /runs，事件统一从 /runs/events 接收；
+ * 别的终端（手机）发起的运行也从这里推过来，双端实时看到同一轮。
+ */
+interface Channel {
+  id: number
+  closed: boolean
+  /** 页面正在看这条会话：切走后没在跑就关掉订阅 */
+  watched: boolean
+  attempt: AbortController | null
+  cursorRun: string
+  cursorSeq: number
+  activeRunId: string
+  /** 当前运行不是本机发起的 */
+  remote: boolean
+  /** 本机刚 POST 了 /runs，等第一帧认领 */
+  localPending: boolean
+  /** 远端运行等 run_started 后拉历史补对方用户气泡 */
+  remoteHydratePending: boolean
+  stopped: boolean
+  error: string
+  /** 帧处理串行化：拉历史期间到达的事件先排队 */
+  chain: Promise<void>
+  delay: number
+  waiters: Map<string, RunWaiter>
+  /** 远端运行期间自己占一份 socket，页面卸载后工具帧仍能回写 */
+  release: (() => void) | null
+}
+
+/**
+ * 聊天运行中心：运行不再挂在 ChatView 或单次请求上。
  *
  * 换空间会重挂载整个对话页，如果流跟着页面走，切项目就等于中断运行。
- * 这里把「时间轴 + 运行句柄 + socket 保活」放到全局 store：
- * - 切会话/切空间后流继续跑，回来还能看到实时过程；
+ * 这里把「时间轴 + 常驻订阅 + socket 保活」放到全局 store：
+ * - 切会话/切空间后运行继续，回来还能看到实时过程；
  * - 会话列表用 runStore 的状态显示绿色 loading / 绿点；
- * - 跑完按目录记一条，终端/待办胶囊据此跳回对话。
+ * - 跑完按目录记一条，终端/待办胶囊据此跳回对话；
+ * - 手机等其他终端发起/停止的运行实时同步到本机。
  */
 export const useChatRunStore = defineStore('chatRuns', () => {
   const session = useSessionStore()
@@ -70,8 +119,9 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   const queues = ref<Record<number, QueuedChat[]>>({})
   let queueSeq = 0
   const controllers = new Map<number, AbortController>()
-  /** 运行期间自己占一份 socket 连接，页面卸载后工具帧仍能回写。 */
+  /** 本机发起的运行期间占一份 socket 连接，页面卸载后工具帧仍能回写。 */
   const releases = new Map<number, () => void>()
+  const channels = new Map<number, Channel>()
 
   function itemsOf(id: number): TimelineItem[] {
     return timelines.value[id] ?? EMPTY
@@ -87,15 +137,22 @@ export const useChatRunStore = defineStore('chatRuns', () => {
 
   /**
    * 打开会话时把服务端消息灌进来。
-   * 该会话正在跑就保持实时时间轴，别被一次慢请求覆盖掉。
+   * 该会话正在跑（本机或远端）就保持实时时间轴，别被一次慢请求覆盖掉。
    */
   function hydrate(id: number, items: TimelineItem[]): void {
-    if (isRunning(id)) return
+    // 正在跑就保护实时时间轴，但本地还没有任何内容时（刚打开会话、或订阅曾失效）
+    // 仍要落历史，否则页面会一直空白，只能靠切走再切回来才看得见记录。
+    const running = isRunning(id) || Boolean(channels.get(id)?.activeRunId)
+    if (running && itemsOf(id).length > 0) return
     setItems(id, items)
   }
 
   function pushNote(id: number, text: string): void {
     setItems(id, [...itemsOf(id), { kind: 'note', id: nextId('note'), text, tone: 'info' }])
+  }
+
+  function pushErrorNote(id: number, text: string): void {
+    setItems(id, [...itemsOf(id), { kind: 'note', id: nextId('err'), text, tone: 'error' }])
   }
 
   /** 该会话的待发送队列。 */
@@ -138,14 +195,197 @@ export const useChatRunStore = defineStore('chatRuns', () => {
       workspace: next.workspace,
       prompt: next.content,
       content: next.content,
-      agentId: next.agentId
+      agentId: next.agentId,
+      modelId: next.modelId
     })
   }
 
+  /** 停止走服务端：本机和其他终端的订阅都会收到 run_stopped。 */
   function stop(id: number): void {
     // 点停止是要把这一串都停下：队列一起清掉，避免停完又自动冒出新的一轮。
     clearQueue(id)
-    controllers.get(id)?.abort()
+    const controller = controllers.get(id)
+    if (controller) {
+      // 本机发起：abort 会触发 start 里挂的 stopRun；POST 前中止则直接走 catch。
+      controller.abort()
+    } else {
+      // 远端发起的运行也允许在本机停止。
+      void stopRun(id).catch(() => undefined)
+    }
+  }
+
+  /* ---------- 常驻订阅 ---------- */
+
+  function ensureChannel(id: number): Channel {
+    const existing = channels.get(id)
+    if (existing && !existing.closed) return existing
+    const ch: Channel = {
+      id,
+      closed: false,
+      watched: false,
+      attempt: null,
+      cursorRun: '',
+      cursorSeq: 0,
+      activeRunId: '',
+      remote: false,
+      localPending: false,
+      remoteHydratePending: false,
+      stopped: false,
+      error: '',
+      chain: Promise.resolve(),
+      delay: 0,
+      waiters: new Map(),
+      release: null
+    }
+    channels.set(id, ch)
+    void pumpChannel(ch)
+    return ch
+  }
+
+  function closeChannel(ch: Channel): void {
+    if (ch.closed) return
+    ch.closed = true
+    ch.attempt?.abort()
+    ch.release?.()
+    ch.release = null
+    channels.delete(ch.id)
+    for (const waiter of ch.waiters.values()) {
+      waiter.resolve({ ok: false, stopped: true, error: '已停止', title: '', summary: '' })
+    }
+    ch.waiters.clear()
+  }
+
+  /** 订阅循环：断开后带游标重连，服务端只补游标之后的事件。 */
+  async function pumpChannel(ch: Channel): Promise<void> {
+    while (!ch.closed) {
+      const attempt = new AbortController()
+      ch.attempt = attempt
+      try {
+        await subscribeRunEvents(ch.id, {
+          after: ch.cursorRun ? `${ch.cursorRun}:${ch.cursorSeq}` : undefined,
+          signal: attempt.signal,
+          onFrame: (frame) => {
+            ch.chain = ch.chain.then(() => handleFrame(ch, frame)).catch(() => undefined)
+          }
+        })
+        ch.delay = 1000
+      } catch (err) {
+        // 连接失败/中断：退避后带游标重连
+      }
+      if (ch.closed) return
+      const wait = ch.delay
+      ch.delay = Math.min(Math.max(wait, 1000) * 2, 15000)
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+    }
+  }
+
+  /**
+   * 页面打开某条会话时调用：保证它在订阅中，同时关掉既没在看、也没在跑的订阅。
+   * 正在跑的会话（本机或远端）订阅保留，切走也能继续收事件。
+   */
+  function watch(id: number): void {
+    // 先建通道再打标记：ensureChannel 新建的通道初始 watched=false，
+    // 若先标记后建通道，新通道会被下面的清理循环当场关闭，订阅直接 abort。
+    ensureChannel(id)
+    for (const ch of channels.values()) ch.watched = ch.id === id
+    for (const ch of [...channels.values()]) {
+      if (!ch.watched && !ch.activeRunId && !ch.waiters.size && !queueOf(ch.id).length) {
+        closeChannel(ch)
+      }
+    }
+  }
+
+  /** 远端发起的运行：拉一次历史补上对方的用户气泡，并登记运行状态。 */
+  async function hydrateRemoteRun(ch: Channel): Promise<void> {
+    const detail = await getConversation(ch.id).catch(() => null)
+    if (ch.closed) return
+    if (detail) setItems(ch.id, messagesToTimeline(detail.messages))
+    runStore.begin(ch.id, detail?.workspace || '')
+  }
+
+  /** 一轮结束（idle 表示服务端已落库）：拉历史对齐时间轴，结算发起方与运行状态。 */
+  async function finalizeRun(ch: Channel): Promise<void> {
+    const id = ch.id
+    const runId = ch.activeRunId
+    const wasRemote = ch.remote
+    const stopped = ch.stopped
+    const error = ch.error
+    ch.activeRunId = ''
+    ch.remote = false
+    ch.localPending = false
+    ch.remoteHydratePending = false
+    ch.stopped = false
+    ch.error = ''
+    const detail = await getConversation(id).catch(() => null)
+    if (detail) setItems(id, messagesToTimeline(detail.messages))
+    if (stopped) pushNote(id, '已停止')
+    else if (error) pushErrorNote(id, error)
+    const ok = !stopped && !error
+    const title = detail?.title || ''
+    const summary = detail
+      ? [...detail.messages].reverse().find((item) => item.role === 'assistant' && item.content)
+          ?.content || ''
+      : ''
+    const waiter = ch.waiters.get(runId)
+    ch.waiters.delete(runId)
+    if (wasRemote) {
+      runStore.finish(id, ok ? 'done' : 'failed', stopped ? '已停止' : error)
+      ch.release?.()
+      ch.release = null
+      if (ok) drainQueue(id)
+    }
+    waiter?.resolve({ ok, stopped, error: stopped ? '已停止' : error, title, summary })
+    if (!ch.watched && !ch.waiters.size && !ch.activeRunId && !queueOf(id).length) {
+      closeChannel(ch)
+    }
+  }
+
+  async function handleFrame(ch: Channel, frame: RunFrame): Promise<void> {
+    if (ch.closed) return
+    if (frame.type === 'idle') {
+      // 运行结束后服务端才会推 idle，此时本轮消息已落库，可以安全对齐。
+      if (ch.activeRunId) await finalizeRun(ch)
+      return
+    }
+    const runId = frame.runId || ''
+    if (!runId) return
+    if (runId === ch.cursorRun && (frame.seq ?? 0) <= ch.cursorSeq) return
+    ch.cursorRun = runId
+    ch.cursorSeq = frame.seq ?? 0
+
+    if (runId !== ch.activeRunId) {
+      ch.activeRunId = runId
+      ch.stopped = false
+      ch.error = ''
+      if (ch.localPending) {
+        // 本机发起：用户气泡已就位，运行状态由 start 登记
+        ch.localPending = false
+        ch.remote = false
+      } else {
+        // 其他终端发起的运行：标记跟踪，等 run_started 拉历史补用户气泡
+        ch.remote = true
+        ch.remoteHydratePending = true
+        // 这轮运行的工具可能就在本机执行：保活 socket，页面卸载也不断连。
+        if (!ch.release) ch.release = retainClientSocket(session.clientId, () => undefined)
+      }
+    }
+    const waiter = ch.waiters.get(runId)
+    waiter?.onEvent?.(frame)
+    if (frame.type === 'run_accepted') return
+    if (frame.type === 'run_started') {
+      if (ch.remoteHydratePending) {
+        ch.remoteHydratePending = false
+        await hydrateRemoteRun(ch)
+      }
+      return
+    }
+    if (frame.type === 'run_stopped') {
+      ch.stopped = true
+      return
+    }
+    if (frame.type === 'run_finished') return
+    if (frame.type === 'error') ch.error = frame.error || frame.text || '执行失败'
+    setItems(ch.id, applyChatEvent(itemsOf(ch.id), frame))
   }
 
   /**
@@ -179,11 +419,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   }
 
   /**
-   * 中途停止/失败时补一次 id 对位。
-   *
-   * 本轮的用户气泡先按本地 id（`user-1`）入队，只有跑完成功才会整表换成 `m-<id>`；
-   * catch 分支不拉会话，气泡就一直挂着本地 id，编辑按钮（依赖 `m-<数字>`）
-   * 要等重新进入会话才出现。这里只改 id、不重建时间轴，流出来的正文都保留。
+   * 发起失败时补一次 id 对位。
    * 服务端可能在本轮结束时才落库，所以给两次延迟重试；不阻塞调用方，避免拖慢输入框解锁。
    */
   async function syncUserMessageIds(id: number): Promise<void> {
@@ -197,10 +433,13 @@ export const useChatRunStore = defineStore('chatRuns', () => {
 
   /** 换账号：所有运行都属于旧身份，全部停掉并清空缓存。 */
   function reset(): void {
-    for (const controller of controllers.values()) controller.abort()
+    // 先摘掉引用再 abort：start 挂的 stopRun 监听据此判断身份已换，不再请求旧运行。
+    const entries = [...controllers.values()]
     controllers.clear()
+    for (const controller of entries) controller.abort()
     for (const release of releases.values()) release()
     releases.clear()
+    for (const ch of [...channels.values()]) closeChannel(ch)
     timelines.value = {}
     queues.value = {}
   }
@@ -208,6 +447,8 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   function forget(id: number): void {
     stop(id)
     clearQueue(id)
+    const ch = channels.get(id)
+    if (ch) closeChannel(ch)
     runStore.acknowledge(id)
     const next = { ...timelines.value }
     delete next[id]
@@ -215,12 +456,14 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   }
 
   /**
-   * 跑一轮对话。返回结果而不是抛错，页面统一用它决定提示什么。
+   * 跑一轮对话：POST /runs 发起，等订阅侧确认本轮结束并落库后结算。
+   * 返回结果而不是抛错，页面统一用它决定提示什么。
    * 运行状态、绿色 loading 和跑完的绿点都由 runStore 记录。
    */
   async function start(input: ChatRunInput): Promise<ChatRunOutcome> {
     const id = input.conversationId
-    if (controllers.has(id) || isRunning(id)) {
+    const ch = ensureChannel(id)
+    if (controllers.has(id) || isRunning(id) || ch.activeRunId) {
       return {
         conversationId: id,
         ok: false,
@@ -242,66 +485,70 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     if (input.prompt) items.push({ kind: 'user', id: nextId('user'), text: input.prompt })
     setItems(id, items)
 
-    let streamError = ''
-    let stopped = false
-    let title = ''
-    let summary = ''
+    ch.localPending = true
+    ch.stopped = false
+    ch.error = ''
+    const stopOnAbort = (): void => {
+      // 换账号 reset 会先摘引用再 abort：那时不再请求服务端，避免误停新账号的运行。
+      if (controllers.get(id) !== controller) return
+      void stopRun(id).catch(() => undefined)
+    }
+    controller.signal.addEventListener('abort', stopOnAbort, { once: true })
+
+    let end: RunEnd = { ok: false, stopped: false, error: '', title: '', summary: '' }
     try {
       await clientSocketOpened()
       if (controller.signal.aborted) throw new DOMException('已停止', 'AbortError')
-      await streamChat(
-        id,
-        {
-          content: input.content,
-          agentId: input.agentId,
-          clientId: session.clientId,
-          toolResults: input.toolResults
-        },
-        (event) => {
-          if (event.type === 'error') streamError = event.error || event.text || '执行失败'
-          input.onEvent?.(event)
-          if (controller.signal.aborted) return
-          setItems(id, applyChatEvent(itemsOf(id), event))
-        },
-        controller.signal
-      )
-      const detail = await getConversation(id).catch(() => null)
-      if (detail) {
-        setItems(id, messagesToTimeline(detail.messages))
-        title = detail.title
-        summary =
-          [...detail.messages].reverse().find((item) => item.role === 'assistant' && item.content)
-            ?.content || ''
+      const res = await startRun(id, {
+        content: input.content,
+        agentId: input.agentId,
+        clientId: session.clientId,
+        modelId: input.modelId,
+        toolResults: input.toolResults
+      })
+      // 订阅帧通常先于响应到达；这里只兜底登记，避免把本机运行误判成远端。
+      if (!ch.activeRunId) {
+        ch.activeRunId = res.runId
+        ch.localPending = false
+        ch.remote = false
       }
+      end = await new Promise<RunEnd>((resolve) => {
+        ch.waiters.set(res.runId, { resolve, onEvent: input.onEvent })
+      })
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        stopped = true
-        streamError = '已停止'
-        // 中断时服务端已经落库的消息下次打开就能读到，这里只补一条提示。
+        end = { ok: false, stopped: true, error: '已停止', title: '', summary: '' }
         pushNote(id, '已停止')
       } else {
-        streamError = err instanceof Error ? err.message : '发送失败'
+        end = {
+          ok: false,
+          stopped: false,
+          error: err instanceof Error ? err.message : '发送失败',
+          title: '',
+          summary: ''
+        }
+      }
+      if (!ch.activeRunId) {
+        ch.localPending = false
+      } else if (!ch.waiters.has(ch.activeRunId) && !ch.remote) {
+        // POST 失败但订阅里冒出了运行：那是其他终端抢先发起的，改按远端跟踪。
+        ch.remote = true
+        if (!ch.release) ch.release = retainClientSocket(session.clientId, () => undefined)
+        ch.chain = ch.chain.then(() => hydrateRemoteRun(ch)).catch(() => undefined)
       }
       // 不 await：等它会把输入框多锁一两秒，气泡的 id 换好了会自己渲染出编辑按钮。
       void syncUserMessageIds(id)
     } finally {
+      controller.signal.removeEventListener('abort', stopOnAbort)
       controllers.delete(id)
       const release = releases.get(id)
       releases.delete(id)
       release?.()
-      const ok = !stopped && !streamError
-      runStore.finish(id, ok ? 'done' : 'failed', streamError)
+      runStore.finish(id, end.ok ? 'done' : 'failed', end.error)
       // 正常跑完就接着发排队的那几条；停止/失败时保留队列，等用户处理。
-      if (ok) drainQueue(id)
+      if (end.ok) drainQueue(id)
     }
-    return {
-      conversationId: id,
-      ok: !stopped && !streamError,
-      stopped,
-      error: streamError,
-      title,
-      summary
-    }
+    return { conversationId: id, ...end }
   }
 
   return {
@@ -310,6 +557,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     setItems,
     isRunning,
     hydrate,
+    watch,
     queueOf,
     enqueue,
     dropQueued,

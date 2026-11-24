@@ -7,6 +7,8 @@ import { findTool } from './tools/find'
 import { grepTool } from './tools/grep'
 import { shellExecTool } from './tools/shell_exec'
 import { writeStdinTool } from './tools/write_stdin'
+import { bashOutputTool } from './tools/bash_output'
+import { killShellTool } from './tools/kill_shell'
 import { webFetchTool } from './tools/webfetch'
 
 /**
@@ -24,6 +26,8 @@ export const builtinTools: BuiltinToolDefinition[] = [
   grepTool,
   shellExecTool,
   writeStdinTool,
+  bashOutputTool,
+  killShellTool,
   webFetchTool
 ]
 

@@ -25,6 +25,24 @@ export function openClientSocket(
   let closed = false
   let retry = 2000
   let timer = 0
+  // 本机名只取一次；取不到就按空名称连接，服务端会保留库里已有的名字。
+  let hostName = ''
+  let hostNamePromise: Promise<void> | null = null
+
+  const ensureHostName = (): Promise<void> => {
+    if (hostName) return Promise.resolve()
+    if (!hostNamePromise) {
+      hostNamePromise = (async () => {
+        try {
+          const name = await window.api?.loop?.hostname?.()
+          if (name) hostName = String(name)
+        } catch {
+          // 忽略：设备名只影响展示
+        }
+      })()
+    }
+    return hostNamePromise
+  }
 
   const connect = (): void => {
     if (closed) return
@@ -34,7 +52,14 @@ export function openClientSocket(
       return
     }
     onStatus('connecting')
-    const url = socketUrl(apiKey, clientId)
+    void ensureHostName().then(() => {
+      if (closed || socket) return
+      openSocket(apiKey)
+    })
+  }
+
+  const openSocket = (apiKey: string): void => {
+    const url = socketUrl(apiKey, clientId, hostName)
     const ws = new WebSocket(url)
     socket = ws
     ws.onopen = () => {
@@ -268,9 +293,10 @@ function send(ws: WebSocket, message: LoopMessage): void {
   ws.send(JSON.stringify(message))
 }
 
-function socketUrl(apiKey: string, clientId: string): string {
+function socketUrl(apiKey: string, clientId: string, clientName = ''): string {
   const base = readApiBase()
-  const http = `${base}/clients/ws?api_key=${encodeURIComponent(apiKey)}&clientId=${encodeURIComponent(clientId)}`
+  let http = `${base}/clients/ws?api_key=${encodeURIComponent(apiKey)}&clientId=${encodeURIComponent(clientId)}`
+  if (clientName) http += `&clientName=${encodeURIComponent(clientName)}`
   if (http.startsWith('https://')) return `wss://${http.slice('https://'.length)}`
   if (http.startsWith('http://')) return `ws://${http.slice('http://'.length)}`
   return http

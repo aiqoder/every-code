@@ -42,6 +42,13 @@ export interface GitRunResult {
   exitCode: number
 }
 
+/** 二进制读取结果：stdout 原样是 Buffer，不做 utf8 解码。 */
+export interface GitRunBufferResult {
+  stdout: Buffer
+  stderr: string
+  exitCode: number
+}
+
 /** 每仓库一条 Promise 链，串行化所有 git 调用。 */
 const queues = new Map<string, Promise<unknown>>()
 
@@ -85,6 +92,42 @@ function execGit(root: string, args: string[], opts: GitRunOptions): Promise<Git
   })
 }
 
+/** 同 execGit，但 stdout 保留原始字节，供图片等二进制内容使用。 */
+function execGitBuffer(
+  root: string,
+  args: string[],
+  opts: GitRunOptions & { maxBuffer?: number }
+): Promise<GitRunBufferResult> {
+  const timeout = opts.timeout ?? LOCAL_TIMEOUT
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      args,
+      {
+        cwd: root,
+        env: { ...baseEnv(opts.readonly !== false), ...opts.env },
+        timeout,
+        maxBuffer: opts.maxBuffer ?? MAX_BUFFER,
+        encoding: 'buffer',
+        windowsHide: true
+      },
+      (err: ExecFileException | null, stdout: Buffer, stderr: Buffer) => {
+        const errText = stderr?.toString('utf8') || ''
+        if (err) {
+          const exitCode = typeof err.code === 'number' ? err.code : 1
+          if (opts.allowExitCodes && opts.allowExitCodes.includes(exitCode)) {
+            resolve({ stdout, stderr: errText, exitCode })
+            return
+          }
+          reject(new GitError(errText.trim() || err.message, exitCode, errText))
+          return
+        }
+        resolve({ stdout, stderr: errText, exitCode: 0 })
+      }
+    )
+  })
+}
+
 /**
  * 在指定仓库目录执行 git 命令，进入该仓库的串行队列。
  * 抛出的错误是 GitError，`stderr` 可直接回显给 UI。
@@ -98,6 +141,24 @@ export function runGit(
   const next = prior.then(
     () => execGit(root, args, opts),
     () => execGit(root, args, opts)
+  )
+  queues.set(
+    root,
+    next.catch(() => undefined)
+  )
+  return next
+}
+
+/** 二进制版 runGit：读取 blob 内容时用，避免 utf8 解码把图片弄坏。 */
+export function runGitBuffer(
+  root: string,
+  args: string[],
+  opts: GitRunOptions & { maxBuffer?: number } = {}
+): Promise<GitRunBufferResult> {
+  const prior = queues.get(root) ?? Promise.resolve()
+  const next = prior.then(
+    () => execGitBuffer(root, args, opts),
+    () => execGitBuffer(root, args, opts)
   )
   queues.set(
     root,

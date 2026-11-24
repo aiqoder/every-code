@@ -45,9 +45,11 @@ watch(view, (next) => {
   localStorage.setItem(VIEW_KEY, next)
 })
 
-const viewLabel = computed(() =>
-  view.value === 'git' ? 'Git' : view.value === 'todo' ? '待办' : '代码编辑器'
-)
+const viewLabel = computed(() => {
+  if (view.value === 'git') return 'Git'
+  if (view.value === 'todo') return '待办'
+  return '代码编辑器'
+})
 
 const SEARCH_MODE_KEY = 'everybuddy.devOverlay.searchMode'
 const searchModes = [

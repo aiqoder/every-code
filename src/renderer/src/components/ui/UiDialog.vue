@@ -241,6 +241,11 @@ onBeforeUnmount(release)
 .body {
   flex: 1 1 auto;
   min-height: 0;
+  /*
+   * 内容区是滚动容器，会裁掉超出边界的内容。弹窗内的下拉建议、菜单等浮层
+   * 不要写 position:absolute，统一用 components/ui/UiPopover.vue（Teleport 到
+   * body + fixed 定位），否则浮层底部会被弹窗边缘切掉。
+   */
   overflow: auto;
   padding: 12px 16px 16px;
   color: var(--text);

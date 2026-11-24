@@ -13,14 +13,15 @@ export interface QuickAction {
   /** 菜单里展示与过滤用的标识，也是「/xxx」的 xxx。 */
   name: string
   description: string
-  /** 目标页面：Git 面板 / 代码编辑器。 */
-  page: 'git' | 'editor'
+  /** 目标页面：Git 面板 / 代码编辑器 / 进程管理器面板。 */
+  page: 'git' | 'editor' | 'processes'
 }
 
 /** 内置快捷功能。技能来自会话/插件，不在这里。 */
 export const QUICK_ACTIONS: QuickAction[] = [
   { name: 'git', description: '打开 Git 面板：查看改动、暂存并提交', page: 'git' },
-  { name: 'edit', description: '打开代码编辑器，继续修改工作区文件', page: 'editor' }
+  { name: 'edit', description: '打开代码编辑器，继续修改工作区文件', page: 'editor' },
+  { name: 'ps', description: '打开进程管理器：查看状态、端口，一键结束进程', page: 'processes' }
 ]
 
 /** 菜单条目：快捷功能 + 技能混排，active 下标在两段之间连续。 */
@@ -28,7 +29,7 @@ export interface SlashMenuItem {
   kind: 'action' | 'skill'
   name: string
   description: string
-  page?: 'git' | 'editor'
+  page?: 'git' | 'editor' | 'processes'
 }
 
 /** 光标前正在输入的斜杠 token：start 是「/」的下标，query 是其后已输入的过滤词。 */

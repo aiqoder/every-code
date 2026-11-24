@@ -8,6 +8,7 @@ import WorkspaceIcon from '@/components/WorkspaceIcon.vue'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabsStore'
+import { useProcessManagerStore } from '@/stores/processManagerStore'
 import { requestUpdateCheck } from '@/lib/updateCheck'
 import { routeWorkspaceId } from '@/api/workspaces'
 import brandIcon from '../../../../resources/icon.png'
@@ -15,6 +16,7 @@ import brandIcon from '../../../../resources/icon.png'
 const session = useSessionStore()
 const spaces = useWorkspaceStore()
 const tabs = useWorkspaceTabsStore()
+const processManager = useProcessManagerStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -109,6 +111,12 @@ const accountLabel = computed(() => {
     return '密钥'
   }
 })
+
+/** 进程管理器是全局浮窗：不挑页面、不挑目录，从账号菜单直接开。 */
+function openProcessManager(): void {
+  menuOpen.value = false
+  processManager.openPanel()
+}
 
 const menuOpen = ref(false)
 const checking = ref(false)
@@ -319,6 +327,9 @@ async function checkUpdate(): Promise<void> {
           >
             <span class="kicker">当前服务器</span>
             <span class="host">{{ session.loggedIn ? accountLabel : '未设置' }}</span>
+          </button>
+          <button type="button" class="item" role="menuitem" @click="openProcessManager">
+            进程管理器
           </button>
           <button
             type="button"

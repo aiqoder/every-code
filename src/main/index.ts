@@ -9,6 +9,7 @@ import { registerEditorProtocol, registerEditorScheme } from './loop/editorProto
 import { registerScheduleLegacy } from './schedule'
 import { registerTodo } from './todo'
 import { registerTerminal } from './terminal'
+import { registerProcessManager } from './processManager'
 import { registerUiProtocol, registerUiScheme } from './loop/package/uiProtocol'
 import { registerUpdater } from './updater'
 import { appUserModelId, prepareAppPaths } from './channel'
@@ -114,6 +115,7 @@ if (!hasSingleInstanceLock) {
     registerScheduleLegacy()
     registerTodo()
     registerTerminal()
+    registerProcessManager()
     registerUiProtocol()
     // pdfjs 的中文 CMap 与标准字体随包分发：开发期在 node_modules，打包后在 resources/pdfjs。
     const pdfAssetRoot = app.isPackaged

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { onClickOutside } from '@vueuse/core'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiDialog from '@/components/ui/UiDialog.vue'
 import UiField from '@/components/ui/UiField.vue'
+import UiPopover from '@/components/ui/UiPopover.vue'
 import {
   createLlmModel,
   listInputCapabilities,
@@ -64,7 +64,8 @@ const capabilities = ref<string[]>(['text', 'image', 'pdf'])
 const remoteModels = ref<string[]>([])
 const modelsLoading = ref(false)
 const suggestOpen = ref(false)
-const suggestRef = ref<HTMLElement | null>(null)
+/** 模型名称输入框的锚点，建议列表由 UiPopover 挂到 body 上渲染，避免被弹窗裁切。 */
+const nameAnchorRef = ref<HTMLElement | null>(null)
 const err = ref('')
 const nameError = ref('')
 const saving = ref(false)
@@ -75,10 +76,6 @@ const suggestions = computed(() => {
   const list = remoteModels.value
   const matched = query ? list.filter((item) => item.toLowerCase().includes(query)) : list
   return matched.slice(0, 12)
-})
-
-onClickOutside(suggestRef, () => {
-  suggestOpen.value = false
 })
 
 watch(
@@ -176,6 +173,7 @@ function presetSummary(preset: ModelPreset): string {
 
 function onNameTyped(): void {
   nameError.value = ''
+  suggestOpen.value = true
   syncPreset(form.name, false)
 }
 
@@ -322,7 +320,7 @@ async function submit(): Promise<void> {
       <p class="text-[13px] text-[var(--ec-fg-muted)]">供应商：{{ providerName }}</p>
       <label class="grid gap-1.5">
         <span class="text-[13px] text-[var(--ec-fg-muted)]">模型名称</span>
-        <span ref="suggestRef" class="relative block">
+        <span ref="nameAnchorRef" class="relative block">
           <UiField
             v-model="form.name"
             :invalid="!!nameError"
@@ -332,21 +330,28 @@ async function submit(): Promise<void> {
             @update:model-value="onNameTyped"
             @change="onNameBlur"
           />
-          <ul
-            v-if="suggestOpen && suggestions.length"
-            class="absolute z-10 mt-1 max-h-52 w-full overflow-auto rounded-[10px] border border-[var(--ec-border)] bg-[var(--ec-canvas-subtle)] py-1 shadow-[var(--shadow)]"
-          >
-            <li v-for="item in suggestions" :key="item">
-              <button
-                type="button"
-                class="block w-full truncate px-3 py-1.5 text-left text-sm hover:bg-[var(--surface-hover)]"
-                @click="pickName(item)"
-              >
-                {{ item }}
-              </button>
-            </li>
-          </ul>
         </span>
+        <UiPopover v-model:open="suggestOpen" :anchor="nameAnchorRef" match-width :max-height="208">
+          <ul class="m-0 grid list-none gap-0.5 p-1">
+            <li v-if="modelsLoading" class="px-2 py-1.5 text-sm text-[var(--ec-fg-muted)]">
+              正在拉取远程模型…
+            </li>
+            <li v-else-if="!suggestions.length" class="px-2 py-1.5 text-sm text-[var(--ec-fg-muted)]">
+              没有匹配的模型，可直接输入
+            </li>
+            <template v-else>
+              <li v-for="item in suggestions" :key="item">
+                <button
+                  type="button"
+                  class="block w-full truncate rounded-md px-2 py-1.5 text-left text-sm hover:bg-[var(--surface-hover)]"
+                  @click="pickName(item)"
+                >
+                  {{ item }}
+                </button>
+              </li>
+            </template>
+          </ul>
+        </UiPopover>
         <span v-if="nameError" class="text-xs text-[var(--ec-danger)]">{{ nameError }}</span>
         <span v-else-if="matchedPreset" class="text-xs text-[var(--ec-fg-muted)]">
           内置预置：{{ presetSummary(matchedPreset) }}（新增时会自动填充，可在高级设置中修改）

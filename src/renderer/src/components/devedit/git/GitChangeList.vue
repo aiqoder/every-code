@@ -14,6 +14,8 @@ const props = defineProps<{
   unstaged: GitFileStatus[]
   conflicted: GitFileStatus[]
   selected: string
+  /** 被用户在面板里忽略的路径（目录以 / 结尾）。 */
+  hidden: string[]
 }>()
 
 const emit = defineEmits<{
@@ -21,6 +23,10 @@ const emit = defineEmits<{
   stage: [files: GitFileStatus[]]
   unstage: [files: GitFileStatus[]]
   discard: [files: GitFileStatus[]]
+  /** 在变更列表里忽略某个文件（isDir=false）或整个目录（isDir=true）。 */
+  hide: [rel: string, isDir: boolean]
+  unhide: [entry: string]
+  'unhide-all': []
   'stage-all': []
   'unstage-all': []
   stash: []
@@ -61,6 +67,8 @@ interface Row {
   depth: number
   dir: boolean
   file?: GitFileStatus
+  /** 目录行包含的全部变更文件，用于整目录暂存 / 取消暂存。 */
+  files: GitFileStatus[]
 }
 
 /** 把扁平路径串成目录树；未跟踪目录本身（rel 带尾 /）作为叶子目录节点。 */
@@ -111,13 +119,25 @@ function flatten(nodes: TriNode[], depth: number, expanded: Set<string>): Row[] 
       rel: node.rel,
       depth,
       dir: node.dir,
-      file: node.file
+      file: node.file,
+      files: node.file ? [node.file] : collectFiles(node)
     })
     if (node.dir && node.children.size && expanded.has(node.rel)) {
       rows.push(...flatten(Array.from(node.children.values()), depth + 1, expanded))
     }
   }
   return rows
+}
+
+/** 收集目录下的全部变更文件（含更深层子目录）。 */
+function collectFiles(node: TriNode): GitFileStatus[] {
+  const files: GitFileStatus[] = []
+  const walk = (current: TriNode): void => {
+    if (current.file) files.push(current.file)
+    for (const child of current.children.values()) walk(child)
+  }
+  walk(node)
+  return files
 }
 
 const trees = computed(() => ({
@@ -188,21 +208,55 @@ function stageOne(file: GitFileStatus, event: MouseEvent): void {
   emit('stage', [{ ...file, rel }])
 }
 
-function unstageOne(file: GitFileStatus, event: MouseEvent): void {
-  event.stopPropagation()
-  emit('unstage', [file])
-}
-
 function discardOne(file: GitFileStatus, event: MouseEvent): void {
   event.stopPropagation()
   emit('discard', [file])
+}
+
+/** 行级暂存：文件行只加自己，目录行加上它下面所有层级的文件。 */
+function stageRow(row: Row, event: MouseEvent): void {
+  event.stopPropagation()
+  if (row.dir) {
+    if (row.files.length) emit('stage', row.files)
+    return
+  }
+  if (row.file) {
+    const rel = row.file.newRel || row.file.rel
+    emit('stage', [{ ...row.file, rel }])
+  }
+}
+
+function unstageRow(row: Row, event: MouseEvent): void {
+  event.stopPropagation()
+  if (!row.files.length) return
+  emit('unstage', row.files)
+}
+
+/** 忽略这个文件 / 整个目录：只是不在变更列表显示，仓库里的忽略规则不动。 */
+function hideRow(row: Row, event: MouseEvent): void {
+  event.stopPropagation()
+  const target = row.file ? row.file.rel : row.rel
+  if (!target) return
+  emit('hide', target, row.dir)
+}
+
+function hiddenLabel(entry: string): string {
+  return entry.replace(/\/+$/, '')
+}
+
+function hiddenIsDir(entry: string): boolean {
+  return entry.endsWith('/')
 }
 </script>
 
 <template>
   <div class="flex min-h-0 flex-col">
     <p v-if="isEmpty" class="px-3 py-6 text-center text-xs text-[var(--ec-fg-muted)]">
-      工作区干净，没有待提交的变更。
+      {{
+        hidden.length
+          ? '没有待提交的变更（部分路径已在下方忽略）。'
+          : '工作区干净，没有待提交的变更。'
+      }}
     </p>
 
     <!-- 改变一眼就能看到「储藏」入口，不用去翻标签 -->
@@ -321,12 +375,12 @@ function discardOne(file: GitFileStatus, event: MouseEvent): void {
             letter(row.file)
           }}</span>
           <button
-            v-if="row.file"
+            v-if="row.files.length"
             type="button"
             class="rounded p-1 text-[var(--ec-fg-muted)] opacity-0 hover:bg-[var(--ec-border)] hover:text-[var(--ec-fg)] group-hover:opacity-100"
-            title="取消暂存"
+            :title="row.dir ? '取消暂存这个目录' : '取消暂存'"
             aria-label="取消暂存"
-            @click="unstageOne(row.file, $event)"
+            @click="unstageRow(row, $event)"
           >
             <svg
               width="13"
@@ -387,16 +441,16 @@ function discardOne(file: GitFileStatus, event: MouseEvent): void {
             letter(row.file)
           }}</span>
           <span
-            v-if="row.file"
+            v-if="row.files.length"
             class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100"
             @click="stop"
           >
             <button
               type="button"
               class="rounded p-1 text-[var(--ec-fg-muted)] hover:bg-[var(--ec-border)] hover:text-[var(--ec-fg)]"
-              title="暂存此文件"
-              aria-label="暂存"
-              @click="stageOne(row.file, $event)"
+              :title="row.dir ? '暂存这个目录里的全部改动' : '暂存此文件'"
+              :aria-label="row.dir ? '暂存目录' : '暂存'"
+              @click="stageRow(row, $event)"
             >
               <svg
                 width="13"
@@ -410,6 +464,7 @@ function discardOne(file: GitFileStatus, event: MouseEvent): void {
               </svg>
             </button>
             <button
+              v-if="row.file && !row.dir"
               type="button"
               class="rounded p-1 text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-danger)_14%,transparent)] hover:text-[var(--ec-danger,#e5484d)]"
               title="丢弃此文件的改动"
@@ -428,7 +483,86 @@ function discardOne(file: GitFileStatus, event: MouseEvent): void {
                 <path d="M4 9h10a6 6 0 016 6v5" />
               </svg>
             </button>
+            <button
+              type="button"
+              class="rounded p-1 text-[var(--ec-fg-muted)] hover:bg-[var(--ec-border)] hover:text-[var(--ec-fg)]"
+              :title="
+                row.dir
+                  ? '在变更列表里忽略这个目录（不写入 .gitignore）'
+                  : '在变更列表里忽略此文件（不写入 .gitignore）'
+              "
+              aria-label="忽略"
+              @click="hideRow(row, $event)"
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+              >
+                <path d="M3 3l18 18" />
+                <path d="M10.6 6.2A9.9 9.9 0 0112 6c4 0 7.4 2.6 9 6-1.2 2.5-3 4.3-5.3 5.2" />
+                <path d="M6.3 8.1C4.6 9.2 3.3 10.7 3 12c1.6 3.4 5 6 9 6 1.4 0 2.7-.3 3.8-.9" />
+              </svg>
+            </button>
           </span>
+        </li>
+      </ul>
+    </section>
+
+    <!-- 已忽略：只在本面板隐藏，随时可以逐条恢复 -->
+    <section v-if="hidden.length" class="shrink-0 border-t border-[var(--ec-border)]">
+      <header class="flex items-center gap-2 px-3 py-1.5 text-[11px]">
+        <span class="font-medium text-[var(--ec-fg)]">已忽略 {{ hidden.length }}</span>
+        <span class="min-w-0 flex-1 truncate text-[var(--ec-fg-muted)]">
+          只在此列表隐藏，未写入 .gitignore
+        </span>
+        <button
+          type="button"
+          class="shrink-0 rounded px-1.5 py-0.5 text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
+          @click="emit('unhide-all')"
+        >
+          全部恢复
+        </button>
+      </header>
+      <ul class="max-h-28 overflow-auto pb-1">
+        <li
+          v-for="entry in hidden"
+          :key="`h-${entry}`"
+          class="group flex items-center gap-1.5 py-[3px] pl-3 pr-2 text-xs"
+        >
+          <FileIcon
+            :name="hiddenLabel(entry)"
+            :dir="hiddenIsDir(entry)"
+            :size="13"
+            class="shrink-0 opacity-70"
+          />
+          <span class="min-w-0 flex-1 truncate text-[var(--ec-fg-muted)]" :title="entry">{{
+            hiddenLabel(entry)
+          }}</span>
+          <button
+            type="button"
+            class="rounded p-1 text-[var(--ec-fg-muted)] opacity-0 hover:bg-[var(--ec-border)] hover:text-[var(--ec-fg)] group-hover:opacity-100"
+            title="恢复显示（重新出现在变更列表）"
+            aria-label="恢复显示"
+            @click="emit('unhide', entry)"
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <path
+                d="M2.5 12c1.6-3.4 5-6 9.5-6s7.9 2.6 9.5 6c-1.6 3.4-5 6-9.5 6S4.1 15.4 2.5 12z"
+              />
+              <circle cx="12" cy="12" r="2.6" />
+            </svg>
+          </button>
         </li>
       </ul>
     </section>

@@ -1,17 +1,23 @@
 import { nextTick, onBeforeUnmount, ref, watch, type CSSProperties, type Ref } from 'vue'
 
+/**
+ * 锚定浮层的定位内核：把浮层用 fixed 位置贴在锚点下方（空间不足时自动翻到上方）。
+ * 单独使用不太方便，常规场景请直接用 components/ui/UiPopover.vue。
+ */
 export function useAnchoredPop(
   open: Ref<boolean>,
   anchor: Ref<HTMLElement | null>,
   pop: Ref<HTMLElement | null>,
   matchWidth: () => boolean,
-  limits: { maxHeight?: number; maxWidth?: number } = {}
+  limits: { maxHeight?: number; maxWidth?: number; zIndex?: number; gap?: number } = {}
 ): { style: Ref<CSSProperties>; prepare: () => void } {
   const capHeight = limits.maxHeight ?? 280
   const capWidth = limits.maxWidth ?? 320
+  const zIndex = limits.zIndex ?? 4000
+  const gap = limits.gap ?? 6
   const style = ref<CSSProperties>({
     position: 'fixed',
-    zIndex: 4000
+    zIndex
   })
   let listening = false
   let observer: ResizeObserver | null = null
@@ -22,7 +28,6 @@ export function useAnchoredPop(
     const rect = trigger.getBoundingClientRect()
     const node = pop.value
     const margin = 8
-    const gap = 6
     const height = node?.offsetHeight ?? 0
     const naturalWidth = node?.scrollWidth ?? rect.width
     const width = matchWidth() ? rect.width : Math.min(Math.max(rect.width, naturalWidth), capWidth)
@@ -44,7 +49,7 @@ export function useAnchoredPop(
       width: matchWidth() ? `${Math.round(rect.width)}px` : 'max-content',
       maxWidth: matchWidth() ? undefined : `min(${capWidth}px, calc(100vw - 16px))`,
       maxHeight: `${Math.min(capHeight, Math.round(available))}px`,
-      zIndex: 4000
+      zIndex
     }
   }
 
@@ -54,13 +59,13 @@ export function useAnchoredPop(
     const rect = trigger.getBoundingClientRect()
     style.value = {
       position: 'fixed',
-      top: `${Math.round(rect.bottom + 6)}px`,
+      top: `${Math.round(rect.bottom + gap)}px`,
       left: `${Math.round(rect.left)}px`,
       minWidth: `${Math.round(rect.width)}px`,
       width: matchWidth() ? `${Math.round(rect.width)}px` : 'max-content',
       maxWidth: matchWidth() ? undefined : `min(${capWidth}px, calc(100vw - 16px))`,
       maxHeight: `${capHeight}px`,
-      zIndex: 4000
+      zIndex
     }
   }
 

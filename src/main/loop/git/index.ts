@@ -6,6 +6,7 @@ import { branchOp, listBranches, type BranchAction } from './branch'
 import { commit, discardFiles, stageFiles, unstageFiles } from './commit'
 import { commitContext } from './context'
 import { diffFile, inlineChanges, type DiffOptions } from './diff'
+import { imageDiff, isImagePath } from './image'
 import { listBackups } from './guard'
 import { gitCommitDetail, gitLog, type LogOptions } from './log'
 import { listRemotes, remoteOp, type RemoteAction } from './remote'
@@ -78,6 +79,37 @@ export function registerGitIpc(): void {
       }
     }
     return diffFile(rootDir, relPath, opts || {})
+  })
+
+  ipcMain.handle(GitChannel.imageDiff, (_event, root: string, rel: string, opts?: DiffOptions) => {
+    const rootDir = rootOf(root)
+    const relPath = String(rel || '')
+    if (!relOk(rootDir, relPath)) {
+      return {
+        ok: false,
+        error: '路径越界或不存在',
+        rel: relPath,
+        before: { dataUrl: null, size: 0 },
+        after: { dataUrl: null, size: 0 },
+        beforeLabel: 'HEAD',
+        afterLabel: '工作区'
+      }
+    }
+    if (!isImagePath(relPath)) {
+      return {
+        ok: false,
+        error: '不是图片文件',
+        rel: relPath,
+        before: { dataUrl: null, size: 0 },
+        after: { dataUrl: null, size: 0 },
+        beforeLabel: 'HEAD',
+        afterLabel: '工作区'
+      }
+    }
+    return imageDiff(rootDir, relPath, {
+      staged: !!opts?.staged,
+      against: opts?.against
+    })
   })
 
   ipcMain.handle(GitChannel.inlineChanges, (_event, root: string, rel: string) => {

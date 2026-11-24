@@ -23,6 +23,8 @@ export const RESERVED_TOOL_NAMES = new Set([
   'find',
   'shell_exec',
   'write_stdin',
+  'bash_output',
+  'kill_shell',
   'webfetch'
 ])
 

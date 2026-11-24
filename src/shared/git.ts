@@ -134,6 +134,27 @@ export interface GitDiffResult {
   truncated?: boolean
 }
 
+/** 图片差异的一侧：`dataUrl` 为空表示该版本不存在（新增/删除）。 */
+export interface GitImageSide {
+  dataUrl: string | null
+  /** 原始字节数；该侧不存在时为 0。 */
+  size: number
+  /** 超过体积上限，未加载字节。 */
+  tooLarge?: boolean
+}
+
+/** 二进制图片文件的版本对比：给渲染层直接可用的两侧数据。 */
+export interface GitImageDiffResult {
+  ok: boolean
+  error?: string
+  rel: string
+  before: GitImageSide
+  after: GitImageSide
+  /** 两侧的版本标签，如 `HEAD` / `暂存区` / `工作区`。 */
+  beforeLabel: string
+  afterLabel: string
+}
+
 /** 提交里改动的单个文件。 */
 export interface GitFileChange {
   rel: string
@@ -319,6 +340,7 @@ export const GitChannel = {
   unstage: 'git:unstage',
   discard: 'git:discard',
   diff: 'git:diff',
+  imageDiff: 'git:image-diff',
   commitContext: 'git:commit-context',
   commit: 'git:commit',
   log: 'git:log',

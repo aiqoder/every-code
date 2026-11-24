@@ -1,4 +1,5 @@
 import { BrowserWindow, app, dialog, ipcMain, shell, type WebContents } from 'electron'
+import { hostname } from 'node:os'
 import type { LoopMessage, McpServerConfig } from '../../shared/loop'
 import { dispatch } from './agent/dispatch'
 import { syncMcpServers } from './mcp/manager'
@@ -36,6 +37,8 @@ export function registerLoop(): void {
   registerEditorIpc()
   registerGitIpc()
   ipcMain.handle('loop:list-inventory', async () => listInventory())
+  // 设备登记用：渲染层连接 /clients/ws 时上报本机名，控制端据此展示「哪台电脑」。
+  ipcMain.handle('loop:hostname', () => hostname())
   // 渲染层从服务端拉到本机 MCP 配置后交给主进程连接；返回目录结果供回传服务端。
   ipcMain.handle('loop:mcp-sync', (_event, configs: McpServerConfig[], force?: boolean) =>
     syncMcpServers(Array.isArray(configs) ? configs : [], force === true)

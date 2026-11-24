@@ -12,6 +12,7 @@ import { answerQuestion } from '@/api/chat'
 import { getAgent } from '@/api/agents'
 import type { SkillOption } from './skillSlash'
 import { syncInstalledPackages } from '@/views/agents/syncInstalled'
+import { fillLocalAgentAvatars } from '@/lib/agentAvatar'
 import {
   createConversation,
   deleteConversation,
@@ -40,6 +41,7 @@ import RenameDialog from './components/RenameDialog.vue'
 import DevOverlay from '@/components/devedit/DevOverlay.vue'
 import TerminalPopover from '@/components/terminal/TerminalPopover.vue'
 import { useTodoStore } from '@/stores/todoStore'
+import { useProcessManagerStore } from '@/stores/processManagerStore'
 import { useTerminalStore } from '@/stores/terminalStore'
 import { useRunStore } from '@/stores/runStore'
 import { setPendingTodoOpen, startTodoReminder, takePendingTodoOpen } from '@/lib/todoReminder'
@@ -134,18 +136,20 @@ const renameOpen = ref(false)
 const renaming = ref(false)
 const chatRuns = useChatRunStore()
 const runStore = useRunStore()
-/** 只有在还没拿到会话 id（正在建会话）时才用它兜住输入框，拿到 id 后一律看该会话自己的运行状态 */
-const starting = ref(false)
+/**
+ * 只在「正在建会话、还没有会话 id」这一小段锁住输入框。
+ * 不能拿它覆盖整轮运行：send() 要等运行结束才返回，那样同一目录里第一个会话
+ * 还在跑时，新建的会话会被误判成「排队中」，消息直接塞回输入框发不出去。
+ */
+const creating = ref(false)
 /** 时间轴由运行中心持有：切走会话、切走项目都不会把流打断 */
 const timeline = computed(() => (activeId.value ? chatRuns.itemsOf(activeId.value) : []))
 /**
  * 只有「当前这个会话正在跑」才置灰输入框。
- * starting 是整个发送过程的标志，不代表别的会话在跑：必须带上「还没建出会话」这个条件，
- * 否则发完消息顺手切到别的会话，那边也会被当成生成中。
+ * 别的会话在跑不影响这里：运行状态一律按 activeId 查 runStore，
+ * 新建会话期间再由 creating 兜住（这时还没有 id 可查）。
  */
-const sending = computed(
-  () => (starting.value && !activeId.value) || runStore.statusOf(activeId.value) === 'running'
-)
+const sending = computed(() => creating.value || runStore.statusOf(activeId.value) === 'running')
 /** 当前会话最近一次运行的失败提示，点掉侧栏提示后一起消失 */
 const runError = computed(() => {
   const record = runStore.recordOf(activeId.value)
@@ -225,6 +229,7 @@ const composerContexts = ref<EditorContextBlock[]>([])
 const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null)
 
 /** 开发浮窗：会话顶部「代码编辑器」入口，全屏浮层。 */
+const processManagerStore = useProcessManagerStore()
 const devOverlayShow = ref(false)
 const devOverlayRef = ref<InstanceType<typeof DevOverlay> | null>(null)
 /** 待办图标在工具条上，也是终端弹窗的锚点：弹窗从它底边往下展开。 */
@@ -376,8 +381,15 @@ async function buildTodoRefBlocks(refs: TodoRef[]): Promise<EditorContextBlock[]
   return blocks
 }
 
-/** 头部快捷入口与输入框 /git、/edit 共用：打开浮窗并直接切到对应视图。 */
-function onQuickAction(page: 'git' | 'editor'): void {
+/**
+ * 头部快捷入口与输入框 /git、/edit、/ps 共用。
+ * 进程管理器是全局浮窗（不绑目录、不寄生在开发浮窗里），其余仍走开发浮窗。
+ */
+function onQuickAction(page: 'git' | 'editor' | 'processes'): void {
+  if (page === 'processes') {
+    processManagerStore.openPanel()
+    return
+  }
   if (!workspace.value) {
     message.warning('请先选择目录')
     return
@@ -462,12 +474,67 @@ const recentWorkspaces = computed(() => {
   return list.slice(0, 5)
 })
 
-// 全局键只记录「最近一次选择」，给智能体页、定时任务当默认值；会话自己的选择另存。
+// 全局键只记录「最近一次选择」，给智能体页、定时任务、新会话当默认值；会话自己的选择存在服务端。
 watch(agentId, (value) => {
   if (value) localStorage.setItem('everycode.agentId', value)
 })
+
+/**
+ * 会话 → 模型 ID。服务端不保存「会话用了哪个模型」，选择只记在本机磁盘上；
+ * 发消息时随请求带上去，切会话按各自的记录恢复，A 会话换模型不会改到 B。
+ */
+const CONVERSATION_MODEL_KEY = 'everycode.conversationModelId'
+
+/** 与智能体一样按账号与接口地址隔离：不同服务端的会话 id 会重复。 */
+function conversationModelStorageKey(): string {
+  return `${CONVERSATION_MODEL_KEY}:${session.apiBase}:${session.clientId}`
+}
+
+function readConversationModelIds(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(conversationModelStorageKey())
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, number> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const id = Number(value)
+      if (Number.isFinite(id) && id > 0) out[key] = id
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+const conversationModelIds = ref<Record<string, number>>(readConversationModelIds())
+
+/** 记下某个会话选用的模型；只写本机，不碰服务端。 */
+function rememberConversationModel(id: number | null, value: number): void {
+  if (!id || !value) return
+  const key = String(id)
+  if (conversationModelIds.value[key] === value) return
+  const next = { ...conversationModelIds.value, [key]: value }
+  conversationModelIds.value = next
+  localStorage.setItem(conversationModelStorageKey(), JSON.stringify(next))
+}
+
+/**
+ * 会话该用的模型：本机记过就用本机的，没记过用建会话时服务端存下的模型；
+ * 两者都已失效（模型被删/无权限）时回落到第一个可用模型。
+ */
+function modelForConversation(id: number | null, fallback: number): number | null {
+  const stored = id ? conversationModelIds.value[String(id)] || 0 : 0
+  const wanted = stored || fallback
+  if (models.value.some((item) => item.id === wanted)) return wanted
+  return models.value[0]?.id ?? null
+}
+
+/** 换了模型：全局键只记「最近一次选择」给新会话当默认值，同时记到当前会话名下。 */
 watch(modelId, (value) => {
-  if (value) localStorage.setItem('everycode.modelId', String(value))
+  if (!value) return
+  localStorage.setItem('everycode.modelId', String(value))
+  rememberConversationModel(activeId.value, value)
 })
 
 /** 当前选中的智能体（未选时服务端用默认项，这里同样回落到默认）。 */
@@ -546,7 +613,7 @@ watch(
     bootGeneration += 1
     // 换账号：所有运行都属于旧身份，直接清掉，别让旧流回写到新会话。
     chatRuns.reset()
-    starting.value = false
+    creating.value = false
     releaseSocket?.()
     releaseSocket = null
     spaceReady.value = false
@@ -649,14 +716,15 @@ async function boot(generation: number): Promise<void> {
     })
   ])
   if (disposed || generation !== bootGeneration) return
-  agents.value = agentList
+  agents.value = await fillLocalAgentAvatars(agentList)
   models.value = modelList
   conversations.value = conversationList.filter((item) => item.workspaceId === workspaceId.value)
   try {
     const synced = await syncInstalledPackages()
     if (synced.error) errorText.value = synced.error
     if (synced.changed) {
-      agents.value = await listAgents().catch(() => agents.value)
+      const refreshed = await listAgents().catch(() => agents.value)
+      agents.value = await fillLocalAgentAvatars(refreshed)
       await loadAgentSkills(currentAgentDbId.value, true)
     }
   } catch (err) {
@@ -720,6 +788,7 @@ async function resumeScheduledRun(runId: string): Promise<void> {
     prompt: task.prompt,
     content: task.prompt,
     agentId: task.agentId,
+    modelId: modelId.value ?? undefined,
     controller: manual.controller,
     onEvent: (event) => {
       if (event.type === 'ask_question') asked = true
@@ -776,8 +845,14 @@ async function openConversation(id: number): Promise<void> {
     activeId.value = id
     // 恢复这条会话自己的智能体；没记录过的回落到服务端默认项。
     agentId.value = agentForConversation(id)
+    // 恢复这条会话自己的模型：选择记在本机，不同会话互不影响。
+    // 本机没记过就用建会话时的模型；都已失效时回落到可用模型。
+    const restoredModel = modelForConversation(id, detail.modelId)
+    if (restoredModel && restoredModel !== modelId.value) modelId.value = restoredModel
     // 主动打开这条会话就算看过提示了：绿点/红点顺手清掉（正在跑的还留着 loading）。
     if (runStore.statusOf(id) !== 'running') runStore.acknowledge(id)
+    // 保证这条会话在常驻订阅里：其他终端发起的运行也能实时推过来。
+    chatRuns.watch(id)
     // 这个会话正在后台跑：保留实时时间轴，别用服务端快照把它盖回去。
     chatRuns.hydrate(id, messagesToTimeline(detail.messages))
     if (detail.workspace && window.api?.loop) {
@@ -868,15 +943,36 @@ async function selectDirectory(path: string): Promise<void> {
 }
 
 /**
- * 目录栏点击：切目录并清空当前会话视图。
- * 不挡「当前会话正在跑」：运行在 chatRunStore 里，切目录只是换个视图，
- * 后台的流继续跑，回来还能在会话列表里点开。
+ * 目录栏点击：切目录后优先打开这个目录里最新的一条对话。
+ *
+ * 目录就是会话的分组，点它的人多半是想接着上次的活干，而不是面对空白新对话；
+ * 目录里还没有会话时才退化成新对话。不挡「当前会话正在跑」：运行在 chatRunStore 里，
+ * 切目录只是换个视图，后台的流继续跑，回来还能看到实时过程。
  */
 async function onSelectDirectory(path: string): Promise<void> {
-  const before = directoryKey(workspace.value)
   await selectDirectory(path)
-  if (directoryKey(workspace.value) === before) return
-  startNew()
+  const target = directoryKey(path)
+  // 切换失败（路径不存在 / 主进程拒绝）就保持原样，别把当前会话切没了
+  if (directoryKey(workspace.value) !== target) return
+  const latest = currentConversations.value
+    .slice()
+    .sort((a, b) =>
+      (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+    )[0]
+  if (!latest) {
+    startNew()
+    return
+  }
+  if (latest.id === activeId.value) return
+  await openConversation(latest.id)
+}
+
+/** 目录栏的文件夹图标：在系统文件管理器中打开源文件夹，不切换当前目录。 */
+async function onOpenDirectory(path: string): Promise<void> {
+  const target = path.trim() || workspace.value.trim()
+  if (!target) return
+  const res = await fileService.openInFolder(target, '')
+  if (!res.ok) errorText.value = res.error ? `打开文件夹失败：${res.error}` : '打开文件夹失败'
 }
 
 /** 把目录加入当前空间（不切换空间）。 */
@@ -1058,8 +1154,8 @@ async function changeWorkspace(path: string): Promise<void> {
 }
 
 async function send(text: string): Promise<void> {
-  // 还在建会话：没有会话 id，没地方排队，先把内容放回输入框。
-  if (starting.value && !activeId.value) {
+  // 正在建会话：还没有会话 id，没地方排队，先把内容放回输入框。
+  if (creating.value) {
     restoreComposer(text)
     return
   }
@@ -1098,7 +1194,8 @@ async function send(text: string): Promise<void> {
         content,
         title,
         workspace: workspace.value,
-        agentId: agentId.value
+        agentId: agentId.value,
+        modelId: modelId.value ?? undefined
       })
       composerContexts.value = []
       // 队列有积压但当前没在跑（上一轮失败/停止留下的）：先把队首发出去。
@@ -1108,7 +1205,9 @@ async function send(text: string): Promise<void> {
     }
   }
 
-  starting.value = true
+  // 建会话这一段才算「发送中」：拿到 id 后运行状态由 runStore 接管，
+  // 这样第一个会话还在跑时，在同一个目录里新建的会话照样能发出去。
+  creating.value = true
   try {
     if (!activeId.value) {
       const created = await createConversation({
@@ -1124,15 +1223,26 @@ async function send(text: string): Promise<void> {
       // 新会话落库后把刚才选的（或默认的）智能体记到这条会话名下。
       rememberConversationAgent(created.id, agentId.value)
     }
-    const conversationId = activeId.value
-    composerContexts.value = []
+  } catch (err) {
+    if (disposed || generation !== bootGeneration) return
+    errorText.value = err instanceof Error ? err.message : '发送失败'
+    return
+  } finally {
+    creating.value = false
+  }
+
+  const conversationId = activeId.value
+  composerContexts.value = []
+  try {
     // 流交给运行中心：切会话、切空间都不打断，侧栏按 runStore 显示 loading / 绿点。
+    // 注意这里只是本页这次调用的等待，不构成对输入框的占用：别的会话/新会话不受影响。
     const outcome = await chatRuns.start({
       conversationId,
       workspace: workspace.value,
       prompt: content,
       content,
-      agentId: agentId.value
+      agentId: agentId.value,
+      modelId: modelId.value ?? undefined
     })
     if (outcome.error && outcome.error !== '已停止') errorText.value = outcome.error
     const current = conversations.value.find((item) => item.id === conversationId)
@@ -1141,7 +1251,6 @@ async function send(text: string): Promise<void> {
     if (disposed || generation !== bootGeneration) return
     errorText.value = err instanceof Error ? err.message : '发送失败'
   } finally {
-    starting.value = false
     if (!disposed && generation === bootGeneration) await stickToBottom()
   }
 }
@@ -1162,6 +1271,7 @@ async function resumeWithAnswer(payload: QuestionAnswerPayload): Promise<void> {
     workspace: workspace.value,
     content: '',
     agentId: agentId.value,
+    modelId: modelId.value ?? undefined,
     toolResults: [
       {
         toolCallId: payload.toolCallId,
@@ -1260,6 +1370,7 @@ function numberOrNull(value: string | null): number | null {
       :default-workspace="defaultWorkspace"
       :workspace-names="workspaceNames"
       @select="onSelectDirectory"
+      @open="onOpenDirectory"
       @edit="openWorkspaceEdit"
       @add-directory="openWorkspaceDialog()"
       @add-folder="openWorkspaceDialog"

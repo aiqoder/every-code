@@ -4,6 +4,7 @@ import { computed } from 'vue'
 /**
  * 浮窗最左侧的竖向图标导航：代码 / Git / 待办。
  * 只给图标，名称和快捷键放 title；待办上带逾期+今日到期角标。
+ * 进程管理器是全局浮窗，不在这里。
  */
 const props = defineProps<{
   view: 'editor' | 'git' | 'todo'
@@ -70,7 +71,7 @@ const items = [
         <path d="M6 9v6M18 12a6 6 0 0 1-6 6H9" />
       </svg>
       <svg
-        v-else
+        v-else-if="item.key === 'todo'"
         width="15"
         height="15"
         viewBox="0 0 24 24"
@@ -80,6 +81,18 @@ const items = [
       >
         <rect x="4" y="4" width="16" height="16" rx="3" />
         <path d="M8.5 12.5l2.5 2.5 4.5-5" />
+      </svg>
+      <svg
+        v-else
+        width="15"
+        height="15"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+      >
+        <rect x="3" y="4" width="18" height="16" rx="3" />
+        <path d="M7 9l2.5 2.5L7 14M12 15h4" />
       </svg>
       <span
         v-if="item.key === 'todo' && badgeText"

@@ -117,8 +117,8 @@ check('替换后不再触发菜单', () => {
 check('快捷功能过滤', () => {
   eq(
     filterQuickActions('').map((a) => a.name),
-    ['git', 'edit'],
-    '空 query 列出 git 与 edit'
+    ['git', 'edit', 'ps'],
+    '空 query 列出 git、edit 与 ps'
   )
   eq(
     filterQuickActions('gi').map((a) => a.name),
@@ -130,6 +130,12 @@ check('快捷功能过滤', () => {
     ['edit'],
     '按描述兜底'
   )
+  eq(
+    filterQuickActions('进程').map((a) => a.name),
+    ['ps'],
+    '进程管理器面板可按描述搜到'
+  )
+  eq(filterQuickActions('ps')[0].page, 'processes', 'ps 指向进程面板')
   eq(filterQuickActions('不存在').length, 0, '无命中')
 })
 

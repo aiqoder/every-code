@@ -12,6 +12,7 @@ import type {
 import type { UpdateCheckResult, UpdateStatus } from '../shared/updater'
 import type { LegacyScheduleRead } from '../shared/schedule'
 import type { TodoReminderEntry } from '../shared/todo'
+import type { ProcessTree, ProcessKillRequest } from '../shared/processManager'
 import type {
   TerminalAttachRequest,
   TerminalAvailability,
@@ -38,6 +39,7 @@ import type {
   GitCommitDetail,
   GitCommitInput,
   GitDiffResult,
+  GitImageDiffResult,
   GitInlineChanges,
   GitLogResult,
   GitMutationResult,
@@ -70,6 +72,8 @@ export interface DesktopApi {
     isDirectory: (path: string) => Promise<boolean>
     gitRemote: (path: string) => Promise<string>
     listInventory: () => Promise<LoopInventory>
+    /** 本机主机名，连接服务端时作为设备名上报。 */
+    hostname: () => Promise<string>
     /** 把本机 MCP 配置交给主进程连接，返回各 Server 的工具目录/错误。 */
     mcpSync: (configs: McpServerConfig[], force?: boolean) => Promise<McpCatalogResult[]>
     listAgentHome: () => Promise<LoopAgentHome>
@@ -131,6 +135,11 @@ export interface DesktopApi {
       rel: string,
       options?: { staged?: boolean; context?: number; against?: string }
     ) => Promise<GitDiffResult>
+    imageDiff: (
+      root: string,
+      rel: string,
+      options?: { staged?: boolean; against?: string }
+    ) => Promise<GitImageDiffResult>
     inlineChanges: (root: string, rel: string) => Promise<GitInlineChanges>
     stage: (root: string, rels: string[]) => Promise<GitMutationResult>
     unstage: (root: string, rels: string[]) => Promise<GitMutationResult>
@@ -169,6 +178,10 @@ export interface DesktopApi {
     setBadge: (count: number) => void
     onPoll: (cb: () => void) => () => void
     onOpen: (cb: (id: string) => void) => () => void
+  }
+  processManager: {
+    tree: () => Promise<ProcessTree>
+    kill: (request: ProcessKillRequest) => Promise<boolean>
   }
   terminal: {
     availability: () => Promise<TerminalAvailability>

@@ -1,9 +1,14 @@
 import { app, ipcMain, webContents, type WebContents } from 'electron'
 import { randomUUID } from 'crypto'
-import { statSync } from 'fs'
-import { homedir } from 'os'
-import { basename, delimiter, isAbsolute, join } from 'path'
 import type { IPty } from 'node-pty'
+import { setTerminalGroupsProvider } from '../loop/tool/builtin/lib/processSources'
+import {
+  buildShellEnv,
+  killPtyTree,
+  resolveCwd,
+  resolveShell,
+  type ShellSpec
+} from '../loop/tool/builtin/lib/shellSpec'
 import {
   TERMINAL_DEFAULT_COLS,
   TERMINAL_DEFAULT_ROWS,
@@ -40,13 +45,6 @@ let ptyModule: NodePty | null = null
 let ptyError = ''
 let ptyProbed = false
 let registered = false
-
-interface ShellSpec {
-  file: string
-  args: string[]
-  /** 展示名：zsh / bash / PowerShell 7 / cmd */
-  label: string
-}
 
 interface Session {
   id: string
@@ -92,101 +90,6 @@ function ptyFailureReason(): string {
     return `node-pty 未编译${detail}。Linux 上没有预编译包，需要 python3、make、g++ 先跑一次 npm rebuild node-pty`
   }
   return `node-pty 加载失败${detail}`
-}
-
-function executableFile(file: string): boolean {
-  try {
-    return statSync(file).isFile()
-  } catch {
-    return false
-  }
-}
-
-/** 在 PATH 里找一个可执行文件；给 Windows 的 pwsh.exe / powershell.exe 用。 */
-function findOnPath(names: string[]): string | null {
-  const dirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
-  for (const name of names) {
-    if (isAbsolute(name)) {
-      if (executableFile(name)) return name
-      continue
-    }
-    for (const dir of dirs) {
-      const full = join(dir, name)
-      if (executableFile(full)) return full
-    }
-  }
-  return null
-}
-
-/**
- * shell 解析顺序：
- * - 用户显式指定 EVERYCODE_TERMINAL_SHELL 就听他的（三端一致）
- * - Windows：pwsh → powershell → ComSpec(cmd)
- * - macOS：$SHELL → /bin/zsh → /bin/bash → /bin/sh
- * - Linux：$SHELL → /bin/bash → /bin/sh
- * 统一加 -l（登录 shell），保证 PATH 和用户平时开的终端一致。
- */
-function resolveShell(): ShellSpec {
-  const override = (process.env.EVERYCODE_TERMINAL_SHELL ?? '').trim()
-  if (override) {
-    return {
-      file: override,
-      args: process.platform === 'win32' ? [] : ['-l'],
-      label: basename(override).replace(/\.exe$/i, '')
-    }
-  }
-
-  if (process.platform === 'win32') {
-    const pwsh = findOnPath(['pwsh.exe', 'pwsh'])
-    if (pwsh) return { file: pwsh, args: ['-NoLogo'], label: 'PowerShell 7' }
-    const powershell = findOnPath(['powershell.exe'])
-    if (powershell) return { file: powershell, args: ['-NoLogo'], label: 'PowerShell' }
-    const cmd = (process.env.ComSpec ?? '').trim() || findOnPath(['cmd.exe']) || 'cmd.exe'
-    return { file: cmd, args: [], label: 'cmd' }
-  }
-
-  const candidates = [
-    (process.env.SHELL ?? '').trim(),
-    process.platform === 'darwin' ? '/bin/zsh' : '',
-    '/bin/bash',
-    '/bin/sh'
-  ].filter(Boolean)
-  for (const candidate of candidates) {
-    if (executableFile(candidate)) {
-      return { file: candidate, args: ['-l'], label: basename(candidate) }
-    }
-  }
-  return { file: '/bin/sh', args: ['-l'], label: 'sh' }
-}
-
-/** 工作目录：传进来且确实是个目录就用，否则落到 home。 */
-function resolveCwd(input: unknown): string {
-  const raw = typeof input === 'string' ? input.trim() : ''
-  if (raw && isAbsolute(raw)) {
-    try {
-      if (statSync(raw).isDirectory()) return raw
-    } catch {
-      // 目录被删了就回退
-    }
-  }
-  const home = (process.env.HOME || process.env.USERPROFILE || '').trim()
-  if (home && executableFile(home)) return home
-  return homedir()
-}
-
-function buildEnv(): Record<string, string> {
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined) env[key] = value
-  }
-  env.TERM = 'xterm-256color'
-  env.COLORTERM = 'truecolor'
-  // Electron 注入的这两个变量会让子进程里的 node 走错分支。
-  delete env.ELECTRON_RUN_AS_NODE
-  delete env.NODE_OPTIONS
-  // Linux 容器里常常没有 LANG，中文输出会变成问号。
-  if (!env.LANG && !env.LC_ALL) env.LANG = 'en_US.UTF-8'
-  return env
 }
 
 function clampDimension(value: unknown, fallback: number): number {
@@ -264,7 +167,9 @@ function infoOf(session: Session): TerminalSessionInfo {
   }
 }
 
-/** 超出上限时淘汰最老的一个，保证还能开新目录，而不是一句「数量已达上限」。 */
+/**
+ * 超出上限时淘汰最老的一个，保证还能开新目录，而不是一句「数量已达上限」。
+ */
 function evictOldest(ownerId: number): void {
   let oldest: Session | null = null
   for (const session of sessions.values()) {
@@ -294,11 +199,8 @@ function disposeSession(session: Session): void {
   session.alive = false
   sessions.delete(session.id)
   notifyChanged(session.ownerId)
-  try {
-    session.proc.kill()
-  } catch {
-    // 进程可能已经自己退了
-  }
+  // 连同 shell 拉起的子孙一起结束：只杀 shell 会留下 npm / node 占着端口
+  killPtyTree(session.proc)
 }
 
 function killAll(): void {
@@ -367,7 +269,7 @@ function createSession(owner: WebContents, raw: unknown): TerminalCreateResult {
     cols,
     rows,
     cwd,
-    env: buildEnv()
+    env: buildShellEnv()
   })
 
   const session: Session = {
@@ -483,9 +385,27 @@ function resize(id: unknown, cols: unknown, rows: unknown): void {
   resizeSession(session, Number(cols), Number(rows))
 }
 
+/** 关闭会话：IPC 的 kill 和测试都走这里。 */
+export function killTerminalSession(rawId: unknown): void {
+  disposeSession(sessionFor(rawId))
+}
+
 export function registerTerminal(): void {
   if (registered) return
   registered = true
+
+  // 把本模块的页签交给「进程管理器」：用户在终端里跑的 dev server 也要能看见、能结束。
+  // 走 processSources 的全局 Symbol 登记，避免 shell.ts 被打包成多份后读到空表。
+  setTerminalGroupsProvider(() =>
+    Array.from(sessions.values())
+      .filter((session) => session.alive)
+      .map((session) => ({
+        pgid: session.proc.pid,
+        title: session.title,
+        cwd: session.cwd,
+        startedAt: session.createdAt
+      }))
+  )
 
   ipcMain.handle(TerminalChannel.availability, () => describeAvailability())
 
@@ -495,10 +415,7 @@ export function registerTerminal(): void {
 
   ipcMain.handle(TerminalChannel.list, (event) => listSessions(event.sender))
 
-  ipcMain.handle(TerminalChannel.kill, (_event, rawId: unknown) => {
-    const session = sessionFor(rawId)
-    disposeSession(session)
-  })
+  ipcMain.handle(TerminalChannel.kill, (_event, rawId: unknown) => killTerminalSession(rawId))
 
   // 输入与尺寸是高频操作，走 send，省掉一次来回。
   ipcMain.on(TerminalChannel.write, (_event, rawId: unknown, data: unknown) => {
@@ -523,6 +440,16 @@ export function registerTerminal(): void {
 /** 测试用：拿到当前会话快照，确认清理逻辑没有漏。 */
 export function terminalSessionCount(): number {
   return sessions.size
+}
+
+/** 测试用：会话列表（含 AI 收编进来的那些）。 */
+export function terminalSessionListForTest(): TerminalSessionInfo[] {
+  return Array.from(sessions.values()).map(infoOf)
+}
+
+/** 测试用：某个会话已有的历史输出，用来确认画面确实收到了数据。 */
+export function terminalSessionReplay(id: string): string {
+  return sessions.get(id)?.buffer ?? ''
 }
 
 /** 测试用：shell 解析结果。 */

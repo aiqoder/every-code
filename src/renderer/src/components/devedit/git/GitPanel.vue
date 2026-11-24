@@ -12,6 +12,14 @@ import type {
   GitWorktree
 } from '@shared/git'
 import { gitService } from '@/lib/gitService'
+import {
+  addHiddenEntry,
+  isHidden,
+  loadHidden,
+  removeHiddenEntry,
+  saveHidden,
+  toHiddenEntry
+} from '@/lib/gitHidden'
 import { resolveCommitAgentId } from '@/lib/commitAgent'
 import { generateCommitMessage } from '@/api/gitCommit'
 import { listAgents } from '@/api/catalog'
@@ -73,10 +81,20 @@ const branchRemotes = computed(() => branches.value?.remotes || [])
 const staged = computed(() => status.value?.staged || [])
 // 未跟踪也在「变更」里（VSCode 语义）：它们仍需要一次 add 才能入库。
 // 文件树里它们与 .gitignore 命中的文件一起灰显，作为视觉提示。
-const unstaged = computed(() => status.value?.unstaged || [])
+const rawUnstaged = computed(() => status.value?.unstaged || [])
+/**
+ * 用户在面板里「忽略」的路径：只影响变更列表的显示，不写 .gitignore，
+ * 也不改动 git 的忽略规则；已暂存的文件不受影响（那是准备提交的内容）。
+ */
+const hidden = ref<string[]>([])
+const unstaged = computed(() =>
+  rawUnstaged.value.filter((file) => !isHidden(file.rel, hidden.value))
+)
 const conflicted = computed(() => status.value?.conflicted || [])
+// 忽略只影响列表显示：判断「工作区是否干净」按真实的 status 算，
+// 免得被忽略的改动让储藏、空状态提示说错话。
 const allClean = computed(
-  () => !staged.value.length && !unstaged.value.length && !conflicted.value.length
+  () => !staged.value.length && !rawUnstaged.value.length && !conflicted.value.length
 )
 
 const selectedFile = computed<GitFileStatus | null>(() => {
@@ -124,7 +142,7 @@ async function refreshStatus(): Promise<void> {
   const res = await gitService.status(props.dir)
   status.value = res
   if (res.ok && selectedRel.value) {
-    const still = [...res.staged, ...res.unstaged, ...res.conflicted].some(
+    const still = [...staged.value, ...unstaged.value, ...conflicted.value].some(
       (f) => f.rel === selectedRel.value
     )
     if (!still) clearSelection()
@@ -257,9 +275,50 @@ async function unstageFiles(files: GitFileStatus[]): Promise<void> {
   const rels = files.map((f) => f.rel)
   const ok = await run('取消暂存', () => gitService.unstage(props.dir, rels))
   if (!ok) return
+  // 取消暂存后这些文件只剩工作区改动：若正被忽略规则罩着，它们会直接从列表消失。
+  // 用户刚主动操作过它们，这里顺手恢复显示，避免以为改动丢了。
+  const nextHidden = hidden.value.filter((entry) => !rels.some((rel) => isHidden(rel, [entry])))
+  if (nextHidden.length !== hidden.value.length) {
+    hidden.value = nextHidden
+    saveHidden(props.dir, nextHidden)
+  }
   await refreshStatus()
   if (selectedRel.value) await loadDiff(selectedRel.value, true)
 }
+
+/**
+ * 在变更列表里忽略一个文件或整个目录。
+ *
+ * 只维护面板自己的显示清单（按工作目录存在本机），不写 .gitignore、
+ * 不改仓库设置；随时可以在「已忽略」里恢复。
+ */
+function hidePath(rel: string, isDir: boolean): void {
+  const entry = toHiddenEntry(rel, isDir)
+  if (!entry) return
+  hidden.value = addHiddenEntry(hidden.value, entry)
+  saveHidden(props.dir, hidden.value)
+  if (selectedRel.value && isHidden(selectedRel.value, hidden.value)) clearSelection()
+  message.info(`已在变更列表里忽略「${entry.replace(/\/+$/, '')}」，未写入 .gitignore`)
+}
+
+function unhidePath(entry: string): void {
+  hidden.value = removeHiddenEntry(hidden.value, entry)
+  saveHidden(props.dir, hidden.value)
+}
+
+function unhideAll(): void {
+  hidden.value = []
+  saveHidden(props.dir, [])
+}
+
+/** 忽略清单按工作目录保存：切目录时换一份，切回来还能恢复原样。 */
+watch(
+  () => props.dir,
+  (dir) => {
+    hidden.value = dir ? loadHidden(dir) : []
+  },
+  { immediate: true }
+)
 
 function discardFiles(files: GitFileStatus[]): void {
   const rels = files.map((f) => f.rel)
@@ -832,10 +891,14 @@ defineExpose({
             :unstaged="unstaged"
             :conflicted="conflicted"
             :selected="selectedRel"
+            :hidden="hidden"
             @select="selectFile"
             @stage="stageFiles"
             @unstage="unstageFiles"
             @discard="discardFiles"
+            @hide="hidePath"
+            @unhide="unhidePath"
+            @unhide-all="unhideAll"
             @stage-all="stageFiles([...unstaged, ...conflicted])"
             @unstage-all="unstageFiles(staged)"
             @stash="saveStash('', true)"
@@ -901,6 +964,7 @@ defineExpose({
         </div>
         <GitDiffView
           v-else-if="selectedRel && tab === 'changes'"
+          :dir="dir"
           :diff="diff"
           :staged="diffStaged"
           :can-stage="canStageSelected"

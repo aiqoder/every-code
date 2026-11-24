@@ -1,27 +1,179 @@
-import { spawn, type ChildProcess } from 'child_process'
+import { execFileSync, spawn, type ChildProcess } from 'child_process'
 import { randomBytes } from 'crypto'
+import type { IPty } from 'node-pty'
+import type { ShellSpec } from './shellSpec'
+import { buildShellEnv, killPtyTree, resolveShell } from './shellSpec'
 import { createPaths, type WorkspacePaths } from './paths'
 import { guardShellCommand } from './guard'
+import { readTerminalGroups, type TerminalGroupInfo } from './processSources'
+import type {
+  ProcessInfo,
+  ProcessKillRequest,
+  ProcessNode,
+  ProcessOrigin,
+  ProcessTree
+} from '../../../../../shared/processManager'
 
-const minYield = 250
-const maxYield = 30_000
-const defaultYield = 10_000
-const emptyPollFloor = 5_000
+/**
+ * shell_exec 的语义对齐 CodeBuddy/WorkBuddy 的 Bash 工具：
+ * - 默认就是一个真终端（pty），模型没有 tty 参数可选；pty 加载不到才自动退回管道
+ * - 前台跑，跑过 timeout（毫秒，默认 120s）就自动转成后台任务，不杀进程、不丢状态
+ * - 显式 run_in_background 直接起后台任务，拿 task_id 用 bash_output / kill_shell 管理
+ * - 不再硬拒 `&` / nohup：引导写在工具描述里，行为上由模型自己负责
+ *
+ * 会话（ShellSession）与后台任务（BackgroundShell）是两层：
+ * 会话只管进程和输出，任务额外记录 id / 状态 / 保留期，供模型事后查询。
+ */
+
+const DEFAULT_TIMEOUT_MS = 120_000
+const MAX_TIMEOUT_MS = 600_000
+/** 后台任务结束后保留多久可读，以及多久扫一次过期 */
+const BACKGROUND_RETENTION_MS = 30 * 60_000
+const BACKGROUND_CLEANUP_MS = 60_000
+/** 同时存活的后台 shell 上限，和 WorkBuddy 保持一致 */
+const MAX_BACKGROUND_SHELLS = 6
+/** 后台输出只保留尾部，避免 long-running server 把内存吃光 */
+const BACKGROUND_TAIL_CHARS = 100_000
+/** 显式转后台时先抓一小段起步输出，模型才知道命令有没有立刻崩 */
+const BACKGROUND_INITIAL_WAIT_MS = 250
+
 const defaultTokens = 10_000
 const maxSessions = 64
-const maxTimeoutSec = 120
+const minYield = 250
+const maxYield = 30_000
+const emptyPollFloor = 5_000
+const ttyCols = 120
+const ttyRows = 30
+
+/**
+ * 每个 AI 会话注入的环境标记：所有后代都继承它。
+ *
+ * pty 的进程组只能覆盖「还在组里」的进程；子进程一旦自己 setsid（或 shell 退出后
+ * 被 launchd 收养），就只剩环境变量这条线能认出来源。ps 在 macOS 上对同用户进程
+ * 能读到环境（`ps eww`），所以面板可以凭它把游离进程捞回来。
+ */
+const AI_TAG_ENV = 'EVERYCODE_AI_TAG'
+const AI_TAG_PATTERN = /EVERYCODE_AI_TAG=([0-9a-z]+)/
+
+/** 这两类命令前台超时也不转后台：sleep 本来就是等着被杀，转后台没意义 */
+const sleepCommands = new Set(['sleep'])
 
 interface ShellSession {
   id: number
-  child: ChildProcess
   cwdAbs: string
   chunks: string[]
+  /** 给后台任务读的滚动尾部输出 */
+  recent: string
   exited: boolean
   exitCode: number | null
+  tty: boolean
+  /** 进程号，给「进程管理器」面板展示与排查用 */
+  pid: number
+  /** 命令原文与描述，面板按它们列条目 */
+  command: string
+  description: string
+  /** 环境标记，用来认领逃出进程组的后代 */
+  tag: string
+  startedAt: number
   waiters: Array<() => void>
+  write(data: string): void
+  kill(): void
+}
+
+type BackgroundStatus = 'running' | 'completed' | 'failed' | 'killed'
+type BackgroundReason = 'explicit' | 'timeout' | 'assistant-budget' | 'internal-abort'
+
+interface BackgroundShell {
+  id: string
+  session: ShellSession
+  command: string
+  description: string
+  cwdAbs: string
+  reason: BackgroundReason
+  status: BackgroundStatus
+  /** 命令真正开始的时间（含前台等待那段），不是转后台的时间 */
+  startedAt: number
+  endedAt: number | null
 }
 
 const sessions = new Map<number, ShellSession>()
+/**
+ * 进程组登记表：key 是 pty 子进程的 pid（同时也是 pgid）。
+ *
+ * sessions 只记录「还活着的会话」，而 `&`、nohup、关页签都会留下「首领已死、子孙还在」
+ * 的进程组。要让人在面板上看见这些残留，就得记住自己拉起过哪些组，再用 ps 核对
+ * 组里还有没有活人。
+ */
+const aiGroups = new Map<number, AiGroupMeta>()
+
+interface AiGroupMeta {
+  pgid: number
+  tag: string
+  command: string
+  description: string
+  cwd: string
+  startedAt: number
+  taskId: string | null
+}
+const backgroundShells = new Map<string, BackgroundShell>()
+const backgroundBySession = new Map<number, string>()
+let backgroundSeq = 0
+let cleanupTimer: NodeJS.Timeout | null = null
+
+let ptyModule: typeof import('node-pty') | null | undefined
+let ptyError = ''
+
+/** node-pty 是原生模块，加载失败不该让整个工具链崩掉：捕获起来转成一句可展示的错误。 */
+function loadPty(): typeof import('node-pty') | null {
+  if (ptyModule !== undefined) return ptyModule
+  try {
+    // 主进程产物是 CJS，这里必须动态 require：顶层 import 失败会连累整个应用启动。
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    ptyModule = require('node-pty') as typeof import('node-pty')
+  } catch (err) {
+    ptyModule = null
+    ptyError = err instanceof Error ? err.message : String(err)
+  }
+  return ptyModule
+}
+
+function ptyFailureReason(): string {
+  const detail = ptyError ? `（${ptyError.split('\n')[0]}）` : ''
+  if (process.platform === 'linux') {
+    return `node-pty 未编译${detail}。Linux 上没有预编译包，需要 python3、make、g++ 先跑一次 npm rebuild node-pty`
+  }
+  return `node-pty 加载失败${detail}`
+}
+
+function envFlag(name: string): boolean {
+  const value = (process.env[name] ?? '').trim().toLowerCase()
+  return value === '1' || value === 'true'
+}
+
+/** 整体关掉后台能力：run_in_background 退化为前台执行，超时照旧杀进程。 */
+function backgroundDisabled(): boolean {
+  return envFlag('EVERYCODE_SHELL_DISABLE_BACKGROUND_TASKS')
+}
+
+/** 只关掉「前台超时自动转后台」，显式 run_in_background 仍然可用。 */
+function autoBackgroundDisabled(): boolean {
+  return envFlag('EVERYCODE_SHELL_AUTO_BACKGROUND_DISABLED')
+}
+
+/**
+ * 判断命令超时后能不能转后台。
+ * 首词是 sleep（含 `cd x && sleep 30` 这种）就老老实实按超时杀掉。
+ */
+function isAutoBackgroundAllowed(command: string): boolean {
+  const trimmed = command.trim()
+  if (!trimmed) return true
+  const first = trimmed.split(/[\s;&|(){}]+/)[0] ?? ''
+  if (first === 'cd') {
+    const next = trimmed.match(/(?:&&|;|\|\|)\s*(\S+)/)?.[1]
+    return !(next && sleepCommands.has(next))
+  }
+  return !sleepCommands.has(first)
+}
 
 export async function runShellExec(
   raw: Record<string, unknown>,
@@ -30,27 +182,59 @@ export async function runShellExec(
   const command = String(raw.command ?? '').trim()
   if (!command) throw new Error('command 不能为空')
   guardShellCommand(command)
+
   const paths = createPaths(workspace)
   const cwdAbs = paths.resolveWorkspacePath(raw.cwd ?? '')
-  const timeout = num(raw.timeout)
-  const oneshot = timeout > 0
-  const timeoutSec = oneshot ? Math.min(timeout, maxTimeoutSec) : 0
-  const child = spawnShell(command, cwdAbs)
-  const session = createSession(child, cwdAbs)
+  const description = String(raw.description ?? '').trim()
+  const timeoutMs = clampTimeout(numOf(raw.timeout))
+  const wantBackground = raw.run_in_background === true || raw.run_in_background === 'true'
   const started = Date.now()
-  const yieldMs = oneshot ? timeoutSec * 1000 : clampYield(num(raw.yield_time_ms), defaultYield)
-  const output = await collect(session, yieldMs)
-  if (oneshot && !session.exited) {
-    kill(session)
-    await collect(session, 300)
+
+  const useBackground = wantBackground && !backgroundDisabled()
+  if (useBackground) {
+    if (countRunningBackground() >= MAX_BACKGROUND_SHELLS) {
+      return JSON.stringify({
+        error: `后台 shell 已达上限（${MAX_BACKGROUND_SHELLS} 个），先用 kill_shell 结束一个再试`,
+        background_shells: listRunningBackground()
+      })
+    }
   }
-  if (oneshot || session.exited) {
+
+  // 默认走 pty：真终端能跑 isatty 相关命令，进程也带 AI_TAG，方便「进程管理器」面板认领。
+  // 原生模块在个别平台加载不到时自动退回管道，别让命令直接跑不了。
+  const useTty = loadPty() !== null
+  const session = useTty ? spawnTty(command, cwdAbs, description) : spawnPipe(command, cwdAbs)
+
+  if (useBackground) {
+    const bg = registerBackground(session, command, description, cwdAbs, 'explicit', started)
+    await collect(session, BACKGROUND_INITIAL_WAIT_MS)
+    return JSON.stringify(backgroundPayload(bg, paths, 'explicit'))
+  }
+
+  const output = await collect(session, timeoutMs)
+  if (session.exited) {
     sessions.delete(session.id)
-    return JSON.stringify(result(session, output, started, cwdAbs, oneshot, 0, paths))
+    return JSON.stringify(baseResult(session, output, started, cwdAbs, paths, false))
   }
+
+  // 前台等太久：能转后台就转（不杀进程，状态全保留），否则按超时结束
+  if (!autoBackgroundDisabled() && isAutoBackgroundAllowed(command)) {
+    const bg = registerBackground(session, command, description, cwdAbs, 'timeout', started)
+    await collect(session, BACKGROUND_INITIAL_WAIT_MS)
+    return JSON.stringify({
+      ...backgroundPayload(bg, paths, 'timeout'),
+      foreground_timeout_ms: timeoutMs,
+      note: `命令在前台等了 ${Math.round(timeoutMs / 1000)} 秒仍未结束，已转入后台继续运行（进程没有被杀，输出和状态都在）。用 bash_output({ shell_id }) 读输出，用 kill_shell({ shell_id }) 结束；不要轮询。`
+    })
+  }
+
+  kill(session)
+  await collect(session, 300)
+  sessions.delete(session.id)
+  const timedOut = true
   return JSON.stringify({
-    ...result(session, output, started, cwdAbs, false, 0, paths),
-    session_id: session.id
+    ...baseResult(session, output, started, cwdAbs, paths, timedOut),
+    note: `命令超过 ${Math.round(timeoutMs / 1000)} 秒被终止。需要长时间运行请传 run_in_background: true`
   })
 }
 
@@ -58,30 +242,24 @@ export async function runWriteStdin(
   raw: Record<string, unknown>,
   workspace: string
 ): Promise<string> {
-  const id = num(raw.session_id)
+  const id = numOf(raw.session_id)
   if (!id) throw new Error('session_id 不能为空')
   const session = sessions.get(id)
   if (!session) throw new Error('unknown session_id')
   if (session.exited) throw new Error('session already exited')
   const chars = raw.chars == null ? '' : String(raw.chars)
-  if (chars) guardShellCommand(chars)
+  // pty 会话里写进去的是按键/密码，不能按命令的语法去判危险；
+  // 而且 pty 用的是 `shell -c command`，命令结束后 shell 就退了，写不进新命令。
+  if (chars && !session.tty) guardShellCommand(chars)
   const started = Date.now()
   const mark = session.chunks.length
-  if (chars) session.child.stdin?.write(chars)
+  if (chars) session.write(chars)
   const yieldMs = chars
-    ? clampYield(num(raw.yield_time_ms), 250)
-    : Math.max(clampYield(num(raw.yield_time_ms), emptyPollFloor), emptyPollFloor)
+    ? clampYield(numOf(raw.yield_time_ms), 250)
+    : Math.max(clampYield(numOf(raw.yield_time_ms), emptyPollFloor), emptyPollFloor)
   const output = await collect(session, yieldMs, mark)
   const paths = createPaths(workspace)
-  const body = result(
-    session,
-    output,
-    started,
-    session.cwdAbs,
-    false,
-    num(raw.max_output_tokens),
-    paths
-  )
+  const body = baseResult(session, output, started, session.cwdAbs, paths, false)
   if (session.exited) {
     sessions.delete(session.id)
     return JSON.stringify(body)
@@ -89,48 +267,388 @@ export async function runWriteStdin(
   return JSON.stringify({ ...body, session_id: session.id })
 }
 
-function spawnShell(command: string, cwd: string): ChildProcess {
+/** 读后台任务的输出：不等待，给当前快照 + 状态。 */
+export function runBashOutput(raw: Record<string, unknown>, workspace: string): string {
+  const shellId = resolveShellId(raw)
+  if (!shellId) throw new Error('shell_id 不能为空')
+  const bg = backgroundShells.get(shellId)
+  if (!bg) {
+    return JSON.stringify({
+      shell_id: shellId,
+      found: false,
+      message: `没有找到 id 为 ${shellId} 的后台任务，可能 id 写错，或任务结束超过 ${
+        BACKGROUND_RETENTION_MS / 60_000
+      } 分钟已被清理`
+    })
+  }
+  refreshBackgroundStatus(bg)
+  const paths = createPaths(workspace)
+  const rawText = normalize(sessionText(bg.session))
+  const filter = typeof raw.filter === 'string' ? raw.filter.trim() : ''
+  const body: Record<string, unknown> = {
+    shell_id: bg.id,
+    status: bg.status,
+    running: bg.status === 'running',
+    command: bg.command,
+    cwd: paths.workspaceRelative(bg.cwdAbs),
+    wall_time_ms: Date.now() - bg.startedAt,
+    background: true,
+    reason: bg.reason,
+    tty: bg.session.tty
+  }
+  if (bg.session.exited) {
+    body.exit_code = bg.session.exitCode ?? 0
+    body.exitCode = bg.session.exitCode ?? 0
+  }
+  let text = rawText
+  if (filter) {
+    try {
+      const re = new RegExp(filter, 'i')
+      const kept = rawText
+        .split('\n')
+        .filter((line) => re.test(line))
+        .join('\n')
+      body.filter = filter
+      body.lines_matched = kept ? kept.split('\n').length : 0
+      text = kept
+    } catch {
+      body.filter_error = `无效的正则：${filter}`
+    }
+  }
+  const clipped = clipTail(text)
+  body.output = clipped.text
+  body.output_bytes = Buffer.byteLength(text)
+  if (clipped.omitted) body.output_omitted_bytes = clipped.omitted
+  if (bg.status === 'running') {
+    body.note = '任务仍在运行。正常情况不用轮询；需要收尾时再调 bash_output 或 kill_shell。'
+  } else {
+    body.note = `任务已结束（${bg.status}），输出为最终结果。`
+  }
+  return JSON.stringify(body)
+}
+
+/** 结束后台任务：连同 shell 拉起的整棵进程树一起杀。 */
+export async function runKillShell(
+  raw: Record<string, unknown>,
+  workspace: string
+): Promise<string> {
+  const shellId = resolveShellId(raw)
+  if (!shellId) throw new Error('shell_id 不能为空')
+  const bg = backgroundShells.get(shellId)
+  if (!bg) {
+    return JSON.stringify({
+      shell_id: shellId,
+      found: false,
+      message: `没有找到 id 为 ${shellId} 的后台任务，可能已经结束并被清理`
+    })
+  }
+  if (bg.status !== 'running') {
+    return JSON.stringify({
+      shell_id: bg.id,
+      status: bg.status,
+      message: '任务已经结束，无需再结束'
+    })
+  }
+  bg.status = 'killed'
+  bg.endedAt = Date.now()
+  bg.session.kill()
+  await collect(bg.session, 300)
+  sessions.delete(bg.session.id)
+  const paths = createPaths(workspace)
+  return JSON.stringify({
+    shell_id: bg.id,
+    status: 'killed',
+    exit_code: -1,
+    output: clipTail(normalize(sessionText(bg.session))).text,
+    cwd: paths.workspaceRelative(bg.cwdAbs),
+    message: 'Command killed successfully.'
+  })
+}
+
+function backgroundPayload(
+  bg: BackgroundShell,
+  paths: WorkspacePaths,
+  reason: BackgroundReason
+): Record<string, unknown> {
+  refreshBackgroundStatus(bg)
+  const text = clipTail(normalize(sessionText(bg.session)))
+  return {
+    task_id: bg.id,
+    shell_id: bg.id,
+    session_id: bg.session.id,
+    status: bg.status,
+    running: bg.status === 'running',
+    background: true,
+    reason,
+    command: bg.command,
+    cwd: paths.workspaceRelative(bg.cwdAbs),
+    exit_code: bg.session.exited ? (bg.session.exitCode ?? 0) : null,
+    wall_time_ms: Date.now() - bg.startedAt,
+    output: text.text,
+    tty: bg.session.tty,
+    note:
+      reason === 'explicit'
+        ? '命令已在后台启动，本次调用立即返回。用 bash_output({ shell_id }) 读输出，用 kill_shell({ shell_id }) 结束；不要写循环轮询，它在后台会继续跑。'
+        : '命令已转入后台继续运行。用 bash_output({ shell_id }) 读输出，用 kill_shell({ shell_id }) 结束；不要轮询。'
+  }
+}
+
+function resolveShellId(raw: Record<string, unknown>): string {
+  const direct = String(raw.shell_id ?? raw.task_id ?? '').trim()
+  if (direct) return direct
+  const sessionId = numOf(raw.session_id)
+  const mapped = sessionId ? backgroundBySession.get(sessionId) : undefined
+  return mapped ?? ''
+}
+
+function countRunningBackground(): number {
+  let count = 0
+  for (const bg of backgroundShells.values()) {
+    refreshBackgroundStatus(bg)
+    if (bg.status === 'running') count += 1
+  }
+  return count
+}
+
+function listRunningBackground(): string[] {
+  return Array.from(backgroundShells.values())
+    .filter((bg) => bg.status === 'running')
+    .map((bg) => `${bg.id}: ${bg.command.slice(0, 60)}`)
+}
+
+function registerBackground(
+  session: ShellSession,
+  command: string,
+  description: string,
+  cwdAbs: string,
+  reason: BackgroundReason,
+  startedAt: number
+): BackgroundShell {
+  const existing = backgroundBySession.get(session.id)
+  if (existing) {
+    const bg = backgroundShells.get(existing)
+    if (bg) return bg
+  }
+  const bg: BackgroundShell = {
+    id: `bash_${++backgroundSeq}`,
+    session,
+    command,
+    description,
+    cwdAbs,
+    reason,
+    status: 'running',
+    startedAt,
+    endedAt: null
+  }
+  if (session.exited) {
+    bg.status = session.exitCode === 0 ? 'completed' : 'failed'
+    bg.endedAt = Date.now()
+  }
+  backgroundShells.set(bg.id, bg)
+  backgroundBySession.set(session.id, bg.id)
+  const group = aiGroups.get(session.pid)
+  if (group) group.taskId = bg.id
+  startBackgroundCleanup()
+  return bg
+}
+
+function refreshBackgroundStatus(bg: BackgroundShell): void {
+  if (bg.status !== 'running') return
+  if (!bg.session.exited) return
+  bg.status = bg.session.exitCode === 0 ? 'completed' : 'failed'
+  bg.endedAt = Date.now()
+}
+
+/** 过期清理：结束后超过保留期就删任务和历史输出，别让长会话越攒越多。 */
+function startBackgroundCleanup(): void {
+  if (cleanupTimer) return
+  cleanupTimer = setInterval(() => {
+    const now = Date.now()
+    for (const [id, bg] of backgroundShells) {
+      if (bg.status === 'running') continue
+      if (!bg.endedAt) continue
+      if (now - bg.endedAt < BACKGROUND_RETENTION_MS) continue
+      backgroundShells.delete(id)
+      backgroundBySession.delete(bg.session.id)
+      sessions.delete(bg.session.id)
+    }
+  }, BACKGROUND_CLEANUP_MS)
+  cleanupTimer.unref?.()
+}
+
+/** 管道模式：pty 不可用时的兜底，输出是纯文本。 */
+function spawnPipe(command: string, cwd: string): ShellSession {
+  const tag = newAiTag()
+  const child: ChildProcess = spawnShell(command, cwd, {
+    ...process.env,
+    [AI_TAG_ENV]: tag
+  })
+  const session = newSession(
+    cwd,
+    false,
+    {
+      write: (data) => child.stdin?.write(data),
+      kill: () => {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // 进程可能已经自己退了
+        }
+      }
+    },
+    { pid: child.pid ?? 0, command, description: '', tag }
+  )
+  const push = (buf: Buffer): void => {
+    pushChunk(session, buf.toString('utf8'))
+  }
+  child.stdout?.on('data', push)
+  child.stderr?.on('data', push)
+  child.on('close', (code) => markExit(session, code ?? 0))
+  child.on('error', (err) => {
+    pushChunk(session, err.message)
+    markExit(session, 1)
+  })
+  return session
+}
+
+/**
+ * tty 模式：`shell -l -c command`。
+ *
+ * 命令通过 argv 传给 shell，所以不会有命令回显、也没有提示符混进结果；
+ * shell 跟着命令一起退出，onExit 给的退出码就是这条命令的真实退出码，
+ * 不需要用 sentinel（打印 $?）那套解析。
+ */
+function spawnTty(command: string, cwd: string, description: string): ShellSession {
+  const pty = loadPty()
+  if (!pty) throw new Error(ptyFailureReason())
+  const shell = resolveShell()
+  const tag = newAiTag()
+  const env = buildShellEnv('xterm-256color', false)
+  env[AI_TAG_ENV] = tag
+  const term: IPty = pty.spawn(shell.file, commandArgs(shell, command), {
+    name: 'xterm-256color',
+    cols: ttyCols,
+    rows: ttyRows,
+    cwd,
+    env
+  })
+  const session = newSession(
+    cwd,
+    true,
+    {
+      write: (data) => {
+        try {
+          term.write(data)
+        } catch {
+          // 进程在写入瞬间退出，忽略
+        }
+      },
+      kill: () => {
+        // 只杀 shell 会留下它的子孙（npm run dev → node），进程组一起带走
+        killPtyTree(term)
+      }
+    },
+    { pid: term.pid, command, description, tag }
+  )
+  term.onData((chunk) => pushChunk(session, chunk))
+  term.onExit(({ exitCode }) => {
+    // 让最后一帧输出先落进 chunks，再标记退出（pty 的 data / exit 事件顺序不保证）
+    setTimeout(() => markExit(session, typeof exitCode === 'number' ? exitCode : 0), 10)
+  })
+  return session
+}
+
+function pushChunk(session: ShellSession, chunk: string): void {
+  session.chunks.push(chunk)
+  // 长跑进程会一直产输出：chunks 攒太多会拖垮内存，滚动压成一段
+  if (session.chunks.length > 5_000) {
+    session.chunks = [session.chunks.join('').slice(-BACKGROUND_TAIL_CHARS)]
+  }
+  session.recent += chunk
+  if (session.recent.length > BACKGROUND_TAIL_CHARS * 2) {
+    session.recent = session.recent.slice(-BACKGROUND_TAIL_CHARS)
+  }
+  wake(session)
+}
+
+function markExit(session: ShellSession, code: number): void {
+  session.exitCode = code
+  session.exited = true
+  const bgId = backgroundBySession.get(session.id)
+  const bg = bgId ? backgroundShells.get(bgId) : undefined
+  if (bg && bg.status === 'running') {
+    bg.status = code === 0 ? 'completed' : 'failed'
+    bg.endedAt = Date.now()
+  }
+  wake(session)
+}
+
+function newSession(
+  cwdAbs: string,
+  tty: boolean,
+  io: { write(data: string): void; kill(): void },
+  meta: { pid: number; command: string; description: string; tag: string }
+): ShellSession {
+  const session: ShellSession = {
+    id: allocateId(),
+    cwdAbs,
+    chunks: [],
+    recent: '',
+    exited: false,
+    exitCode: null,
+    tty,
+    pid: meta.pid,
+    command: meta.command,
+    description: meta.description,
+    tag: meta.tag,
+    startedAt: Date.now(),
+    waiters: [],
+    write: io.write,
+    kill: io.kill
+  }
+  sessions.set(session.id, session)
+  if (meta.pid > 0 && process.platform !== 'win32') {
+    aiGroups.set(meta.pid, {
+      pgid: meta.pid,
+      tag: meta.tag,
+      command: meta.command,
+      description: meta.description,
+      cwd: cwdAbs,
+      startedAt: session.startedAt,
+      taskId: null
+    })
+    if (aiGroups.size > 300) {
+      // 只是防无限增长：先丢最早登记的，活着的组还会在列表里按会话出现
+      const oldest = aiGroups.keys().next().value
+      if (oldest !== undefined) aiGroups.delete(oldest)
+    }
+  }
+  if (sessions.size > maxSessions) evict()
+  return session
+}
+
+function commandArgs(shell: ShellSpec, command: string): string[] {
+  if (process.platform === 'win32') {
+    const isPwsh = /pwsh|powershell/i.test(shell.label) || /pwsh/i.test(shell.file)
+    return isPwsh ? ['-NoLogo', '-Command', command] : ['/d', '/s', '/c', command]
+  }
+  return [...shell.args.filter((arg) => arg !== '-l'), '-l', '-c', command]
+}
+
+function spawnShell(command: string, cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
   if (process.platform === 'win32') {
     return spawn('cmd.exe', ['/d', '/s', '/c', command], {
       cwd,
-      env: process.env,
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true
     })
   }
-  return spawn('sh', ['-c', command], { cwd, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] })
+  return spawn('sh', ['-c', command], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] })
 }
 
-function createSession(child: ChildProcess, cwdAbs: string): ShellSession {
-  const session: ShellSession = {
-    id: allocateId(),
-    child,
-    cwdAbs,
-    chunks: [],
-    exited: false,
-    exitCode: null,
-    waiters: []
-  }
-  const push = (buf: Buffer): void => {
-    session.chunks.push(buf.toString('utf8'))
-    wake(session)
-  }
-  child.stdout?.on('data', push)
-  child.stderr?.on('data', push)
-  child.on('close', (code) => {
-    session.exited = true
-    session.exitCode = code ?? 0
-    wake(session)
-  })
-  child.on('error', (err) => {
-    session.chunks.push(err.message)
-    session.exited = true
-    session.exitCode = 1
-    wake(session)
-  })
-  sessions.set(session.id, session)
-  if (sessions.size > maxSessions) evict()
-  return session
+function newAiTag(): string {
+  return `t${randomBytes(5).toString('hex')}`
 }
 
 function allocateId(): number {
@@ -163,42 +681,89 @@ function wake(session: ShellSession): void {
   waiters.forEach((fn) => fn())
 }
 
-function result(
+function sessionText(session: ShellSession): string {
+  return session.recent || session.chunks.join('')
+}
+
+function baseResult(
   session: ShellSession,
   output: string,
   started: number,
   cwdAbs: string,
-  oneshot: boolean,
-  maxTokens: number,
-  paths: WorkspacePaths
+  paths: WorkspacePaths,
+  timedOut: boolean
 ): Record<string, unknown> {
-  const limited = limitOutput(output, maxTokens)
+  const text = limitOutput(normalize(output), defaultTokens)
   const body: Record<string, unknown> = {
-    output: limited.text,
+    output: text.text,
     wall_time_ms: Date.now() - started,
     chunk_id: randomBytes(3).toString('hex'),
     cwd: paths.workspaceRelative(cwdAbs),
-    tty: false
+    tty: session.tty
   }
-  if (limited.omitted) body.output_omitted_bytes = limited.omitted
-  if (session.exited || oneshot) {
-    const code = session.exitCode ?? (oneshot && !session.exited ? -1 : 0)
+  if (text.omitted) body.output_omitted_bytes = text.omitted
+  if (session.exited || timedOut) {
+    const code = timedOut ? -1 : (session.exitCode ?? 0)
     body.exit_code = code
     body.exitCode = code
-    body.stdout = limited.text
-    if (oneshot && !session.exited) body.timed_out = true
+    body.stdout = text.text
+    if (timedOut) body.timed_out = true
   }
   return body
 }
 
+function normalize(text: string, tty = true): string {
+  return tty ? normalizeTtyOutput(text) : text
+}
+
+/**
+ * pty 输出里混着光标控制、颜色、进度条回退符，直接塞给模型纯属浪费 token。
+ * 这里剥掉 ANSI、丢掉 \r（进度条反复刷新时它会把一行拆得很难读）。
+ */
+/* eslint-disable no-control-regex -- 这里要匹配的就是 ANSI 控制序列本身 */
+function normalizeTtyOutput(text: string): string {
+  return text
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\u001b[@-_]/g, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .replace(/\r/g, '')
+}
+/* eslint-enable no-control-regex */
+
+/**
+ * 截断保留首尾：编译、构建这类长任务，开头是环境信息、结尾才是「编译成功 / 报错」，
+ * 只留头会把最该看的那几行丢掉。
+ */
 function limitOutput(text: string, maxTokens: number): { text: string; omitted: number } {
   const tokens = maxTokens > 0 ? maxTokens : defaultTokens
   const maxChars = tokens * 4
   if (text.length <= maxChars) return { text, omitted: 0 }
+  const headChars = Math.floor(maxChars * 0.35)
+  const tailChars = maxChars - headChars
+  const kept = text.slice(0, headChars) + text.slice(text.length - tailChars)
+  const omitted = Buffer.byteLength(text) - Buffer.byteLength(kept)
   return {
-    text: text.slice(0, maxChars) + '\n…(输出已截断)',
-    omitted: Buffer.byteLength(text) - Buffer.byteLength(text.slice(0, maxChars))
+    text: `${text.slice(0, headChars)}\n…(中间 ${omitted} 字节已省略，这里保留末尾输出)…\n${text.slice(
+      text.length - tailChars
+    )}`,
+    omitted
   }
+}
+
+/** 后台输出只留尾部，和 WorkBuddy 的 100KB 尾巴一致。 */
+function clipTail(text: string): { text: string; omitted: number } {
+  if (text.length <= BACKGROUND_TAIL_CHARS) return { text, omitted: 0 }
+  const omitted = text.length - BACKGROUND_TAIL_CHARS
+  return {
+    text: `[较早的 ${omitted} 字符已省略]\n${text.slice(-BACKGROUND_TAIL_CHARS)}`,
+    omitted
+  }
+}
+
+function clampTimeout(value: number): number {
+  if (!value || value <= 0) return DEFAULT_TIMEOUT_MS
+  return Math.min(value, MAX_TIMEOUT_MS)
 }
 
 function clampYield(value: number, fallback: number): number {
@@ -209,7 +774,7 @@ function clampYield(value: number, fallback: number): number {
 }
 
 function kill(session: ShellSession): void {
-  session.child.kill('SIGKILL')
+  session.kill()
 }
 
 function evict(): void {
@@ -219,6 +784,631 @@ function evict(): void {
   }
 }
 
-function num(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+function numOf(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return 0
 }
+
+interface PsRow {
+  pid: number
+  ppid: number
+  pgid: number
+  /** ps 的 etime（跑了多久），用来在没有登记信息时反推启动时间 */
+  etime: string
+  /** 占一个核的百分比 */
+  cpu: number
+  /** 常驻内存，KB */
+  rss: number
+  command: string
+  /** 从 ps eww 的环境里读出来的 AI 环境标记（没有就是空串） */
+  tag: string
+}
+
+/**
+ * ps 快照只在面板打开时跑：一次干净的命令行表 + 一次带环境的表（只为读 tag）。
+ * 两次各约 10ms，比逐进程查子节点便宜得多。
+ * ps 不可用（极简容器）时返回空表，面板退化成只列会话。
+ */
+function psSnapshot(): PsRow[] | null {
+  let text: string
+  try {
+    // 干净的命令行：不带 env，标题和成员预览才不会被环境变量刷屏。
+    text = execFileSync('ps', ['-Ao', 'pid=,ppid=,pgid=,etime=,pcpu=,rss=,command='], {
+      encoding: 'utf8',
+      timeout: 3000,
+      maxBuffer: 32 * 1024 * 1024
+    })
+  } catch {
+    return null
+  }
+  const tags = psEnvTags()
+  const rows: PsRow[] = []
+  for (const line of text.split('\n')) {
+    const matched = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+([\d.]+)\s+(\d+)\s+(.*)$/)
+    if (!matched) continue
+    const pid = Number(matched[1])
+    rows.push({
+      pid,
+      ppid: Number(matched[2]),
+      pgid: Number(matched[3]),
+      etime: matched[4],
+      cpu: Number(matched[5]) || 0,
+      rss: Number(matched[6]) || 0,
+      command: matched[7],
+      tag: tags.get(pid) ?? ''
+    })
+  }
+  return rows
+}
+
+/**
+ * 再跑一次 `ps eww`，只为了从环境里读出 AI_TAG，用来认领逃出进程组的后代。
+ * 输出带着整份环境（几百 KB 起步），所以 maxBuffer 放宽到 32MB；失败就当没有 tag。
+ */
+function psEnvTags(): Map<number, string> {
+  const tags = new Map<number, string>()
+  let text: string
+  try {
+    text = execFileSync('ps', ['eww', '-Ao', 'pid=,command='], {
+      encoding: 'utf8',
+      timeout: 3000,
+      maxBuffer: 32 * 1024 * 1024
+    })
+  } catch {
+    return tags
+  }
+  for (const line of text.split('\n')) {
+    const matched = line.trim().match(/^(\d+)\s+(.*)$/)
+    if (!matched) continue
+    const tag = matched[2].match(AI_TAG_PATTERN)?.[1]
+    if (tag) tags.set(Number(matched[1]), tag)
+  }
+  return tags
+}
+
+function previewMembers(rows: PsRow[]): Array<{ pid: number; command: string }> {
+  return rows.slice(0, 4).map((row) => ({
+    pid: row.pid,
+    command: row.command.length > 120 ? `${row.command.slice(0, 120)}…` : row.command
+  }))
+}
+
+/** ps 的 etime（"03:12" / "1-02:03:04"）换算成毫秒；解析不出来就是 0。 */
+function parseEtimeMs(raw: string): number {
+  const matched = raw.match(/^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/)
+  if (!matched) return 0
+  const days = Number(matched[1] ?? 0)
+  const hours = Number(matched[2] ?? 0)
+  const minutes = Number(matched[3])
+  const seconds = Number(matched[4])
+  return (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000
+}
+
+function clipCommand(command: string): string {
+  return command.length > 160 ? `${command.slice(0, 160)}…` : command
+}
+
+/** Electron 自己的辅助进程（GPU / 渲染 / 工具 / crashpad）：主应用直接拉起的，不算用户视角的进程。 */
+const ELECTRON_HELPER_PATTERN =
+  /(Electron Helper|Chrome Helper|crashpad_handler|--type=(gpu|renderer|utility|zygote|crashpad))/i
+
+/**
+ * 主应用拉起的进程组：从本进程 pid 顺着 ppid 把 ps 表走一遍。
+ *
+ * 终端页签的 shell 和 shell_exec 的 shell 都是 pty 子进程，forkpty 时会 setsid，
+ * 所以它们的「组号 == pid」，天然是一条独立的进程组；Electron 的 helper 进程
+ * 与主进程同组，按组号整体排除即可，不必逐个猜命令行。
+ *
+ * 这一路是兜底枚举：不依赖任何登记表，脚本里自己 setsid 出来的组也能一次扫到。
+ * 子孙被 launchd 收养（daemon 化、双 fork）之后会脱离这棵树，那种只能靠 tag 认领。
+ */
+function appDescendantGroups(ps: PsRow[]): Map<number, PsRow[]> {
+  const childrenByParent = new Map<number, PsRow[]>()
+  for (const row of ps) {
+    if (ELECTRON_HELPER_PATTERN.test(row.command)) continue
+    const list = childrenByParent.get(row.ppid)
+    if (list) list.push(row)
+    else childrenByParent.set(row.ppid, [row])
+  }
+  const selfGroup = ps.find((row) => row.pid === process.pid)?.pgid ?? 0
+  const groups = new Map<number, PsRow[]>()
+  const seen = new Set<number>([process.pid])
+  const queue: number[] = [process.pid]
+  while (queue.length > 0) {
+    const parent = queue.shift() as number
+    for (const child of childrenByParent.get(parent) ?? []) {
+      if (seen.has(child.pid)) continue
+      seen.add(child.pid)
+      queue.push(child.pid)
+      // 和主进程同组的一律跳过：那是 Electron 自己的 helper / 启动器
+      if (child.pgid <= 1 || child.pgid === selfGroup) continue
+      const list = groups.get(child.pgid)
+      if (list) list.push(child)
+      else groups.set(child.pgid, [child])
+    }
+  }
+  return groups
+}
+
+/**
+ * 「进程管理器」面板的数据源：**以 ps 快照为唯一真相源**。
+ *
+ * 登记表（sessions / aiGroups / 终端页签）只提供标题、目录这些元数据，不再决定
+ * 「谁出现在列表里」：进程在 ps 里查得到就有一行，查不到就不列。这样既不会漏掉
+ * 跑出进程组的孤儿（带 EVERYCODE_AI_TAG 的进程会被按 tag 收拢），也不会出现
+ * 「已经死掉的幽灵行」。用户终端里手动起的 dev server 也算在内：
+ * main/terminal 通过 processSources 登记自己的页签 pgid。
+ */
+export function listManagedProcesses(): ProcessInfo[] {
+  const now = Date.now()
+  const ps = psSnapshot()
+
+  // ps 都拿不到（极简容器/权限受限）：只能退化成列活会话 + 终端页签，聊胜于无
+  if (!ps) {
+    const degraded: ProcessInfo[] = []
+    for (const session of sessions.values()) {
+      if (session.exited) continue
+      degraded.push({
+        kind: 'session',
+        origin: 'shell_exec',
+        sessionId: session.id,
+        taskId: backgroundBySession.get(session.id) ?? null,
+        pid: session.pid,
+        pgid: session.pid,
+        tag: session.tag,
+        memberCount: 0,
+        members: [],
+        detached: false,
+        command: session.command,
+        title: session.description || session.command,
+        cwd: session.cwdAbs,
+        status: 'running',
+        background: backgroundBySession.has(session.id),
+        reason: 'foreground',
+        tty: session.tty,
+        startedAt: session.startedAt,
+        elapsedMs: now - session.startedAt
+      })
+    }
+    for (const group of readTerminalGroups()) {
+      degraded.push({
+        kind: 'session',
+        origin: 'terminal',
+        sessionId: null,
+        taskId: null,
+        pid: group.pgid,
+        pgid: group.pgid,
+        tag: '',
+        memberCount: 0,
+        members: [],
+        detached: false,
+        command: group.title,
+        title: `终端 · ${group.title}`,
+        cwd: group.cwd,
+        status: 'running',
+        background: false,
+        reason: 'foreground',
+        tty: true,
+        startedAt: group.startedAt,
+        elapsedMs: now - group.startedAt
+      })
+    }
+    return degraded
+  }
+
+  const byGroup = new Map<number, PsRow[]>()
+  const byTag = new Map<string, PsRow[]>()
+  const tagStartedAt = new Map<string, number>()
+  for (const row of ps) {
+    if (row.pgid > 1) {
+      const list = byGroup.get(row.pgid)
+      if (list) list.push(row)
+      else byGroup.set(row.pgid, [row])
+    }
+    if (row.tag) {
+      const tagged = byTag.get(row.tag)
+      if (tagged) tagged.push(row)
+      else byTag.set(row.tag, [row])
+      const elapsed = parseEtimeMs(row.etime)
+      const known = tagStartedAt.get(row.tag) ?? 0
+      if (elapsed > 0) {
+        const started = now - elapsed
+        if (!known || started < known) tagStartedAt.set(row.tag, started)
+      }
+    }
+  }
+
+  /** 组内成员（排除首领），再把逃出组、但带着同一 tag 的进程并进来。 */
+  const collectMembers = (pgid: number, tag: string, excludePid: number): PsRow[] => {
+    const seen = new Set<number>()
+    const result: PsRow[] = []
+    for (const row of byGroup.get(pgid) ?? []) {
+      if (row.pid === excludePid) continue
+      seen.add(row.pid)
+      result.push(row)
+    }
+    for (const row of byTag.get(tag) ?? []) {
+      if (row.pid === excludePid || seen.has(row.pid)) continue
+      seen.add(row.pid)
+      result.push(row)
+    }
+    return result
+  }
+
+  const metaByTag = new Map<string, AiGroupMeta>()
+  for (const meta of aiGroups.values()) {
+    if (meta.tag && !metaByTag.has(meta.tag)) metaByTag.set(meta.tag, meta)
+  }
+
+  const items: ProcessInfo[] = []
+  const listedPgids = new Set<number>()
+
+  // 一、活着的 shell_exec 会话：ps 里有这个 pid 才列
+  const sessionByTag = new Map<string, ShellSession>()
+  for (const session of sessions.values()) {
+    const bgId = backgroundBySession.get(session.id)
+    const bg = bgId ? backgroundShells.get(bgId) : undefined
+    if (bg) refreshBackgroundStatus(bg)
+    if (session.exited) continue
+    const leader = (byGroup.get(session.pid) ?? []).find((row) => row.pid === session.pid)
+    if (!leader) continue
+    sessionByTag.set(session.tag, session)
+    listedPgids.add(session.pid)
+    const members = collectMembers(session.pid, session.tag, session.pid)
+    items.push({
+      kind: 'session',
+      origin: 'shell_exec',
+      sessionId: session.id,
+      taskId: bg?.id ?? null,
+      pid: session.pid,
+      pgid: session.pid,
+      tag: session.tag,
+      memberCount: members.length,
+      members: previewMembers(members),
+      detached: false,
+      command: session.command,
+      title: session.description || clipCommand(session.command),
+      cwd: session.cwdAbs,
+      status: bg ? bg.status : 'running',
+      background: Boolean(bg),
+      reason: bg?.reason ?? 'foreground',
+      tty: session.tty,
+      startedAt: session.startedAt,
+      elapsedMs: now - session.startedAt
+    })
+  }
+
+  // 二、按 tag 收拢剩下的 进程管理器：shell 已经退出、子孙还在跑的那部分
+  for (const [tag, rows] of byTag) {
+    const session = sessionByTag.get(tag)
+    const orphans = session ? rows.filter((row) => row.pgid !== session.pid) : rows
+    if (orphans.length === 0) continue
+    // pgid 上已经没人当首领（shell 早退了）时，所有孤儿都算成员，不能再拿 pgid 当 pid 排除
+    const leaderRow = orphans.find((row) => row.pid === row.pgid)
+    const pgidRow = leaderRow ?? orphans[0]
+    const pgid = pgidRow.pgid
+    if (listedPgids.has(pgid)) continue
+    listedPgids.add(pgid)
+    const meta = aiGroups.get(pgid) ?? metaByTag.get(tag)
+    const members = leaderRow ? orphans.filter((row) => row.pid !== leaderRow.pid) : orphans
+    const startedAt = meta?.startedAt ?? tagStartedAt.get(tag) ?? now
+    items.push({
+      kind: 'detached',
+      origin: 'shell_exec',
+      sessionId: null,
+      taskId: meta?.taskId ?? null,
+      pid: pgid,
+      pgid,
+      tag,
+      memberCount: members.length,
+      members: previewMembers(members),
+      detached: true,
+      command: meta?.command ?? clipCommand(pgidRow.command),
+      title: meta?.description || clipCommand(pgidRow.command),
+      cwd: meta?.cwd ?? '',
+      status: 'running',
+      background: Boolean(meta?.taskId),
+      reason: 'detached',
+      tty: true,
+      startedAt,
+      elapsedMs: now - startedAt
+    })
+  }
+
+  // 三、登记过、但读不到 tag 的组（子进程清空过环境变量）：只要组里还有活人，也算
+  for (const [pgid, meta] of aiGroups) {
+    if (listedPgids.has(pgid)) continue
+    const rows = byGroup.get(pgid)
+    if (!rows || rows.length === 0) continue
+    if (meta.tag && byTag.has(meta.tag)) continue
+    listedPgids.add(pgid)
+    const leaderRow = rows.find((row) => row.pid === pgid)
+    const members = leaderRow ? rows.filter((row) => row.pid !== pgid) : rows
+    items.push({
+      kind: 'detached',
+      origin: 'shell_exec',
+      sessionId: null,
+      taskId: meta.taskId,
+      pid: pgid,
+      pgid,
+      tag: meta.tag,
+      memberCount: members.length,
+      members: previewMembers(members),
+      detached: true,
+      command: meta.command,
+      title: meta.description || clipCommand(meta.command),
+      cwd: meta.cwd,
+      status: 'running',
+      background: Boolean(meta.taskId),
+      reason: 'detached',
+      tty: true,
+      startedAt: meta.startedAt,
+      elapsedMs: now - meta.startedAt
+    })
+  }
+
+  // 四、用户终端页签里的进程组：ps 里这个 pgid 还有活人才列（页签本身由终端模块管）
+  for (const group of readTerminalGroups()) {
+    if (group.pgid <= 1 || listedPgids.has(group.pgid)) continue
+    const rows = byGroup.get(group.pgid) ?? []
+    if (rows.length === 0) continue
+    listedPgids.add(group.pgid)
+    const leader = rows.find((row) => row.pid === group.pgid)
+    const members = leader ? rows.filter((row) => row.pid !== group.pgid) : rows
+    items.push({
+      kind: 'session',
+      origin: 'terminal',
+      sessionId: null,
+      taskId: null,
+      pid: group.pgid,
+      pgid: group.pgid,
+      tag: '',
+      memberCount: members.length,
+      members: previewMembers(members),
+      detached: false,
+      command: leader ? clipCommand(leader.command) : group.title,
+      title: `终端 · ${group.title}`,
+      cwd: group.cwd,
+      status: 'running',
+      background: false,
+      reason: 'foreground',
+      tty: true,
+      startedAt: group.startedAt,
+      elapsedMs: now - group.startedAt
+    })
+  }
+
+  // 五、兜底：主应用拉起的其他进程组（不依赖任何登记，顺着 ppid 一次扫出来）
+  for (const [pgid, rows] of appDescendantGroups(ps)) {
+    if (listedPgids.has(pgid)) continue
+    const leader = rows.find((row) => row.pid === pgid)
+    // 首领不在表里就不列：剩下那几个多半是别人的组尾巴
+    if (!leader) continue
+    listedPgids.add(pgid)
+    const members = rows.filter((row) => row.pid !== pgid)
+    const tag = rows.find((row) => row.tag)?.tag ?? ''
+    const meta = aiGroups.get(pgid)
+    const elapsed = parseEtimeMs(leader.etime)
+    const startedAt = meta?.startedAt ?? (elapsed > 0 ? now - elapsed : now)
+    items.push({
+      kind: 'session',
+      origin: tag || meta ? 'shell_exec' : 'app',
+      sessionId: null,
+      taskId: meta?.taskId ?? null,
+      pid: pgid,
+      pgid,
+      tag,
+      memberCount: members.length,
+      members: previewMembers(members),
+      detached: false,
+      command: clipCommand(leader.command),
+      title: meta?.description || clipCommand(leader.command),
+      cwd: meta?.cwd ?? '',
+      status: 'running',
+      background: false,
+      reason: meta?.taskId ? 'background' : 'foreground',
+      tty: true,
+      startedAt,
+      elapsedMs: now - startedAt
+    })
+  }
+
+  // 登记表顺手瘦身：组里确实没人了（ps 这一轮确认过）就丢掉
+  for (const pgid of Array.from(aiGroups.keys())) {
+    if (listedPgids.has(pgid)) continue
+    if (byGroup.has(pgid)) continue
+    aiGroups.delete(pgid)
+  }
+
+  items.sort((a, b) => b.startedAt - a.startedAt)
+  return items
+}
+
+/** 展示名：`/usr/local/bin/npm run dev` → `npm run dev`，过长截断。 */
+function processName(command: string): string {
+  const trimmed = command.trim()
+  const [first, ...rest] = trimmed.split(/\s+/)
+  const base = first ? first.split('/').pop() || first : ''
+  const text = [base, ...rest].join(' ')
+  return text.length > 100 ? `${text.slice(0, 100)}…` : text
+}
+
+/**
+ * 进程树：从主应用 pid 顺着 ppid 递归，一行一个真实进程。
+ *
+ * 和 listManagedProcesses 的分工：
+ * - 这里不按进程组合并，保留父子关系和 CPU / 内存，面板按它画树；
+ * - 组合并那份留着做「整组结束」和残留组认领（detached）。
+ *
+ * 每个节点带上来源标记：shell_exec 会话、终端页签、或者只是应用拉起的普通子进程。
+ */
+export function managedProcessTree(): ProcessTree {
+  const ps = psSnapshot()
+  if (!ps) return { root: null, detached: [] }
+  const now = Date.now()
+
+  const terminalByPgid = new Map<number, TerminalGroupInfo>()
+  for (const group of readTerminalGroups()) terminalByPgid.set(group.pgid, group)
+  const shellByPid = new Map<number, ShellSession>()
+  for (const session of sessions.values()) {
+    if (!session.exited) shellByPid.set(session.pid, session)
+  }
+
+  const byPid = new Map<number, PsRow>()
+  const childrenByParent = new Map<number, PsRow[]>()
+  for (const row of ps) {
+    byPid.set(row.pid, row)
+    const list = childrenByParent.get(row.ppid)
+    if (list) list.push(row)
+    else childrenByParent.set(row.ppid, [row])
+  }
+
+  const build = (row: PsRow): ProcessNode => {
+    const session = shellByPid.get(row.pid)
+    const bgId = session ? backgroundBySession.get(session.id) : undefined
+    const bg = bgId ? backgroundShells.get(bgId) : undefined
+    const terminal = terminalByPgid.get(row.pgid)
+    const meta = aiGroups.get(row.pgid)
+    let origin: ProcessOrigin = 'app'
+    if (row.tag || meta || session) origin = 'shell_exec'
+    else if (terminal) origin = 'terminal'
+    const elapsed = parseEtimeMs(row.etime)
+    const startedAt = session?.startedAt ?? meta?.startedAt ?? terminal?.startedAt ?? 0
+    return {
+      pid: row.pid,
+      ppid: row.ppid,
+      pgid: row.pgid,
+      name: processName(row.command),
+      command: row.command,
+      cpu: row.cpu,
+      memoryKb: row.rss,
+      leader: row.pid === row.pgid,
+      origin,
+      tag: row.tag,
+      sessionId: session ? session.id : null,
+      taskId: bg?.id ?? null,
+      title: session?.description || terminal?.title || meta?.description,
+      cwd: session?.cwdAbs || terminal?.cwd || meta?.cwd,
+      elapsedMs: elapsed > 0 ? elapsed : Math.max(0, now - (startedAt || now)),
+      children: (childrenByParent.get(row.pid) ?? []).map(build)
+    }
+  }
+
+  const self = byPid.get(process.pid)
+  return {
+    root: self ? build(self) : null,
+    // 组合并那份只取「逃出进程树」的行：它们的 shell 已经退出，树上根本找不到
+    detached: listManagedProcesses().filter((item) => item.detached)
+  }
+}
+
+/**
+ * 面板里点「结束」：
+ * - 有 sessionId：和 kill_shell 同一条路径（会话的进程组 + 残留后代）
+ * - 只有 pgid：首领已经没了，按组号把剩下的成员逐个补齐
+ */
+export async function killManagedProcess(request: ProcessKillRequest): Promise<boolean> {
+  const sessionId = request.sessionId
+  if (sessionId) {
+    const session = sessions.get(sessionId)
+    if (!session) return false
+    const bgId = backgroundBySession.get(session.id)
+    const bg = bgId ? backgroundShells.get(bgId) : undefined
+    if (bg && bg.status === 'running') {
+      bg.status = 'killed'
+      bg.endedAt = Date.now()
+    }
+    session.kill()
+    await collect(session, 300)
+    sessions.delete(session.id)
+    // 组杀之后再把带 tag 的漏网进程补掉
+    for (const row of psSnapshot() ?? []) {
+      if (row.tag !== session.tag) continue
+      try {
+        process.kill(row.pid, 'SIGKILL')
+      } catch {
+        // 已经跟着组杀一起没了
+      }
+    }
+    return true
+  }
+
+  const pgid = request.pgid
+  // 只要 pid：叶子节点自己杀，别动整组（比如 Electron 的 gpu-process 这类）
+  if (!pgid && request.pid && request.pid > 1) {
+    try {
+      process.kill(request.pid, 'SIGKILL')
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (!pgid || pgid <= 1) return false
+  if (process.platform === 'win32') return false
+  const tag = request.tag ?? ''
+  const members = (psSnapshot() ?? []).filter(
+    (row) => row.pgid === pgid || (tag && row.tag === tag)
+  )
+  try {
+    process.kill(-pgid, 'SIGKILL')
+  } catch {
+    // 组可能已经不在了
+  }
+  for (const member of members) {
+    try {
+      process.kill(member.pid, 'SIGKILL')
+    } catch {
+      // 跟着组一起没了
+    }
+  }
+  aiGroups.delete(pgid)
+  return true
+}
+
+/** 测试用：列出后台任务与会话，不做任何清理。 */
+export function shellTestState(): {
+  sessions: number
+  background: Array<{ id: string; status: string; reason: string; chars: number }>
+} {
+  return {
+    sessions: sessions.size,
+    background: Array.from(backgroundShells.values()).map((bg) => {
+      refreshBackgroundStatus(bg)
+      return {
+        id: bg.id,
+        status: bg.status,
+        reason: bg.reason,
+        chars: bg.session.recent.length
+      }
+    })
+  }
+}
+
+/**
+ * 跨模块副本共享进程表。
+ *
+ * 打包/测试加载器都可能让 shell.ts 出现两份：一份持有真正 spawn 出来的会话，
+ * 另一份是空表。IPC 一旦读到空的那份，面板就永远显示 0 条。用 globalThis 上的
+ * Symbol 挂一份桥，谁先加载谁登记，后来者复用。
+ */
+export interface ProcessManagerBridge {
+  tree(): ProcessTree
+  kill(request: ProcessKillRequest): Promise<boolean>
+}
+
+const AI_PROCESS_BRIDGE_KEY = Symbol.for('everycode.processManagerBridge')
+
+function publishProcessManagerBridge(): void {
+  const bag = globalThis as unknown as Record<symbol, ProcessManagerBridge | undefined>
+  if (bag[AI_PROCESS_BRIDGE_KEY]) return
+  bag[AI_PROCESS_BRIDGE_KEY] = {
+    tree: () => managedProcessTree(),
+    kill: (request) => killManagedProcess(request)
+  }
+}
+
+publishProcessManagerBridge()

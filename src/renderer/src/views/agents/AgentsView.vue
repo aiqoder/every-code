@@ -12,7 +12,6 @@ import FolderIcon from '@/views/chat/components/icons/FolderIcon.vue'
 import RefreshIcon from '@/views/chat/components/icons/RefreshIcon.vue'
 import InstallPackagePanel from './components/InstallPackagePanel.vue'
 import PackageUiDialog from './components/PackageUiDialog.vue'
-import LibraryToolsPanel from './components/library/LibraryToolsPanel.vue'
 import LibrarySkillsPanel from './components/library/LibrarySkillsPanel.vue'
 import McpPanel from './components/mcp/McpPanel.vue'
 import { fetchLibraryCounts } from './libraryCounts'
@@ -34,19 +33,18 @@ const installError = ref('')
 const reloading = ref(false)
 /** 最近一次重新同步的时间戳，用于 10 秒内只触发一次。 */
 let lastReloadAt = 0
-/** 自增后让已挂载的工具库 / 技能库面板各自重拉一次列表。 */
+/** 自增后让已挂载的技能库面板重拉一次列表。 */
 const reloadToken = ref(0)
 
 const palette = ['#3557f5', '#0a7a56', '#c2410c', '#6d5bd0', '#e11d48', '#0e7490']
 const query = ref('')
 const uiPkg = ref<LoopPackage | null>(null)
-/** 二级栏当前分区：智能体（本机与服务器合并）/ 工具库 / 技能库 / MCP 服务。 */
-const scope = ref<'agents' | 'tools' | 'skills' | 'mcp'>('agents')
+/** 二级栏当前分区：智能体（本机与服务器合并）/ 技能库 / MCP 服务。 */
+const scope = ref<'agents' | 'skills' | 'mcp'>('agents')
 /**
- * 工具库 / 技能库 / MCP 条目数。
+ * 技能库 / MCP 条目数。
  * 面板惰性挂载，进入前侧栏也要有数字：boot 时预查询一次，面板加载后再按自己的列表回报。
  */
-const toolsCount = ref(0)
 const skillsCount = ref(0)
 const mcpCount = ref(0)
 /** 预查询与面板回报谁在后谁生效，避免慢请求把新数字覆盖回旧值。 */
@@ -109,6 +107,16 @@ function slugForPackage(item: LoopPackage): string {
   return agents.value.find((agent) => agent.id === item.remoteId)?.agentId || ''
 }
 
+/**
+ * 包卡片头像：包内有图优先用包头像；包没带图时退回服务端同一智能体的头像。
+ * 聊天框走的是服务端列表（并用包头像补齐），两边必须落到同一张图。
+ */
+function avatarOfPackage(item: LoopPackage): string {
+  if (item.avatar) return item.avatar
+  if (item.remoteId == null) return ''
+  return agents.value.find((agent) => agent.id === item.remoteId)?.avatar || ''
+}
+
 function packageActive(item: LoopPackage): boolean {
   const slug = slugForPackage(item)
   return slug !== '' && slug === agentId.value
@@ -139,7 +147,7 @@ async function boot(): Promise<void> {
   agentId.value = usableAgentId(agentId.value, agents.value)
 }
 
-/** 三个库的数字在面板打开前也要正确，这里统一预查询。 */
+/** 两个库的数字在面板打开前也要正确，这里统一预查询。 */
 async function refreshLibraryCounts(): Promise<void> {
   if (!session.loggedIn) {
     resetLibraryCounts()
@@ -147,28 +155,24 @@ async function refreshLibraryCounts(): Promise<void> {
   }
   const seq = ++countsSeq
   const next = await fetchLibraryCounts({
-    tools: toolsCount.value,
     skills: skillsCount.value,
     mcp: mcpCount.value
   })
   if (seq !== countsSeq) return
-  toolsCount.value = next.tools
   skillsCount.value = next.skills
   mcpCount.value = next.mcp
 }
 
 function resetLibraryCounts(): void {
   countsSeq += 1
-  toolsCount.value = 0
   skillsCount.value = 0
   mcpCount.value = 0
 }
 
 /** 面板按自己加载到的列表回报条目数，口径与预查询一致。 */
-function onPanelCount(kind: 'tools' | 'skills' | 'mcp', value: number): void {
+function onPanelCount(kind: 'skills' | 'mcp', value: number): void {
   countsSeq += 1
-  if (kind === 'tools') toolsCount.value = value
-  else if (kind === 'skills') skillsCount.value = value
+  if (kind === 'skills') skillsCount.value = value
   else mcpCount.value = value
 }
 
@@ -226,7 +230,7 @@ async function onOpenPackagesDir(): Promise<void> {
   }
 }
 
-/** 一键重新同步智能体并刷新工具库 / 技能库；10 秒内重复点击只生效一次。 */
+/** 一键重新同步智能体并刷新技能库；10 秒内重复点击只生效一次。 */
 async function onReload(): Promise<void> {
   if (reloading.value) return
   const now = Date.now()
@@ -446,7 +450,7 @@ async function onOpenToolsDir(): Promise<void> {
         </button>
         <button
           type="button"
-          title="重新同步智能体、工具库与技能库"
+          title="重新同步智能体与技能库"
           aria-label="重新同步"
           class="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)] disabled:opacity-50"
           :disabled="reloading"
@@ -469,22 +473,6 @@ async function onOpenToolsDir(): Promise<void> {
         >
           <span class="min-w-0 flex-1 truncate">智能体</span>
           <span class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">{{ agentCount }}</span>
-        </button>
-        <button
-          type="button"
-          class="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm"
-          :class="
-            scope === 'tools'
-              ? 'bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)] font-medium text-[var(--ec-fg)]'
-              : 'text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]'
-          "
-          :aria-current="scope === 'tools' ? 'page' : undefined"
-          @click="scope = 'tools'"
-        >
-          <span class="min-w-0 flex-1 truncate">工具库</span>
-          <span v-if="session.loggedIn" class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">{{
-            toolsCount
-          }}</span>
         </button>
         <button
           type="button"
@@ -569,8 +557,8 @@ async function onOpenToolsDir(): Promise<void> {
                 @click="onSelectPackage(item.id)"
               >
                 <img
-                  v-if="item.avatar"
-                  :src="item.avatar"
+                  v-if="avatarOfPackage(item)"
+                  :src="avatarOfPackage(item)"
                   alt=""
                   class="h-9 w-9 shrink-0 rounded-full object-cover"
                 />
@@ -697,7 +685,14 @@ async function onOpenToolsDir(): Promise<void> {
                 class="flex w-full items-start gap-2 rounded-lg text-left"
                 @click="onSelectServerAgent(item)"
               >
+                <img
+                  v-if="item.avatar"
+                  :src="item.avatar"
+                  alt=""
+                  class="h-9 w-9 shrink-0 rounded-full object-cover"
+                />
                 <span
+                  v-else
                   class="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-medium text-white"
                   :style="{ background: colorOf(item.name) }"
                 >
@@ -747,13 +742,6 @@ async function onOpenToolsDir(): Promise<void> {
         </div>
       </template>
 
-      <LibraryToolsPanel
-        v-else-if="scope === 'tools'"
-        class="min-h-0 flex-1"
-        :logged-in="session.loggedIn"
-        :reload-token="reloadToken"
-        @count="onPanelCount('tools', $event)"
-      />
       <LibrarySkillsPanel
         v-else-if="scope === 'skills'"
         class="min-h-0 flex-1"

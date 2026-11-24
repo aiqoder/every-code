@@ -41,9 +41,11 @@ function load(file) {
 }
 
 const expectedBuiltinTools = [
+  'bash_output',
   'edit',
   'find',
   'grep',
+  'kill_shell',
   'read',
   'rm',
   'shell_exec',

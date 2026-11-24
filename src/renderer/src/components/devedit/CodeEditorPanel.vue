@@ -19,7 +19,13 @@ import { fileService } from '@/lib/fileService'
 import { gitService } from '@/lib/gitService'
 import { jumpToLine, pulseExtensions } from '@/lib/editorPulse'
 import { blameExtension, setBlameLines } from './git/blameExtension'
-import type { GitStatusResult } from '@shared/git'
+import {
+  loadEditorSession,
+  normalizeRel,
+  saveEditorSession,
+  type EditorSessionSnapshot
+} from '@/lib/editorSession'
+import type { GitFileStatus, GitStatusResult } from '@shared/git'
 import PreviewPane from './PreviewPane.vue'
 import FileQuickOpen from './FileQuickOpen.vue'
 import FileIcon from './FileIcon.vue'
@@ -85,6 +91,10 @@ const treeEl = ref<HTMLDivElement | null>(null)
 const editorEl = ref<HTMLDivElement | null>(null)
 let view: EditorView | null = null
 let switching = false
+/** 正在恢复上次会话：这期间打开文件/展开目录不要反过来改写记忆。 */
+let restoring = false
+/** 当前这份展开/标签状态属于哪个目录；切工作区时靠它把旧状态写回旧目录。 */
+let sessionDir = props.dir
 const langComp = new Compartment()
 const themeComp = new Compartment()
 
@@ -126,44 +136,139 @@ const flatRows = computed<Row[]>(() => {
 })
 
 /**
- * git 不认的路径（相对仓库根）：未跟踪 + 被 .gitignore 命中。
+ * git 不认的路径（相对工作目录）：被 .gitignore 命中的目录/文件。
  * 文件树里统一灰显，作为「这个文件不会进提交」的视觉提示。
  */
 const gitStatus = ref<GitStatusResult | null>(null)
 const ignoredPaths = ref<string[]>([])
 
-const mutedRels = computed(() => {
+const ignoredRels = computed(() => {
   const set = new Set<string>()
-  for (const file of gitStatus.value?.unstaged || []) {
-    if (file.kind === '?') set.add(file.rel.replace(/\/+$/, ''))
+  for (const rel of ignoredPaths.value) {
+    const norm = normalizeRel(rel)
+    if (norm) set.add(norm)
   }
-  for (const rel of ignoredPaths.value) set.add(rel.replace(/\/+$/, ''))
   return set
 })
 
-/** 自身未跟踪/被忽略，或位于某个未跟踪/被忽略目录内。 */
-function isUntracked(rel: string): boolean {
-  const norm = rel.replace(/\/+$/, '')
-  if (mutedRels.value.has(norm)) return true
+/** 自身被忽略，或位于某个被忽略目录内。 */
+function isIgnored(rel: string): boolean {
+  const norm = normalizeRel(rel)
+  if (ignoredRels.value.has(norm)) return true
   const parts = norm.split('/')
   for (let i = parts.length - 1; i > 0; i -= 1) {
-    if (mutedRels.value.has(parts.slice(0, i).join('/'))) return true
+    if (ignoredRels.value.has(parts.slice(0, i).join('/'))) return true
   }
   return false
 }
 
-async function refreshGitStatus(): Promise<void> {
-  if (!props.dir) {
-    gitStatus.value = null
-    ignoredPaths.value = []
-    return
+/** 文件树上要区分的四种 git 状态。目录取子项里优先级最高的那个。 */
+type GitMark = 'conflict' | 'deleted' | 'modified' | 'added'
+
+/** 冲突 > 删除 > 修改 > 新增；同一个目录里多个子项取最重的一种。 */
+const GIT_MARK_ORDER: Record<GitMark, number> = {
+  added: 1,
+  modified: 2,
+  deleted: 3,
+  conflict: 4
+}
+
+const GIT_MARK_CLASS: Record<GitMark, string> = {
+  added: 'text-[var(--ec-success)]',
+  modified: 'text-[var(--ec-attention)]',
+  deleted: 'text-[var(--ec-danger)]',
+  conflict: 'text-[var(--ec-danger)]'
+}
+
+/** porcelain 状态码 → 文件树颜色语义。 */
+function markOf(file: GitFileStatus): GitMark {
+  if (file.conflict || file.kind === 'U') return 'conflict'
+  if (file.kind === 'D') return 'deleted'
+  if (file.kind === 'A' || file.kind === '?') return 'added'
+  return 'modified'
+}
+
+/**
+ * rel → 状态标记，文件本身和它的所有祖先目录都会带上。
+ * 目录按子项聚合，所以只改一个文件，外层文件夹也跟着变色。
+ */
+const gitMarks = computed<Map<string, GitMark>>(() => {
+  const marks = new Map<string, GitMark>()
+  const prefer = (key: string, mark: GitMark): void => {
+    if (!key) return
+    const prev = marks.get(key)
+    if (!prev || GIT_MARK_ORDER[mark] > GIT_MARK_ORDER[prev]) marks.set(key, mark)
   }
-  const [status, ignored] = await Promise.all([
-    gitService.status(props.dir),
-    gitService.ignored(props.dir)
-  ])
-  gitStatus.value = status
-  ignoredPaths.value = ignored.paths
+  for (const file of [
+    ...(gitStatus.value?.conflicted || []),
+    ...(gitStatus.value?.unstaged || []),
+    ...(gitStatus.value?.staged || [])
+  ]) {
+    const rel = normalizeRel(file.rel)
+    if (!rel) continue
+    const mark = markOf(file)
+    prefer(rel, mark)
+    const parts = rel.split('/')
+    for (let i = parts.length - 1; i > 0; i -= 1) prefer(parts.slice(0, i).join('/'), mark)
+  }
+  return marks
+})
+
+/** 行的文字颜色：选中底色 + git 状态色；被忽略的条目继续灰显。 */
+function rowClass(rel: string): string {
+  const classes: string[] = []
+  const selected = activeRel.value === rel
+  if (selected) classes.push('bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)]')
+  const mark = gitMarks.value.get(normalizeRel(rel))
+  if (mark) classes.push(GIT_MARK_CLASS[mark])
+  else if (isIgnored(rel)) classes.push('text-[var(--ec-fg-muted)] opacity-55')
+  else classes.push(selected ? 'text-[var(--ec-accent)]' : 'text-[var(--ec-fg)]')
+  return classes.join(' ')
+}
+
+let statusBusy = false
+
+async function refreshGitStatus(): Promise<void> {
+  if (!props.dir || statusBusy) return
+  statusBusy = true
+  try {
+    const [status, ignored] = await Promise.all([
+      gitService.status(props.dir),
+      gitService.ignored(props.dir)
+    ])
+    gitStatus.value = status
+    ignoredPaths.value = ignored.paths
+  } finally {
+    statusBusy = false
+  }
+}
+
+let statusTimer: ReturnType<typeof setInterval> | null = null
+
+/** 编辑器面板是否真的在屏幕上（浮窗切到 Git / 待办时 v-show 会藏起来）。 */
+function isVisible(): boolean {
+  return !!rootEl.value && rootEl.value.offsetParent !== null
+}
+
+/** 外部改动（命令行提交、切分支）也要跟上，5 秒和 Git 面板同频。 */
+function startStatusPolling(): void {
+  stopStatusPolling()
+  statusTimer = setInterval(() => {
+    if (document.hidden || !isVisible()) return
+    void refreshGitStatus()
+  }, 5000)
+}
+
+function stopStatusPolling(): void {
+  if (statusTimer) clearInterval(statusTimer)
+  statusTimer = null
+}
+
+/** 窗口重新获得焦点：git 状态和文件树各刷一次，新文件/新改动立刻可见。 */
+function onWindowFocus(): void {
+  if (!props.dir || !isVisible()) return
+  void refreshGitStatus()
+  void refreshTree()
 }
 
 function ecTheme(): Extension {
@@ -572,6 +677,8 @@ async function save(): Promise<void> {
       tab.dirty = false
       tab.size = res.size || tab.size
       message.success(`已保存 ${tab.name}`)
+      // 保存后这个文件就从「干净」变成「已修改」，文件树颜色跟着变
+      void refreshGitStatus()
     } else {
       message.error(res.error || '保存失败')
     }
@@ -604,11 +711,11 @@ function closeTab(rel: string): void {
   }
 }
 
-async function loadDir(rel: string): Promise<EditorDirEntry[]> {
+async function loadDir(rel: string, silent = false): Promise<EditorDirEntry[]> {
   try {
     return await fileService.listDir(props.dir, rel)
   } catch (err) {
-    message.error(String(err))
+    if (!silent) message.error(String(err))
     return []
   }
 }
@@ -618,12 +725,14 @@ async function toggleDir(entry: EditorDirEntry): Promise<void> {
     const next = new Set(expanded.value)
     next.delete(entry.rel)
     expanded.value = next
+    schedulePersist()
     return
   }
   if (!children.value[entry.rel]) {
     children.value = { ...children.value, [entry.rel]: await loadDir(entry.rel) }
   }
   expanded.value = new Set(expanded.value).add(entry.rel)
+  schedulePersist()
 }
 
 function onRowClick(row: Row): void {
@@ -725,12 +834,102 @@ async function revealTreeFile(rel: string): Promise<void> {
   box.scrollTop += rowRect.top - boxRect.top - box.clientHeight / 2 + rowRect.height / 2
 }
 
+/** 重新读根目录和已展开的目录；目录被删掉时自动收起，正常展开的层级保持不变。 */
 async function refreshTree(): Promise<void> {
+  if (!props.dir) return
   treeLoading.value = true
-  rootEntries.value = await loadDir('')
-  children.value = {}
-  expanded.value = new Set()
-  treeLoading.value = false
+  try {
+    rootEntries.value = await loadDir('')
+    const open = Array.from(expanded.value)
+    if (!open.length) {
+      children.value = {}
+      return
+    }
+    const loaded: Record<string, EditorDirEntry[]> = {}
+    const stillOpen: string[] = []
+    for (const dir of open) {
+      try {
+        loaded[dir] = await fileService.listDir(props.dir, dir)
+        stillOpen.push(dir)
+      } catch {
+        // 目录已不存在：丢掉这条展开记录
+      }
+    }
+    children.value = loaded
+    expanded.value = new Set(stillOpen)
+  } finally {
+    treeLoading.value = false
+  }
+}
+
+/** 恢复上次的展开节点：只加载确实存在的目录，过期记录直接丢弃。 */
+async function restoreExpanded(dirs: string[]): Promise<void> {
+  const loaded: Record<string, EditorDirEntry[]> = {}
+  const stillOpen: string[] = []
+  for (const dir of dirs) {
+    if (!dir) continue
+    try {
+      loaded[dir] = await fileService.listDir(props.dir, dir)
+      stillOpen.push(dir)
+    } catch {
+      // 目录已不存在
+    }
+  }
+  children.value = { ...children.value, ...loaded }
+  expanded.value = new Set(stillOpen)
+}
+
+/** 恢复上次的标签和选中文件；内容按磁盘最新版本加载，不恢复未保存草稿。 */
+async function restoreTabs(snapshot: EditorSessionSnapshot): Promise<void> {
+  restoring = true
+  try {
+    for (const rel of snapshot.tabs) {
+      if (!rel || tabs.value.some((tab) => tab.rel === rel)) continue
+      const stat = await fileService.stat(props.dir, rel)
+      if (!stat.ok) continue
+      await openFile(rel)
+    }
+    const target = tabs.value.find((tab) => tab.rel === snapshot.activeRel)
+    if (target) {
+      switchTo(target)
+    } else if (snapshot.activeRel) {
+      const stat = await fileService.stat(props.dir, snapshot.activeRel)
+      if (stat.ok) await openFile(snapshot.activeRel)
+    }
+  } finally {
+    restoring = false
+  }
+}
+
+/** 打开编辑器 / 切工作目录：先铺根目录，再把上次的展开、标签、选中文件找回来。 */
+async function bootTree(): Promise<void> {
+  await refreshTree()
+  const snapshot = loadEditorSession(props.dir)
+  if (!snapshot) return
+  await restoreExpanded(snapshot.expanded)
+  await restoreTabs(snapshot)
+  if (activeRel.value) void revealTreeFile(activeRel.value)
+}
+
+let persistTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 展开、标签、选中文件变化后 250ms 落盘，避免连续操作时反复写。 */
+function schedulePersist(): void {
+  if (!sessionDir || restoring) return
+  if (persistTimer) clearTimeout(persistTimer)
+  persistTimer = setTimeout(() => {
+    persistTimer = null
+    persistNow()
+  }, 250)
+}
+
+function persistNow(): void {
+  if (!sessionDir) return
+  saveEditorSession(sessionDir, {
+    expanded: Array.from(expanded.value),
+    tabs: tabs.value.map((tab) => tab.rel),
+    activeRel: activeRel.value
+  })
 }
 
 function hasDirty(): boolean {
@@ -782,18 +981,38 @@ async function loadToken(): Promise<void> {
 watch(
   () => props.dir,
   () => {
+    // 切目录前先把上一个目录的展开/标签存回去
+    if (persistTimer) clearTimeout(persistTimer)
+    persistTimer = null
+    if (!restoring) persistNow()
+    sessionDir = props.dir
     tabs.value = []
     activeRel.value = ''
     selectionRange.value = null
+    rootEntries.value = []
+    children.value = {}
+    expanded.value = new Set()
+    restoring = false
     void loadToken()
-    void refreshTree()
-    void refreshGitStatus()
+    if (props.dir) {
+      void bootTree()
+      void refreshGitStatus()
+      startStatusPolling()
+    } else {
+      stopStatusPolling()
+    }
   }
 )
 
 watch(activeRel, (rel) => {
+  if (restoring) return
   if (rel) void revealTreeFile(rel)
 })
+
+// 展开节点 / 标签 / 选中文件任一变化都记下来，下次打开原样恢复
+watch([expanded, activeRel, () => tabs.value.map((tab) => tab.rel).join('\n')], () =>
+  schedulePersist()
+)
 
 watch(
   () => theme.isDark,
@@ -806,22 +1025,30 @@ onMounted(() => {
   ensureView()
   void loadToken()
   if (props.dir) {
-    void refreshTree()
+    void bootTree()
     void refreshGitStatus()
+    startStatusPolling()
   }
   window.addEventListener('keydown', onGlobalKey)
   window.addEventListener('click', closeTreeMenu)
   window.addEventListener('resize', closeTreeMenu)
   window.addEventListener('blur', closeTreeMenu)
+  window.addEventListener('focus', onWindowFocus)
   treeEl.value?.addEventListener('scroll', closeTreeMenu, { passive: true })
 })
 
 onBeforeUnmount(() => {
   if (blameTimer) clearTimeout(blameTimer)
+  // 关浮窗时把最后状态立刻落盘，不等 250ms 的防抖
+  if (persistTimer) clearTimeout(persistTimer)
+  persistTimer = null
+  if (!restoring) persistNow()
+  stopStatusPolling()
   window.removeEventListener('keydown', onGlobalKey)
   window.removeEventListener('click', closeTreeMenu)
   window.removeEventListener('resize', closeTreeMenu)
   window.removeEventListener('blur', closeTreeMenu)
+  window.removeEventListener('focus', onWindowFocus)
   treeEl.value?.removeEventListener('scroll', closeTreeMenu)
   view?.scrollDOM.removeEventListener('scroll', positionSelectionButton)
   view?.destroy()
@@ -880,13 +1107,7 @@ defineExpose({
           :key="row.entry.rel"
           type="button"
           class="flex w-full items-center gap-1.5 py-[3px] pr-2 text-left text-xs hover:bg-[var(--ec-canvas-inset)]"
-          :class="
-            activeRel === row.entry.rel
-              ? 'bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)] text-[var(--ec-accent)]'
-              : isUntracked(row.entry.rel)
-                ? 'text-[var(--ec-fg-muted)] opacity-55'
-                : 'text-[var(--ec-fg)]'
-          "
+          :class="rowClass(row.entry.rel)"
           :style="{ paddingLeft: `${8 + row.depth * 14}px` }"
           :data-rel="row.entry.rel"
           :title="row.entry.rel"

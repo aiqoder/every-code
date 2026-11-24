@@ -8,7 +8,6 @@ import PlusIcon from './icons/PlusIcon.vue'
 import FolderIcon from './icons/FolderIcon.vue'
 import TrashIcon from './icons/TrashIcon.vue'
 import EditIcon from './icons/EditIcon.vue'
-import SpaceSwitcher from './SpaceSwitcher.vue'
 
 const props = defineProps<{
   conversations: Conversation[]
@@ -75,7 +74,7 @@ function acknowledge(id: number): void {
 <template>
   <aside class="ec-list flex w-[248px] shrink-0 flex-col border-l border-[var(--ec-border)]">
     <header class="window-drag flex h-12 shrink-0 items-center gap-2 px-3">
-      <SpaceSwitcher class="min-w-0 flex-1" />
+      <h1 class="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight">会话</h1>
       <button
         type="button"
         title="在当前目录新建对话"

@@ -37,6 +37,7 @@ async function main() {
         blame: '/src/main/loop/git/blame.ts',
         repo: '/src/main/loop/git/repo.ts',
         diff: '/src/main/loop/git/diff.ts',
+        image: '/src/main/loop/git/image.ts',
         log: '/src/main/loop/git/log.ts',
         branch: '/src/main/loop/git/branch.ts',
         commit: '/src/main/loop/git/commit.ts',
@@ -50,6 +51,7 @@ async function main() {
         blame,
         repo,
         diff,
+        image,
         log,
         branch,
         commit,
@@ -439,6 +441,65 @@ async function main() {
           `${(detail.files || []).length}`
         )
         check('提交详情统计增删', detail.additions >= 1 && detail.deletions >= 1)
+
+        // 10b. 图片对比：二进制文件按两侧版本取原始字节，供面板并排展示。
+        const pngA = Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
+          'base64'
+        )
+        const pngB = Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+          'base64'
+        )
+        await writeFile(join(root, 'logo.png'), pngA)
+        git(root, ['add', 'logo.png'])
+        git(root, ['commit', '-m', 'chore: add logo'])
+        await writeFile(join(root, 'logo.png'), pngB)
+
+        const imgWork = await image.imageDiff(root, 'logo.png', { staged: false })
+        check('图片对比读取成功', imgWork.ok, imgWork.error || '')
+        check(
+          '修改前取 HEAD 版本字节',
+          imgWork.before.dataUrl === `data:image/png;base64,${pngA.toString('base64')}` &&
+            imgWork.before.size === pngA.length,
+          `${imgWork.before.size}`
+        )
+        check(
+          '修改后取工作区版本字节',
+          imgWork.after.dataUrl === `data:image/png;base64,${pngB.toString('base64')}` &&
+            imgWork.after.size === pngB.length,
+          `${imgWork.after.size}`
+        )
+        check(
+          '两侧版本标签',
+          imgWork.beforeLabel === 'HEAD' && imgWork.afterLabel === '工作区',
+          `${imgWork.beforeLabel}/${imgWork.afterLabel}`
+        )
+
+        git(root, ['add', 'logo.png'])
+        const imgStaged = await image.imageDiff(root, 'logo.png', { staged: true })
+        check('暂存侧图片对比读取成功', imgStaged.ok, imgStaged.error || '')
+        check(
+          '暂存侧修改后取 index 版本',
+          imgStaged.after.dataUrl === `data:image/png;base64,${pngB.toString('base64')}` &&
+            imgStaged.afterLabel === '暂存区',
+          `${imgStaged.afterLabel}`
+        )
+
+        // 新增的未跟踪图片：修改前为空，只展示修改后。
+        await writeFile(join(root, 'extra.png'), pngB)
+        const imgNew = await image.imageDiff(root, 'extra.png', { staged: false })
+        check('新增图片可读取', imgNew.ok, imgNew.error || '')
+        check(
+          '新增图片修改前为空',
+          imgNew.before.dataUrl === null && imgNew.before.size === 0,
+          `${imgNew.before.size}`
+        )
+        check('新增图片修改后有数据', !!imgNew.after.dataUrl)
+        await rm(join(root, 'extra.png'), { force: true })
+
+        const imgText = await image.imageDiff(root, 'a.ts', { staged: false })
+        check('非图片文件不返回图片对比', imgText.ok === false && !!imgText.error)
 
         // 11. 分支：列表 / 新建 / 切换 / 删除。
         const branchList = await branch.listBranches(root)

@@ -14,6 +14,11 @@ import type { UpdateCheckResult, UpdateStatus } from '../shared/updater'
 import type { LegacyScheduleRead } from '../shared/schedule'
 import type { TodoReminderEntry } from '../shared/todo'
 import {
+  ProcessManagerChannel,
+  type ProcessTree,
+  type ProcessKillRequest
+} from '../shared/processManager'
+import {
   TerminalChannel,
   type TerminalAttachRequest,
   type TerminalAvailability,
@@ -42,6 +47,7 @@ import {
   type GitCommitInput,
   type GitIgnoredResult,
   type GitDiffResult,
+  type GitImageDiffResult,
   type GitInlineChanges,
   type GitLogResult,
   type GitMutationResult,
@@ -94,6 +100,7 @@ const api = {
     /** 目录的 Git 远端地址；没装 git 或不是仓库时返回空串。 */
     gitRemote: (path: string): Promise<string> => ipcRenderer.invoke('loop:git-remote', path),
     listInventory: (): Promise<LoopInventory> => ipcRenderer.invoke('loop:list-inventory'),
+    hostname: (): Promise<string> => ipcRenderer.invoke('loop:hostname'),
     mcpSync: (configs: McpServerConfig[], force?: boolean): Promise<McpCatalogResult[]> =>
       ipcRenderer.invoke('loop:mcp-sync', configs, force === true),
     listAgentHome: (): Promise<LoopAgentHome> => ipcRenderer.invoke('loop:list-agent-home'),
@@ -176,6 +183,11 @@ const api = {
       rel: string,
       options?: { staged?: boolean; context?: number; against?: string }
     ): Promise<GitDiffResult> => ipcRenderer.invoke(GitChannel.diff, root, rel, options),
+    imageDiff: (
+      root: string,
+      rel: string,
+      options?: { staged?: boolean; against?: string }
+    ): Promise<GitImageDiffResult> => ipcRenderer.invoke(GitChannel.imageDiff, root, rel, options),
     inlineChanges: (root: string, rel: string): Promise<GitInlineChanges> =>
       ipcRenderer.invoke(GitChannel.inlineChanges, root, rel),
     stage: (root: string, rels: string[]): Promise<GitMutationResult> =>
@@ -253,6 +265,13 @@ const api = {
         ipcRenderer.removeListener('todo:open', listener)
       }
     }
+  },
+  processManager: {
+    /** 主应用为根、按 ppid 展开的进程树（含 Electron 自己的 helper）。 */
+    tree: (): Promise<ProcessTree> => ipcRenderer.invoke(ProcessManagerChannel.tree),
+    /** 结束一个进程：有会话按会话杀，有 pgid 整组杀，只有 pid 就单杀。 */
+    kill: (request: ProcessKillRequest): Promise<boolean> =>
+      ipcRenderer.invoke(ProcessManagerChannel.kill, request)
   },
   terminal: {
     /** 本机能不能开终端（node-pty 是否加载成功、默认 shell 是谁）。 */

@@ -22,6 +22,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   select: [path: string]
+  /** 双击目录（图标或名称）：在系统文件管理器中打开源文件夹 */
+  open: [path: string]
   /** 编辑该目录（改名，不切换当前目录） */
   edit: [path: string]
   /** 打开文件夹选择器，把目录加入空间 */
@@ -63,6 +65,13 @@ const groups = computed(() => {
     editable: Boolean(key) && key !== fallback
   }))
 })
+
+/** 双击目录：在系统文件管理器中打开源文件夹（没有真实路径的兜底行不响应）。 */
+function onOpenFolder(path: string): void {
+  const target = (path || '').trim()
+  if (!target) return
+  emit('open', target)
+}
 
 function lastUsed(path: string): string {
   const fallback = (props.defaultWorkspace || '').trim()
@@ -142,7 +151,7 @@ function onDrop(event: DragEvent): void {
       >
         <button
           type="button"
-          class="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left"
+          class="flex min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 pr-2 pl-2 text-left"
           :class="
             activePath === group.path
               ? 'text-[var(--ec-fg)]'
@@ -151,8 +160,9 @@ function onDrop(event: DragEvent): void {
           :aria-current="activePath === group.path ? 'page' : undefined"
           :title="group.path || '默认目录'"
           @click="emit('select', group.path)"
+          @dblclick="onOpenFolder(group.path)"
         >
-          <FolderIcon class="h-3.5 w-3.5 shrink-0" />
+          <FolderIcon class="h-3.5 w-3.5 shrink-0" :title="group.path ? '双击打开源文件夹' : ''" />
           <span class="min-w-0 flex-1">
             <span
               class="block truncate text-sm"

@@ -7,6 +7,7 @@ import type {
   GitCommitInput,
   GitDiffResult,
   GitIgnoredResult,
+  GitImageDiffResult,
   GitInlineChanges,
   GitLogResult,
   GitMutationResult,
@@ -145,6 +146,39 @@ export const gitService = {
         hunks: [],
         added: 0,
         deleted: 0
+      }
+    }
+  },
+
+  /** 二进制图片的左右两侧对比：修改前（基线）与修改后（暂存区/工作区）。 */
+  async imageDiff(
+    dir: string,
+    rel: string,
+    options?: { staged?: boolean; against?: string }
+  ): Promise<GitImageDiffResult> {
+    const api = gitApi()
+    if (!api || !dir || !rel) {
+      return {
+        ok: false,
+        error: '桌面端不可用',
+        rel,
+        before: { dataUrl: null, size: 0 },
+        after: { dataUrl: null, size: 0 },
+        beforeLabel: options?.against ? options.against.slice(0, 7) : 'HEAD',
+        afterLabel: options?.staged ? '暂存区' : '工作区'
+      }
+    }
+    try {
+      return await api.imageDiff(dir, rel, options)
+    } catch (err) {
+      return {
+        ok: false,
+        error: errText(err),
+        rel,
+        before: { dataUrl: null, size: 0 },
+        after: { dataUrl: null, size: 0 },
+        beforeLabel: options?.against ? options.against.slice(0, 7) : 'HEAD',
+        afterLabel: options?.staged ? '暂存区' : '工作区'
       }
     }
   },

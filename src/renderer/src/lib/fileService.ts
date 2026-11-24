@@ -144,5 +144,16 @@ export const fileService = {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
+  },
+
+  /** 在系统文件管理器中定位：目录直接打开，文件打开父目录并选中。 */
+  async openInFolder(dir: string, rel: string): Promise<{ ok: boolean; error?: string }> {
+    const api = fileApi()
+    if (!api) return { ok: false, error: '桌面端不可用' }
+    try {
+      return await api.openInFolder(dir, rel)
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
   }
 }

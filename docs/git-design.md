@@ -18,22 +18,22 @@
 
 ## 2. 能力矩阵
 
-| 分组 | 能力 | 阶段 |
-| --- | --- | --- |
-| 仓库 | 打开/识别仓库、初始化、克隆、仓库信息（HEAD、上游、git 版本、bare 检测） | P0 |
-| 工作区 | status（含未跟踪、重命名、冲突态）、文件级 stage/unstage/discard、按 hunk stage/unstage、clean 预览 | P0 / P1（hunk） |
-| 提交 | commit、commit --amend、空提交、sign-off、提交模板、hooks 输出回显 | P0 |
-| 历史 | log（分页 + 拓扑图）、提交详情（作者/时间/parents/文件统计）、commit diff、文件历史、reflog | P0 / P1（文件历史、reflog） |
-| 分支 | 列表（本地/远程）、创建/切换/重命名/删除、上游设置、ahead/behind | P0 |
-| 合并 / 变基 | merge（ff / no-ff / squash）、rebase（普通）、abort/continue、冲突工作台 | P1 |
-| 交互式变基 | pick / reword / squash / fixup / drop 排序编辑器 | P2 |
-| 远程 | remote 增删改、fetch、pull（ff/rebase 策略）、push、push --force-with-lease、prune | P0 / P1（多远程） |
-| 标签 | 列出、轻量/附注创建、删除、推送单个标签 | P1 |
-| 储藏 | save/list/apply/pop/drop/show | P1 |
-| 撤销类 | reset（soft/mixed/hard）、revert、restore（文件/路径）、cherry-pick | P1 / P2（cherry-pick） |
-| **编辑器内联** | 行内 blame 注解（作者 + 相对时间）、悬停提交卡片、行内变更指示条（新增/修改）、行/文件右键 Git 菜单、提交历史跳转定位 | **P0**（blame 卡片）/ P1（变更指示条） |
-| 诊断 | 文件/行历史、diff --stat、`fsck` 浅检查、blame 忽略空白行/忽略修订 | P1 |
-| 高级 | submodule、worktree、LFS、GPG 签名、hooks 管理 | P2（单独立项） |
+| 分组           | 能力                                                                                                                                                | 阶段                                   |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| 仓库           | 打开/识别仓库、初始化、克隆、仓库信息（HEAD、上游、git 版本、bare 检测）                                                                            | P0                                     |
+| 工作区         | status（含未跟踪、重命名、冲突态）、文件级 / 目录级 stage/unstage/discard、按 hunk stage/unstage、clean 预览、面板内忽略（不写 .gitignore，可恢复） | P0 / P1（hunk）                        |
+| 提交           | commit、commit --amend、空提交、sign-off、提交模板、hooks 输出回显                                                                                  | P0                                     |
+| 历史           | log（分页 + 拓扑图）、提交详情（作者/时间/parents/文件统计）、commit diff、文件历史、reflog                                                         | P0 / P1（文件历史、reflog）            |
+| 分支           | 列表（本地/远程）、创建/切换/重命名/删除、上游设置、ahead/behind                                                                                    | P0                                     |
+| 合并 / 变基    | merge（ff / no-ff / squash）、rebase（普通）、abort/continue、冲突工作台                                                                            | P1                                     |
+| 交互式变基     | pick / reword / squash / fixup / drop 排序编辑器                                                                                                    | P2                                     |
+| 远程           | remote 增删改、fetch、pull（ff/rebase 策略）、push、push --force-with-lease、prune                                                                  | P0 / P1（多远程）                      |
+| 标签           | 列出、轻量/附注创建、删除、推送单个标签                                                                                                             | P1                                     |
+| 储藏           | save/list/apply/pop/drop/show                                                                                                                       | P1                                     |
+| 撤销类         | reset（soft/mixed/hard）、revert、restore（文件/路径）、cherry-pick                                                                                 | P1 / P2（cherry-pick）                 |
+| **编辑器内联** | 行内 blame 注解（作者 + 相对时间）、悬停提交卡片、行内变更指示条（新增/修改）、行/文件右键 Git 菜单、提交历史跳转定位                               | **P0**（blame 卡片）/ P1（变更指示条） |
+| 诊断           | 文件/行历史、diff --stat、`fsck` 浅检查、blame 忽略空白行/忽略修订                                                                                  | P1                                     |
+| 高级           | submodule、worktree、LFS、GPG 签名、hooks 管理                                                                                                      | P2（单独立项）                         |
 
 "全功能"的现实边界：**P0+P1 覆盖日常 95% 的工作流；P2 补齐团队协作与历史手术；submodule/worktree/LFS 不放进首版**，因为它们的 UI 语义和失败模式完全是另一套。
 
@@ -60,6 +60,7 @@ main（Node）
     ├─ repo.ts       仓库探测、版本探测、能力探测
     ├─ status.ts     status --porcelain=v2 -z → 结构化
     ├─ diff.ts       diff / numstat / hunk 解析
+    ├─ image.ts      图片二进制：HEAD/暂存区/工作区两侧取字节，转 data URL 对比
     ├─ log.ts        log --format 自定义 + 拓扑排序分页
     ├─ branch.ts / remote.ts / stash.ts / tag.ts
     ├─ commit.ts     add/commit/amend/hooks 输出
@@ -83,6 +84,7 @@ main（Node）
 git:repo            (root) → { isRepo, gitDir, head, branch, upstream, detached, bare, version }
 git:status          (root, { includeUntracked }) → { staged[], unstaged[], conflicted[], ahead, behind }
 git:diff            (root, { rel, staged, context }) → { hunks[], binary, modeChange }
+git:imageDiff       (root, { rel, staged, against }) → { before, after, beforeLabel, afterLabel }（图片二进制取两侧原始字节，data URL 并排对比）
 git:stage           (root, { rels }) / git:unstage / git:discard / git:applyHunk
 git:commit          (root, { message, amend, signoff }) → { oid, hooks[] }
 git:log             (root, { limit, skip, path? }) → { commits[], hasMore }
@@ -104,11 +106,11 @@ blame 行类型（行号从 1 开始，与编辑器一致）：
 ```ts
 interface BlameLine {
   line: number
-  oid: string                 // 完整哈希；未提交行为 null
+  oid: string // 完整哈希；未提交行为 null
   author: string
   authorMail: string
-  authorTime: number          // 毫秒时间戳
-  summary: string             // 提交标题首行
+  authorTime: number // 毫秒时间戳
+  summary: string // 提交标题首行
   // 以下字段卡片展开时按需回填，列表请求可先不带
   body?: string
   files?: number
@@ -124,11 +126,14 @@ interface BlameLine {
 ```
 打开面板 → git:status（去抖 300ms）→ 分组渲染
   ├ 点复选框 → git:stage { rels } → 乐观更新 + 失败回滚 + 原始 stderr
+  ├ 文件行 / 目录行悬停「+」→ 该文件或整目录（含所有层级）一次性暂存
   ├ 点文件名 → git:diff（懒加载，按 hunk 解析）
   └ 写信息 → git:commit → 刷新 status + log，清空输入框
 ```
 
 - 默认不勾选任何变更，明确让用户决定提交范围。
+- 目录行暂存走 `git add -A -- <dir>`，已暂存目录同理 `restore --staged`；被忽略的项不参与「全部暂存」。
+- **面板内忽略**：文件/目录行悬停「忽略」只把路径写进面板本地的显示清单（按工作目录存 localStorage），不改 .gitignore、不改 git 忽略规则；列表底部「已忽略」可逐条或全部恢复。已暂存的内容不能忽略（那是准备提交的范围）。
 - hooks 输出（pre-commit / commit-msg）原样回显在提交框下方，失败不吞。
 - amend 只在 HEAD 有提交时可用；amend 后提示"已改写历史，推送需要 force-with-lease"。
 
@@ -155,12 +160,12 @@ merge/rebase 冲突 → 探测 .git/MERGE_HEAD / rebase-merge|rebase-apply
 
 ### 4.4 破坏性操作护栏
 
-| 操作 | 护栏 |
-| --- | --- |
-| `reset --hard` | 备份当前 HEAD 到 `refs/backup/<timestamp>` + 输入确认词 |
-| `clean -fd` | 先 `-n` 预览清单，确认后执行 |
-| `branch -D` / `push --force` | 二次确认，展示将丢失的提交 |
-| 丢弃工作区修改 | 自动 `git stash create` 生成备份引用，提示恢复命令 |
+| 操作                         | 护栏                                                    |
+| ---------------------------- | ------------------------------------------------------- |
+| `reset --hard`               | 备份当前 HEAD 到 `refs/backup/<timestamp>` + 输入确认词 |
+| `clean -fd`                  | 先 `-n` 预览清单，确认后执行                            |
+| `branch -D` / `push --force` | 二次确认，展示将丢失的提交                              |
+| 丢弃工作区修改               | 自动 `git stash create` 生成备份引用，提示恢复命令      |
 
 ### 4.5 编辑器内联 Blame（行内注解 + 悬停卡片）
 
@@ -216,7 +221,7 @@ merge/rebase 冲突 → 探测 .git/MERGE_HEAD / rebase-merge|rebase-apply
 ### 4.6 其他常用交互（随 P0/P1 顺带落地）
 
 - **提交信息辅助**：标题长度校验（>50 字提示）、conventional commit 前缀建议（feat/fix/docs/…）、可回填最近一次提交消息；正文与标题分两行。
-- **忽略文件**：文件树/变更项右键「加入 .gitignore」（按相对路径写入）；提供 .gitignore 编辑入口。
+- **忽略文件**：文件树/变更项右键「加入 .gitignore」（按相对路径写入）；提供 .gitignore 编辑入口。另有一套「面板内忽略」只影响变更列表显示、不写 .gitignore，已随 4.1 落地，两者互不替代。
 - **历史搜索**：历史列表支持按提交消息、作者、文件路径过滤。
 - **外部链接**：从 remote URL 推断 GitHub/GitLab/Gitea 网页地址，卡片/历史项可「在浏览器打开提交/文件」。
 - **状态栏**：底部常驻当前分支、ahead/behind、变更数、冲突数（现有布局底部条已留位）。
@@ -244,18 +249,18 @@ merge/rebase 冲突 → 探测 .git/MERGE_HEAD / rebase-merge|rebase-apply
 ```
 
 - 左栏是**上下文栏**：按顶部 tab 切换成变更树 / 历史列表 / 分支列表 / 储藏 / 标签，不堆五套并排面板。
-- 中栏 diff 支持统一与并排两种；hunk 头可 stage/unstage 单块；二进制/大文件给"用系统应用打开"。
+- 中栏 diff 支持统一与并排两种；hunk 头可 stage/unstage 单块；图片（png/jpg/gif/webp/svg 等）按两侧版本取原始字节并排对比「修改前 / 修改后」，其它二进制与超大文件给"用系统应用打开"。
 - 右栏常驻提交框与最近提交，保证"改完能立刻提交"，不用来回切 tab。
 - 冲突与危险操作走独立模态层，不挤占主布局。
 
 ## 6. 分期与工作量
 
-| 阶段 | 范围 | 估时 | 验收 |
-| --- | --- | --- | --- |
-| **P0** | 仓库探测、status、文件级 stage/unstage/discard、diff（统一视图）、commit/amend、log 分页+详情、分支列表/切换、fetch/pull/push、**编辑器内联 blame 注解 + 悬停卡片**、错误回显、危险操作确认 | 4–5 天 | 日常「看变更→改→提交→推」全在面板完成；悬停任意行能看到是谁、哪次提交改的 |
-| **P1** | hunk 级 stage、并排 diff、拓扑图、文件历史、merge/rebase + 冲突工作台、stash、tag、reset/revert/restore、行内变更指示条、进度流、备份引用 | 4–6 天 | 冲突可全程在面板解决；破坏性操作可恢复 |
-| **P2** | 交互式变基排序、cherry-pick、reflog 时间线、签名（GPG/SSH）、hooks 管理、多远程/凭据提示 | 4–5 天 | 与团队工作流对齐 |
-| **P3（另立项）** | submodule、worktree、LFS、sparse-checkout、filter-repo | — | — |
+| 阶段             | 范围                                                                                                                                                                                        | 估时   | 验收                                                                      |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------- |
+| **P0**           | 仓库探测、status、文件级 stage/unstage/discard、diff（统一视图）、commit/amend、log 分页+详情、分支列表/切换、fetch/pull/push、**编辑器内联 blame 注解 + 悬停卡片**、错误回显、危险操作确认 | 4–5 天 | 日常「看变更→改→提交→推」全在面板完成；悬停任意行能看到是谁、哪次提交改的 |
+| **P1**           | hunk 级 stage、并排 diff、拓扑图、文件历史、merge/rebase + 冲突工作台、stash、tag、reset/revert/restore、行内变更指示条、进度流、备份引用                                                   | 4–6 天 | 冲突可全程在面板解决；破坏性操作可恢复                                    |
+| **P2**           | 交互式变基排序、cherry-pick、reflog 时间线、签名（GPG/SSH）、hooks 管理、多远程/凭据提示                                                                                                    | 4–5 天 | 与团队工作流对齐                                                          |
+| **P3（另立项）** | submodule、worktree、LFS、sparse-checkout、filter-repo                                                                                                                                      | —      | —                                                                         |
 
 依赖顺序：runner → repo/status → diff → commit → 面板 P0；P1 的冲突工作台依赖 merge.ts 的冲突态解析。
 

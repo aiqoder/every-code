@@ -1,6 +1,6 @@
 import { watch } from 'vue'
 import router from '@/router'
-import { streamChat } from '@/api/chat'
+import { runChatOnce } from '@/api/runs'
 import { createConversation, getConversation } from '@/api/conversations'
 import { listModels } from '@/api/catalog'
 import {
@@ -429,9 +429,14 @@ async function execute(
     if (controller.signal.aborted) throw new DOMException('已停止', 'AbortError')
     let summary = ''
     let failedText = ''
-    await streamChat(
+    await runChatOnce(
       conversation.id,
-      { content: task.prompt, agentId: task.agentId, clientId: session.clientId },
+      {
+        content: task.prompt,
+        agentId: task.agentId,
+        clientId: session.clientId,
+        modelId
+      },
       (event) => {
         if (!alive(token)) return
         if (event.type === 'text_delta' && event.text) summary += event.text
