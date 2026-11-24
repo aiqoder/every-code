@@ -49,6 +49,12 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
+# 本地项目记忆（WorkBuddy 的工作区笔记，不属于产品代码）
+.workbuddy/
+
+# 本地临时探针：断言的是 pty 改造前 shell_exec 直连 cmd 的行为，已不适用，仅留本机参考
+tests/windows-platform.test.mjs
+
 # 本地环境变量（保留 .env.example / .env.development / .env.production）
 .env
 .env.local
