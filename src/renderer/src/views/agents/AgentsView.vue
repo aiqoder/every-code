@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useMessage } from '@/components/ui/feedback'
+import UiAvatar from '@/components/ui/UiAvatar.vue'
 import { listAgents, usableAgentId, type AgentItem } from '@/api/catalog'
 import { removePackage, listPredefinedTools } from '@/api/packages'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -36,7 +37,6 @@ let lastReloadAt = 0
 /** 自增后让已挂载的技能库面板重拉一次列表。 */
 const reloadToken = ref(0)
 
-const palette = ['#3557f5', '#0a7a56', '#c2410c', '#6d5bd0', '#e11d48', '#0e7490']
 const query = ref('')
 const uiPkg = ref<LoopPackage | null>(null)
 /** 二级栏当前分区：智能体（本机与服务器合并）/ 技能库 / MCP 服务。 */
@@ -89,17 +89,6 @@ function hit(name: string, description: string): boolean {
   const text = query.value.trim().toLowerCase()
   if (!text) return true
   return name.toLowerCase().includes(text) || description.toLowerCase().includes(text)
-}
-
-function initial(name: string): string {
-  const text = name.trim()
-  return text ? text.slice(0, 1).toUpperCase() : '?'
-}
-
-function colorOf(name: string): string {
-  let index = 0
-  for (const char of name) index = (index + char.charCodeAt(0)) % palette.length
-  return palette[index]
 }
 
 function slugForPackage(item: LoopPackage): string {
@@ -556,19 +545,11 @@ async function onOpenToolsDir(): Promise<void> {
                 class="flex w-full items-start gap-2 rounded-lg text-left"
                 @click="onSelectPackage(item.id)"
               >
-                <img
-                  v-if="avatarOfPackage(item)"
-                  :src="avatarOfPackage(item)"
-                  alt=""
-                  class="h-9 w-9 shrink-0 rounded-full object-cover"
+                <UiAvatar
+                  :name="item.name"
+                  :image="avatarOfPackage(item)"
+                  :size="36"
                 />
-                <span
-                  v-else
-                  class="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-medium text-white"
-                  :style="{ background: colorOf(item.name) }"
-                >
-                  {{ initial(item.name) }}
-                </span>
                 <span class="min-w-0 flex-1">
                   <span class="flex items-baseline gap-2">
                     <span class="truncate text-sm">{{ item.name }}</span>
@@ -685,19 +666,7 @@ async function onOpenToolsDir(): Promise<void> {
                 class="flex w-full items-start gap-2 rounded-lg text-left"
                 @click="onSelectServerAgent(item)"
               >
-                <img
-                  v-if="item.avatar"
-                  :src="item.avatar"
-                  alt=""
-                  class="h-9 w-9 shrink-0 rounded-full object-cover"
-                />
-                <span
-                  v-else
-                  class="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-medium text-white"
-                  :style="{ background: colorOf(item.name) }"
-                >
-                  {{ initial(item.name) }}
-                </span>
+                <UiAvatar :name="item.name" :image="item.avatar" :size="36" />
                 <span class="min-w-0 flex-1">
                   <span class="flex items-baseline gap-1.5">
                     <span class="truncate text-sm">{{ item.name }}</span>
