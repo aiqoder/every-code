@@ -13,11 +13,10 @@ export function agentLabel(agents: AgentItem[], agentId: string): string {
   return hit?.name || DEFAULT_AGENT_LABEL
 }
 
-/** 服务端标记的默认智能体；没标记时按服务端口径取第一个全局智能体，再兜底列表第一项。 */
+/** 服务端标记的默认智能体；没标记时取列表第一项（本机智能体没有「全局」概念）。 */
 export function defaultAgentId(agents: AgentItem[]): string {
   const marked = agents.find((item) => item.isDefault && item.agentId)
-  const global = agents.find((item) => item.isGlobal && item.agentId)
-  return marked?.agentId || global?.agentId || agents.find((item) => item.agentId)?.agentId || ''
+  return marked?.agentId || agents.find((item) => item.agentId)?.agentId || ''
 }
 
 export interface AgentItem {
@@ -39,13 +38,34 @@ export interface ModelItem {
   name: string
   providerId?: number
   providerName?: string
+  /** 是否支持图片 / 文件附件；不支持时前端要先拦住，别等服务端报错。 */
+  attachment?: boolean
 }
 
 interface Page<T> {
   list?: T[]
 }
 
-export function listAgents(): Promise<AgentItem[]> {
+/**
+ * 聊天可选的智能体 = 本机已安装的智能体（包）。
+ * 服务端不再下发全局智能体；提示词、工具、技能都从本机目录读，随请求带给服务端。
+ */
+export async function listAgents(): Promise<AgentItem[]> {
+  const home = await window.api?.loop?.listAgentHome?.()
+  const packages = Array.isArray(home?.packages) ? home.packages : []
+  return packages.map((pkg, index) => ({
+    id: index + 1,
+    agentId: pkg.id,
+    name: pkg.name || pkg.id,
+    description: pkg.description || '',
+    avatar: pkg.avatar || ''
+  }))
+}
+
+/**
+ * 服务端上的智能体（只剩给定时任务用的那部分）。普通用户看不到全局智能体，通常是空列表。
+ */
+export function listServerAgents(): Promise<AgentItem[]> {
   return request.get('/agents').then((data) => {
     const page = data as unknown as Page<Partial<AgentItem>> | Partial<AgentItem>[]
     const list = Array.isArray(page) ? page : page.list || []
@@ -100,6 +120,7 @@ export async function listModels(): Promise<ModelItem[]> {
       id: item.id,
       name: item.name,
       providerId: item.providerId,
-      providerName: item.providerName || undefined
+      providerName: item.providerName || undefined,
+      attachment: item.attachment
     }))
 }

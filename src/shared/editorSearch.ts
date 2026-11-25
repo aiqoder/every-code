@@ -168,10 +168,11 @@ export function inlineContexts(text: string, blocks: EditorContextBlock[]): stri
     const header = contextHeader(block)
     const at = body.indexOf(header)
     if (at < 0) continue
-    const after = body.slice(at + header.length)
-    // 引用后面直接跟着提问时补空行，避免代码围栏和文字粘在一行
-    const gap = after.length > 0 && !/^\s/.test(after) ? '\n\n' : ''
-    body = body.slice(0, at) + compileContextBlock(block) + gap + after
+    // 引用后面的文字必须另起空行：围栏代码块的结束符只能独占一行，
+    // 跟在 ``` 后面的文字（哪怕只隔了一个空格）都会被当成代码内容吞掉。
+    let after = body.slice(at + header.length).replace(/^[ \t]*/, '')
+    if (after && !after.startsWith('\n\n')) after = `\n\n${after.replace(/^\n+/, '')}`
+    body = body.slice(0, at) + compileContextBlock(block) + after
   }
   return body
 }

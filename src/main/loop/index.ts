@@ -14,6 +14,7 @@ import {
   setWorkspaceName
 } from './agent/workspace'
 import { listInventory } from './inventory'
+import { registerCapabilityIpc } from './capability/ipc'
 import {
   clearInstalledEnv,
   installPackageFile,
@@ -33,6 +34,7 @@ import { listExternalSkills, readExternalSkill } from './skill/external'
 
 export function registerLoop(): void {
   ipcMain.handle('loop:dispatch', async (_event, message: LoopMessage) => dispatch(message))
+  registerCapabilityIpc()
   registerHttpProxy()
   registerEditorIpc()
   registerGitIpc()

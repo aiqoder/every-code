@@ -1,3 +1,18 @@
+/**
+ * 包清单没有写 predefinedTools 时默认可用的内置工具，与服务端
+ * agentdef.DefaultPackagePredefinedTools 一致：全部内置编码工具，只排除 write_stdin。
+ */
+export const DEFAULT_PREDEFINED_TOOLS = [
+  'read',
+  'write',
+  'edit',
+  'rm',
+  'grep',
+  'find',
+  'shell_exec',
+  'webfetch'
+] as const
+
 /** 与 chengzi-agent-server pkg/clienthub/protocol 对齐的 WebSocket 帧。 */
 
 export interface CallMetadata {
@@ -105,6 +120,8 @@ export interface LoopPackage {
   systemPrompt: string
   maxSteps: number
   remoteId: number | null
+  /** store=智能体商店装的；local=本地 .cpk 导入的。商店页据此判断能不能检查更新。 */
+  source: 'store' | 'local'
   skills: LoopPackageSkill[]
   tools: LoopPackageTool[]
   /**

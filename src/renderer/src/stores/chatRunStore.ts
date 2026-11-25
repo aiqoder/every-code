@@ -1,7 +1,9 @@
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { ChatEvent, ChatToolResult } from '@/api/chat'
+import type { LocalAgentManifest } from '@shared/capability'
 import { startRun, stopRun, subscribeRunEvents, type RunFrame } from '@/api/runs'
+import type { ChatAttachmentInput } from '@/api/chat'
 import { getConversation } from '@/api/conversations'
 import { clientSocketOpened, retainClientSocket } from '@/lib/clientSocket'
 import { applyChatEvent, messagesToTimeline } from '@/views/chat/applyEvent'
@@ -31,6 +33,8 @@ export interface ChatRunInput {
   agentId: string
   /** 本轮使用的模型；客户端按会话记在本机，随请求带上去 */
   modelId?: number
+  /** 随本轮一起发的图片 / 文件 */
+  attachments?: ChatAttachmentInput[]
   toolResults?: ChatToolResult[]
   /** 定时任务手动运行会带着页面给的句柄进来 */
   controller?: AbortController
@@ -52,6 +56,8 @@ export interface QueuedChat {
   agentId: string
   /** 入队时选中的模型 */
   modelId?: number
+  /** 入队时带的附件 */
+  attachments?: ChatAttachmentInput[]
 }
 
 const EMPTY_QUEUE: QueuedChat[] = []
@@ -196,7 +202,8 @@ export const useChatRunStore = defineStore('chatRuns', () => {
       prompt: next.content,
       content: next.content,
       agentId: next.agentId,
-      modelId: next.modelId
+      modelId: next.modelId,
+      attachments: next.attachments
     })
   }
 
@@ -482,7 +489,19 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     )
 
     const items = [...itemsOf(id)]
-    if (input.prompt) items.push({ kind: 'user', id: nextId('user'), text: input.prompt })
+    if (input.prompt)
+      items.push({
+        kind: 'user',
+        id: nextId('user'),
+        text: input.prompt,
+        // 刚发出去时先拿 base64 当预览，等会话刷新后换成服务端地址。
+        attachments: (input.attachments || []).map((item) => ({
+          fileName: item.fileName,
+          mimeType: item.mimeType,
+          kind: item.mimeType.startsWith('image/') ? 'image' : 'file',
+          preview: `data:${item.mimeType};base64,${item.data}`
+        }))
+      })
     setItems(id, items)
 
     ch.localPending = true
@@ -499,12 +518,17 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     try {
       await clientSocketOpened()
       if (controller.signal.aborted) throw new DOMException('已停止', 'AbortError')
+      // 选了智能体：把本机这一份的提示词、工具、技能、连接器工具随请求带过去。
+      // 解析失败（包损坏、被卸载）不挡发送，由服务端按未知智能体报错。
+      const localAgent = input.agentId ? await resolveLocalAgent(input.agentId) : undefined
       const res = await startRun(id, {
         content: input.content,
         agentId: input.agentId,
         clientId: session.clientId,
         modelId: input.modelId,
-        toolResults: input.toolResults
+        attachments: input.attachments,
+        toolResults: input.toolResults,
+        localAgent
       })
       // 订阅帧通常先于响应到达；这里只兜底登记，避免把本机运行误判成远端。
       if (!ch.activeRunId) {
@@ -572,4 +596,15 @@ export const useChatRunStore = defineStore('chatRuns', () => {
 
 if (import.meta.hot) {
   import.meta.hot.accept(acceptHMRUpdate(useChatRunStore, import.meta.hot))
+}
+
+/** 取某个智能体的本机运行时清单；拿不到时返回 undefined，交给服务端报具体原因。 */
+async function resolveLocalAgent(agentId: string): Promise<LocalAgentManifest | undefined> {
+  const api = window.api?.capability
+  if (!api?.resolve) return undefined
+  try {
+    return await api.resolve(agentId)
+  } catch {
+    return undefined
+  }
 }

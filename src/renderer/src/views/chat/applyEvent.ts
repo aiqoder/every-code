@@ -6,7 +6,7 @@ import {
   questionFromAskArgs,
   questionFromEvent
 } from './askQuestion'
-import { nextId, type TimelineItem, type ToolTimelineItem } from './types'
+import { nextId, type TimelineAttachment, type TimelineItem, type ToolTimelineItem } from './types'
 
 interface ToolCallMeta {
   id?: string
@@ -21,7 +21,12 @@ export function messagesToTimeline(messages: ChatMessage[]): TimelineItem[] {
 
   for (const message of messages) {
     if (message.role === 'user') {
-      items.push({ kind: 'user', id: `m-${message.id}`, text: message.content })
+      items.push({
+        kind: 'user',
+        id: `m-${message.id}`,
+        text: message.content,
+        attachments: parseAttachments(message.metadata)
+      })
       continue
     }
     if (message.role === 'assistant') {
@@ -249,6 +254,17 @@ function ensureAssistant(items: TimelineItem[]): Extract<TimelineItem, { kind: '
   const created = { kind: 'assistant' as const, id: nextId('assistant'), text: '', reasoning: '' }
   items.push(created)
   return created
+}
+
+/** 用户消息 metadata 里的附件清单；解析失败就当没有。 */
+function parseAttachments(metadata?: string): TimelineAttachment[] {
+  if (!metadata?.trim()) return []
+  try {
+    const parsed = JSON.parse(metadata) as { attachments?: TimelineAttachment[] }
+    return Array.isArray(parsed.attachments) ? parsed.attachments : []
+  } catch {
+    return []
+  }
 }
 
 function parseToolCalls(metadata?: string): ToolCallMeta[] {

@@ -19,6 +19,7 @@ import {
   type MessageSegment
 } from '../messageChips'
 import type { SkillOption } from '../skillSlash'
+import { readApiBase, readApiKey } from '@/lib/sessionConfig'
 import { useSkillSlash } from '../useSkillSlash'
 
 const props = withDefaults(
@@ -29,9 +30,22 @@ const props = withDefaults(
     skillNames?: string[]
     /** 技能详情，编辑消息时「/」菜单靠它过滤展示 */
     skills?: SkillOption[]
+    /** 历史消息里的附件要靠它拼服务端地址 */
+    conversationId?: number
   }>(),
-  { skillNames: () => [], skills: () => [] }
+  { skillNames: () => [], skills: () => [], conversationId: undefined }
 )
+
+/** 附件地址：刚发送的用本地预览，历史消息走服务端接口（api_key 带在查询串上）。 */
+function attachmentSrc(index: number, messageId: string, preview?: string): string {
+  if (preview) return preview
+  const rawId = messageId.startsWith('m-') ? messageId.slice(2) : ''
+  if (!rawId || !props.conversationId) return ''
+  const key = readApiKey()
+  const base = readApiBase().replace(/\/+$/, '')
+  const path = `${base}/conversations/${props.conversationId}/attachments/${rawId}/${index}`
+  return key ? `${path}?api_key=${encodeURIComponent(key)}` : path
+}
 
 const emit = defineEmits<{
   answer: [payload: QuestionAnswerPayload]
@@ -421,6 +435,38 @@ function assistantStreaming(index: number): boolean {
               </div>
             </form>
             <div v-else class="group flex max-w-full flex-col items-end">
+              <div
+                v-if="row.item.attachments?.length"
+                class="mb-1.5 flex max-w-full flex-wrap justify-end gap-2"
+              >
+                <a
+                  v-for="(att, attIndex) in row.item.attachments"
+                  :key="`${att.fileName}-${attIndex}`"
+                  :href="attachmentSrc(attIndex, row.item.id, att.preview)"
+                  :download="att.kind === 'image' ? undefined : att.fileName"
+                  target="_blank"
+                  rel="noreferrer"
+                  class="block overflow-hidden rounded-xl border border-[var(--ec-border)] bg-[var(--ec-elevated)]"
+                  :title="att.fileName"
+                >
+                  <img
+                    v-if="att.kind === 'image'"
+                    :src="attachmentSrc(attIndex, row.item.id, att.preview)"
+                    :alt="att.fileName"
+                    class="max-h-60 max-w-60 object-cover"
+                  />
+                  <span
+                    v-else
+                    class="flex items-center gap-2 px-2.5 py-2 text-xs text-[var(--ec-fg)]"
+                  >
+                    <svg viewBox="0 0 16 16" class="h-4 w-4 shrink-0 text-[var(--ec-fg-muted)]" fill="none" aria-hidden="true">
+                      <path d="M3.5 2h6L12.5 5.6V14h-9V2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                      <path d="M9.2 2.2v3.6h3.4" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                    </svg>
+                    <span class="max-w-48 truncate">{{ att.fileName }}</span>
+                  </span>
+                </a>
+              </div>
               <div
                 class="max-w-full min-w-0 rounded-2xl bg-[var(--ec-accent)] px-4 py-3 text-sm leading-6 break-words whitespace-pre-wrap [overflow-wrap:anywhere] text-[var(--ec-on-accent)] select-text"
               >

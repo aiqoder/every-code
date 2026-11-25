@@ -34,8 +34,17 @@ export interface QuestionAnswerPayload {
   answers: QuestionAnswer[]
 }
 
+/** 用户消息带的附件。preview 是本机刚发时用的 data URL，历史消息按 file 让服务端出图。 */
+export interface TimelineAttachment {
+  fileName: string
+  mimeType: string
+  kind: string
+  file?: string
+  preview?: string
+}
+
 export type TimelineItem =
-  | { kind: 'user'; id: string; text: string }
+  | { kind: 'user'; id: string; text: string; attachments?: TimelineAttachment[] }
   | { kind: 'assistant'; id: string; text: string; reasoning: string }
   | {
       kind: 'tool'

@@ -167,13 +167,51 @@ function buildDecorations(view: EditorView): DecorationSet {
   return Decoration.set(ranges, true)
 }
 
+/** 胶囊集合的指纹：只比较「哪些胶囊、各自什么内容」，用来判断能不能原地映射装饰。 */
+function chipSignature(doc: Text): string {
+  return collectChips(doc)
+    .map((span) => `${span.kind}:${span.token}`)
+    .join('\u0001')
+}
+
+/** 整篇内容被一次性替换（比如回填草稿、清空输入框），装饰没法映射，必须重建。 */
+function wholeDocReplace(update: ViewUpdate): boolean {
+  const before = update.startState.doc.length
+  let hit = false
+  update.changes.iterChanges((fromA, toA) => {
+    if (fromA === 0 && toA === before) hit = true
+  })
+  return hit
+}
+
 const tokenPlugin = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet
+    signature: string
     constructor(v: EditorView) {
       this.decorations = buildDecorations(v)
+      this.signature = chipSignature(v.state.doc)
     }
     update(update: ViewUpdate): void {
+      // 输入法组合期间：拼音字母是临时内容，紧贴引用时会让 token 判成无效，
+      // 这时重算装饰会把胶囊闪回原始路径（还没选词就已经变了）。
+      // 组合中的插入都在光标处、不会动到胶囊本体，直接按位置映射、保持原样，选词落字后再重算。
+      if (update.view.composing) {
+        if (update.docChanged) this.decorations = this.decorations.map(update.changes)
+        return
+      }
+      const signature = chipSignature(update.state.doc)
+      // 胶囊增删改：只能重算
+      if (signature !== this.signature) {
+        this.decorations = buildDecorations(update.view)
+        this.signature = signature
+        return
+      }
+      // 只是别处敲字、胶囊位置变了：按位置映射，DOM 节点原地不动
+      if (update.docChanged && !wholeDocReplace(update)) {
+        this.decorations = this.decorations.map(update.changes)
+        if (!update.viewportChanged) return
+      }
       if (update.docChanged || update.viewportChanged) {
         this.decorations = buildDecorations(update.view)
       }

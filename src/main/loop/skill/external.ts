@@ -126,25 +126,32 @@ export function listExternalSkills(source: unknown): ExternalSkillEntry[] {
   return list
 }
 
-/** 递归收集技能目录里的文件，跳过超大文件与依赖目录。 */
-export function readExternalSkill(source: unknown, name: string): ExternalSkillRead {
+/**
+ * 找到某个外部技能的目录（Claude Code / OpenCode）。
+ * 列表里展示的是 SKILL.md 的 name，目录名可能和它不同，所以两种都试。
+ */
+export function resolveExternalSkillRoot(source: unknown, name: string): string {
   const kind = normalizeSource(source)
   const wanted = String(name || '').trim()
   if (!wanted || wanted.includes('/') || wanted.includes('\\') || wanted.includes('..')) {
     throw new Error('技能名无效')
   }
-  let root = sourceRoots(kind)
-    .map((dir) => join(dir, wanted))
-    .find((dir) => existsSync(join(dir, SKILL_FILE)))
-  if (!root) {
-    // 列表里展示的是 SKILL.md 的 name，目录名可能和它不同，按元信息名再找一次。
-    const hit = listExternalSkills(kind).find((item) => item.name === wanted)
-    if (hit) root = hit.path
-  }
+  const root =
+    sourceRoots(kind)
+      .map((dir) => join(dir, wanted))
+      .find((dir) => existsSync(join(dir, SKILL_FILE)) && statSync(dir).isDirectory()) ||
+    listExternalSkills(kind).find((item) => item.name === wanted)?.path
   if (!root)
     throw new Error(
       `在 ${kind === 'claude' ? 'Claude Code' : 'OpenCode'} 技能目录里没找到「${wanted}」`
     )
+  return root
+}
+
+/** 递归收集技能目录里的文件，跳过超大文件与依赖目录。 */
+export function readExternalSkill(source: unknown, name: string): ExternalSkillRead {
+  const kind = normalizeSource(source)
+  const root = resolveExternalSkillRoot(kind, name)
 
   const files: ExternalSkillFile[] = []
   const walk = (dir: string, rel: string): void => {

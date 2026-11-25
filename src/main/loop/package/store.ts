@@ -10,6 +10,8 @@ export interface PackageRecord {
   remoteId: number | null
   installedAt: string
   updatedAt: string
+  /** store=从智能体商店安装；local=本地导入的包。 */
+  source: 'store' | 'local'
 }
 
 /** 老索引里还带着 env 和 builtin，读一次就搬到 env 文件，之后索引里不再出现。 */
@@ -118,7 +120,8 @@ function readIndex(): IndexFile {
       version: item.version,
       remoteId: item.remoteId ?? null,
       installedAt: typeof item.installedAt === 'string' ? item.installedAt : '',
-      updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : ''
+      updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : '',
+      source: item.source === 'store' ? 'store' : 'local'
     }
     // 老索引里的 predefinedTools 直接丢弃：选装名单只由 manifest 声明。
     packages.push(record)

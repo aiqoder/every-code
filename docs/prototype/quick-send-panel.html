@@ -1,0 +1,2388 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Every Buddy · 快捷发送面板原型</title>
+    <style>
+      :root {
+        --canvas: #09090b;
+        --canvas-subtle: #141418;
+        --list: #0f0f12;
+        --rail: #08080a;
+        --border: rgba(255, 255, 255, 0.1);
+        --border-strong: rgba(255, 255, 255, 0.16);
+        --fg: #f4f4f5;
+        --muted: #a1a1aa;
+        --dim: #c4c4ce;
+        --accent: #6d8bff;
+        --accent-soft: rgba(109, 139, 255, 0.14);
+        --accent-hover: #8aa4ff;
+        --on-accent: #10131c;
+        --success: #3ddc97;
+        --danger: #ff6b86;
+        --attention: #ffc14d;
+        --field: #24242a;
+        --field-border: rgba(255, 255, 255, 0.34);
+        --hover: rgba(255, 255, 255, 0.06);
+        --hover-strong: rgba(255, 255, 255, 0.09);
+        --inset: rgba(255, 255, 255, 0.05);
+        --radius-sm: 8px;
+        --radius: 12px;
+        --radius-lg: 16px;
+        --shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+        --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+        --meta: 12px;
+        --body: 14px;
+        --title: 16px;
+      }
+      html[data-theme='light'] {
+        --canvas: #f5f5f7;
+        --canvas-subtle: #ffffff;
+        --list: #f7f7f8;
+        --rail: #ececee;
+        --border: rgba(17, 17, 19, 0.08);
+        --border-strong: rgba(17, 17, 19, 0.16);
+        --fg: #111113;
+        --muted: #6b6b76;
+        --dim: #9898a2;
+        --accent: #3557f5;
+        --accent-soft: rgba(53, 87, 245, 0.12);
+        --accent-hover: #2746e6;
+        --on-accent: #ffffff;
+        --success: #0a7a56;
+        --danger: #e11d48;
+        --attention: #b45309;
+        --field: #ffffff;
+        --field-border: rgba(17, 17, 19, 0.14);
+        --hover: rgba(17, 17, 19, 0.05);
+        --hover-strong: rgba(17, 17, 19, 0.08);
+        --inset: rgba(17, 17, 19, 0.04);
+        --shadow: 0 16px 40px rgba(17, 17, 19, 0.14);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        background: var(--canvas);
+        color: var(--fg);
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Segoe UI', 'Noto Sans',
+          Helvetica, Arial, sans-serif;
+        font-size: var(--body);
+        line-height: 1.45;
+        -webkit-font-smoothing: antialiased;
+        overflow: hidden;
+      }
+      button,
+      input,
+      textarea,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        border: none;
+        background: none;
+        cursor: pointer;
+      }
+      ::placeholder {
+        color: var(--dim);
+        opacity: 1;
+      }
+      ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: color-mix(in srgb, var(--fg) 16%, transparent);
+        border-radius: 8px;
+      }
+      ::-webkit-scrollbar-track {
+        background: transparent;
+      }
+
+      /* ================= 外壳 ================= */
+      .app {
+        display: flex;
+        height: 100%;
+        min-width: 0;
+      }
+      .rail {
+        width: 56px;
+        flex-shrink: 0;
+        background: var(--rail);
+        border-right: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        padding: 12px 0;
+      }
+      .rail-logo {
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        background: linear-gradient(140deg, var(--accent), #9b7bff);
+        display: grid;
+        place-items: center;
+        color: var(--on-accent);
+        font-weight: 700;
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .rail-btn {
+        width: 36px;
+        height: 36px;
+        border-radius: 9px;
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+      }
+      .rail-btn:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .rail-btn.active {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+
+      .sidebar {
+        width: 236px;
+        flex-shrink: 0;
+        background: var(--list);
+        border-right: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+      }
+      .sidebar-head {
+        padding: 14px 14px 10px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .sidebar-head strong {
+        font-size: 13px;
+        letter-spacing: 0.02em;
+      }
+      .side-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        margin: 1px 8px;
+        border-radius: 8px;
+        font-size: 13px;
+        color: var(--muted);
+        text-align: left;
+        width: calc(100% - 16px);
+      }
+      .side-item:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .side-item.active {
+        background: var(--hover-strong);
+        color: var(--fg);
+      }
+      .side-item span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        background: var(--canvas);
+      }
+      .topbar {
+        height: 46px;
+        flex-shrink: 0;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 16px;
+      }
+      .topbar-title {
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .topbar-sub {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .topbar-actions {
+        margin-left: auto;
+        display: flex;
+        gap: 4px;
+      }
+      .pill-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 28px;
+        padding: 0 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        color: var(--muted);
+        border: 1px solid transparent;
+      }
+      .pill-btn:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .pill-btn svg {
+        width: 14px;
+        height: 14px;
+      }
+
+      /* ================= 会话 ================= */
+      .timeline {
+        flex: 1;
+        overflow-y: auto;
+        padding: 26px 24px 8px;
+      }
+      .thread {
+        max-width: 768px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+      .msg-user {
+        align-self: flex-end;
+        max-width: 82%;
+        background: var(--inset);
+        border: 1px solid var(--border);
+        padding: 9px 14px;
+        border-radius: 14px 14px 4px 14px;
+        font-size: 13.5px;
+        color: var(--fg);
+      }
+      .msg-ai {
+        display: flex;
+        gap: 10px;
+        align-items: flex-start;
+      }
+      .ai-avatar {
+        width: 26px;
+        height: 26px;
+        border-radius: 8px;
+        flex-shrink: 0;
+        background: linear-gradient(140deg, var(--accent), #9b7bff);
+        display: grid;
+        place-items: center;
+        color: var(--on-accent);
+        font-size: 11px;
+        font-weight: 700;
+      }
+      .ai-body {
+        flex: 1;
+        min-width: 0;
+        font-size: 13.5px;
+        color: var(--fg);
+        line-height: 1.65;
+      }
+      .ai-body p {
+        margin: 0 0 8px;
+      }
+      .code-block {
+        margin: 6px 0 10px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--canvas-subtle);
+        overflow: hidden;
+        font-family: var(--mono);
+        font-size: 12.5px;
+      }
+      .code-block .cb-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 6px 10px;
+        border-bottom: 1px solid var(--border);
+        font-size: 11px;
+        color: var(--muted);
+        font-family: inherit;
+      }
+      .code-block .cb-body {
+        padding: 8px 12px;
+        color: var(--dim);
+        white-space: pre;
+        overflow-x: auto;
+      }
+
+      /* ================= 输入框 ================= */
+      .composer-area {
+        flex-shrink: 0;
+        padding: 6px 24px 18px;
+      }
+      .composer-shell {
+        position: relative;
+        max-width: 768px;
+        margin: 0 auto;
+      }
+      .composer-card {
+        border: 1px solid var(--field-border);
+        background: var(--field);
+        border-radius: var(--radius-lg);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+        padding: 4px 10px 6px;
+        transition: border-color 0.15s ease;
+      }
+      .composer-card:focus-within {
+        border-color: var(--accent);
+      }
+      .composer-input {
+        width: 100%;
+        border: none;
+        outline: none;
+        background: transparent;
+        resize: none;
+        min-height: 44px;
+        max-height: 150px;
+        padding: 6px 4px;
+        line-height: 1.5;
+        font-size: 13.5px;
+      }
+      .composer-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        margin-top: 2px;
+      }
+      .select-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 28px;
+        padding: 0 8px;
+        border-radius: 8px;
+        font-size: 12px;
+        color: var(--muted);
+        max-width: 190px;
+      }
+      .select-chip:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .select-chip .label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .select-chip svg {
+        width: 12px;
+        height: 12px;
+        opacity: 0.8;
+      }
+      .icon-btn {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+      }
+      .icon-btn:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .icon-btn svg {
+        width: 18px;
+        height: 18px;
+      }
+
+      /* 快捷发送入口：图标按钮，和附件按钮同一档尺寸 */
+      .quick-trigger {
+        display: inline-grid;
+        place-items: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        color: var(--muted);
+        border: 1px solid transparent;
+      }
+      .quick-trigger:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .quick-trigger.open {
+        background: var(--accent-soft);
+        border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+        color: var(--accent);
+      }
+      .quick-trigger svg {
+        width: 17px;
+        height: 17px;
+      }
+      .spacer {
+        flex: 1;
+      }
+      .send-btn {
+        width: 32px;
+        height: 32px;
+        border-radius: 999px;
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+      }
+      .send-btn.on {
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+      .send-btn.on:hover {
+        background: var(--accent-hover);
+      }
+      .send-btn.off {
+        background: color-mix(in srgb, var(--fg) 12%, transparent);
+        color: var(--muted);
+        cursor: default;
+      }
+      .send-btn svg {
+        width: 16px;
+        height: 16px;
+      }
+
+      /* ================= 快捷发送面板 ================= */
+      .quick-panel {
+        position: absolute;
+        left: 0;
+        bottom: calc(100% + 10px);
+        width: min(588px, 100%);
+        max-height: min(66vh, 496px);
+        display: flex;
+        flex-direction: column;
+        background: var(--canvas-subtle);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-lg);
+        box-shadow: var(--shadow);
+        overflow: hidden;
+        transform-origin: bottom left;
+        animation: panel-in 0.14s ease-out;
+        z-index: 40;
+      }
+      @keyframes panel-in {
+        from {
+          opacity: 0;
+          transform: translateY(6px) scale(0.985);
+        }
+      }
+      .qp-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 12px 12px 8px 14px;
+      }
+      .qp-title {
+        font-size: 13px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .qp-count {
+        font-size: 11px;
+        font-weight: 400;
+        color: var(--muted);
+        background: var(--inset);
+        border-radius: 999px;
+        padding: 1px 6px;
+      }
+      .qp-head-actions {
+        margin-left: auto;
+        display: flex;
+        gap: 2px;
+      }
+      .qp-head-actions .icon-btn {
+        width: 26px;
+        height: 26px;
+      }
+      .qp-head-actions svg {
+        width: 15px;
+        height: 15px;
+      }
+
+      .qp-search {
+        margin: 10px 12px 8px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 32px;
+        padding: 0 9px;
+        border-radius: var(--radius-sm);
+        background: var(--inset);
+        border: 1px solid var(--border);
+      }
+      .qp-search:focus-within {
+        border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+        background: color-mix(in srgb, var(--accent) 6%, var(--inset));
+      }
+      .qp-search svg {
+        width: 14px;
+        height: 14px;
+        color: var(--muted);
+        flex-shrink: 0;
+      }
+      .qp-search input {
+        flex: 1;
+        min-width: 0;
+        border: none;
+        outline: none;
+        background: transparent;
+        font-size: 12.5px;
+      }
+      .qp-search .clear {
+        width: 18px;
+        height: 18px;
+        border-radius: 999px;
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+      }
+      .qp-search .clear:hover {
+        background: var(--hover-strong);
+        color: var(--fg);
+      }
+      .qp-search .clear svg {
+        width: 11px;
+        height: 11px;
+      }
+
+      /* 左侧分类栏 + 右侧话术列表 */
+      .qp-body {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+      }
+      .qp-cats {
+        width: 132px;
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        border-right: 1px solid var(--border);
+        background: color-mix(in srgb, var(--fg) 2%, transparent);
+      }
+      .qp-cats-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 8px 4px 12px;
+        font-size: 11px;
+        letter-spacing: 0.02em;
+        color: var(--muted);
+      }
+      .cat-add {
+        margin-left: auto;
+        width: 22px;
+        height: 22px;
+        border-radius: 6px;
+        display: grid;
+        place-items: center;
+        color: var(--accent);
+      }
+      .cat-add:hover {
+        background: var(--accent-soft);
+      }
+      .cat-add svg {
+        display: block;
+        width: 12px;
+        height: 12px;
+      }
+      .qp-cats-list {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 0 6px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+      .cat-item {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        width: 100%;
+        height: 30px;
+        padding: 0 7px;
+        border-radius: 7px;
+        font-size: 12px;
+        color: var(--muted);
+        text-align: left;
+        flex-shrink: 0;
+      }
+      .cat-item:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .cat-item.active {
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 500;
+      }
+      .cat-item .name {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cat-item .num {
+        font-size: 10.5px;
+        opacity: 0.72;
+      }
+      .qp-main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .qp-note {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 9px 14px 4px;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      .qp-note b {
+        color: var(--fg);
+        font-weight: 600;
+      }
+
+      .qp-list {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 2px 8px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .qs-item {
+        position: relative;
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        padding: 9px 10px 9px 11px;
+        border-radius: 10px;
+        border: 1px solid transparent;
+        cursor: pointer;
+        transition:
+          background 0.12s ease,
+          border-color 0.12s ease;
+        text-align: left;
+        width: 100%;
+      }
+      .qs-item:hover {
+        background: var(--hover);
+        border-color: var(--border);
+      }
+      .qs-item .marker {
+        width: 3px;
+        border-radius: 3px;
+        align-self: stretch;
+        background: color-mix(in srgb, var(--accent) 45%, transparent);
+        flex-shrink: 0;
+        opacity: 0;
+        transition: opacity 0.12s ease;
+      }
+      .qs-item:hover .marker {
+        opacity: 1;
+      }
+      .qs-body {
+        flex: 1;
+        min-width: 0;
+      }
+      .qs-text {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.55;
+        color: var(--fg);
+        white-space: pre-wrap;
+        word-break: break-word;
+        display: -webkit-box;
+        -webkit-line-clamp: 3;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+      .qs-meta {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 4px;
+      }
+      .qs-cat {
+        font-size: 10.5px;
+        color: var(--muted);
+        background: var(--inset);
+        border-radius: 999px;
+        padding: 1px 6px;
+      }
+      .qs-actions {
+        display: flex;
+        gap: 2px;
+        opacity: 0;
+        flex-shrink: 0;
+      }
+      .qs-item:hover .qs-actions,
+      .qs-item:focus-within .qs-actions {
+        opacity: 1;
+      }
+      .qs-actions button {
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+      }
+      .qs-actions button:hover {
+        background: var(--hover-strong);
+        color: var(--fg);
+      }
+      .qs-actions button.danger:hover {
+        background: color-mix(in srgb, var(--danger) 16%, transparent);
+        color: var(--danger);
+      }
+      .qs-actions svg {
+        width: 14px;
+        height: 14px;
+      }
+
+      .qs-confirm {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 10px 8px 12px;
+        border-radius: 10px;
+        border: 1px solid color-mix(in srgb, var(--danger) 34%, transparent);
+        background: color-mix(in srgb, var(--danger) 8%, transparent);
+      }
+      .qs-confirm .text {
+        flex: 1;
+        min-width: 0;
+        font-size: 12px;
+        color: var(--fg);
+      }
+      .qs-confirm .text span {
+        color: var(--muted);
+      }
+      .btn-danger {
+        height: 26px;
+        padding: 0 10px;
+        border-radius: 7px;
+        font-size: 12px;
+        background: var(--danger);
+        color: #fff;
+      }
+      .btn-quiet {
+        height: 26px;
+        padding: 0 10px;
+        border-radius: 7px;
+        font-size: 12px;
+        color: var(--muted);
+        border: 1px solid var(--border);
+      }
+      .btn-quiet:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+
+      .qp-empty {
+        padding: 32px 16px 36px;
+        text-align: center;
+        color: var(--muted);
+      }
+      .qp-empty .icon {
+        width: 38px;
+        height: 38px;
+        margin: 0 auto 10px;
+        border-radius: 10px;
+        display: grid;
+        place-items: center;
+        background: var(--inset);
+        color: var(--muted);
+      }
+      .qp-empty .icon svg {
+        width: 20px;
+        height: 20px;
+      }
+      .qp-empty p {
+        margin: 0 0 4px;
+        font-size: 12.5px;
+        color: var(--fg);
+      }
+      .qp-empty small {
+        font-size: 11.5px;
+        line-height: 1.6;
+        display: block;
+      }
+      .qp-empty button {
+        margin-top: 12px;
+        height: 28px;
+        padding: 0 12px;
+        border-radius: 8px;
+        font-size: 12px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+      }
+
+      .qp-foot {
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border-top: 1px solid var(--border);
+        background: color-mix(in srgb, var(--fg) 2%, transparent);
+      }
+      .foot-hint {
+        margin-left: auto;
+        font-size: 10.5px;
+        color: var(--muted);
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .foot-hint kbd {
+        font-family: inherit;
+        font-size: 10px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 0 3px;
+        color: var(--dim);
+      }
+      .add-item-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 28px;
+        padding: 0 10px;
+        border-radius: 8px;
+        font-size: 12px;
+        color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 10%, transparent);
+        border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+      }
+      .add-item-btn:hover {
+        background: color-mix(in srgb, var(--accent) 18%, transparent);
+      }
+      .add-item-btn svg {
+        width: 13px;
+        height: 13px;
+      }
+
+      /* ================= 弹窗 ================= */
+      .overlay {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.5);
+        display: none;
+        place-items: center;
+        z-index: 80;
+      }
+      .overlay.open {
+        display: grid;
+      }
+      .dialog {
+        width: 440px;
+        max-width: calc(100vw - 48px);
+        background: var(--canvas-subtle);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-lg);
+        box-shadow: var(--shadow);
+        overflow: hidden;
+        animation: panel-in 0.14s ease-out;
+      }
+      .dialog.manage {
+        width: 470px;
+      }
+      .dlg-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 14px 16px 10px;
+      }
+      .dlg-head h3 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .dlg-head .sub {
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      .dlg-head .close {
+        margin-left: auto;
+        width: 26px;
+        height: 26px;
+        border-radius: 7px;
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+      }
+      .dlg-head .close:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .dlg-head .close svg {
+        width: 14px;
+        height: 14px;
+      }
+      .dlg-body {
+        padding: 2px 16px 4px;
+      }
+      .field {
+        margin-bottom: 12px;
+      }
+      .field label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        color: var(--muted);
+        margin-bottom: 6px;
+      }
+      .field .counter {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .field select,
+      .field input,
+      .field textarea {
+        width: 100%;
+        border: 1px solid var(--border);
+        background: var(--inset);
+        border-radius: var(--radius-sm);
+        padding: 7px 9px;
+        font-size: 13px;
+        outline: none;
+      }
+      .field select:focus,
+      .field input:focus,
+      .field textarea:focus {
+        border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+        background: color-mix(in srgb, var(--accent) 5%, var(--inset));
+      }
+      .field textarea {
+        resize: vertical;
+        min-height: 108px;
+        line-height: 1.55;
+      }
+      .field-hint {
+        margin: 5px 0 0;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .dlg-foot {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 16px 14px;
+      }
+      .btn-primary {
+        height: 30px;
+        padding: 0 14px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+      .btn-primary:hover {
+        background: var(--accent-hover);
+      }
+      .btn-primary:disabled {
+        background: color-mix(in srgb, var(--fg) 12%, transparent);
+        color: var(--muted);
+        cursor: default;
+      }
+      .dlg-foot .spacer {
+        flex: 1;
+      }
+
+      /* 分类管理 */
+      .cat-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 8px;
+        border-radius: 8px;
+      }
+      .cat-row:hover {
+        background: var(--hover);
+      }
+      .cat-row .name {
+        flex: 1;
+        min-width: 0;
+        font-size: 13px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        overflow: hidden;
+      }
+      .cat-row .name span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .badge-default {
+        font-size: 10px;
+        color: var(--accent);
+        border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+        background: var(--accent-soft);
+        border-radius: 999px;
+        padding: 0 5px;
+        flex-shrink: 0;
+      }
+      .cat-row .count {
+        font-size: 11px;
+        color: var(--muted);
+        flex-shrink: 0;
+      }
+      .cat-row .ops {
+        display: flex;
+        gap: 2px;
+        opacity: 0.6;
+        transition: opacity 0.12s ease;
+      }
+      .cat-row:hover .ops {
+        opacity: 1;
+      }
+      .cat-row .ops button {
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+      }
+      .cat-row .ops button:hover {
+        background: var(--hover-strong);
+        color: var(--fg);
+      }
+      .cat-row .ops button.danger:hover {
+        background: color-mix(in srgb, var(--danger) 16%, transparent);
+        color: var(--danger);
+      }
+      .cat-row .ops svg {
+        width: 14px;
+        height: 14px;
+      }
+      .cat-rename {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: 1;
+        min-width: 0;
+      }
+      .cat-rename input {
+        flex: 1;
+        min-width: 0;
+        height: 28px;
+        border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+        background: var(--inset);
+        border-radius: 7px;
+        padding: 0 8px;
+        font-size: 12.5px;
+        outline: none;
+      }
+      .mini-btn {
+        height: 26px;
+        padding: 0 8px;
+        border-radius: 6px;
+        font-size: 11.5px;
+        color: var(--muted);
+        border: 1px solid var(--border);
+        flex-shrink: 0;
+      }
+      .mini-btn:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .cat-new {
+        display: flex;
+        gap: 6px;
+        padding: 10px 8px 2px;
+        border-top: 1px dashed var(--border);
+        margin-top: 8px;
+      }
+      .cat-new input {
+        flex: 1;
+        height: 30px;
+        border: 1px solid var(--border);
+        background: var(--inset);
+        border-radius: 7px;
+        padding: 0 9px;
+        font-size: 12.5px;
+        outline: none;
+      }
+      .cat-new input:focus {
+        border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+      }
+      .manage-tip {
+        padding: 10px 8px 0;
+        font-size: 11px;
+        color: var(--muted);
+        line-height: 1.6;
+      }
+      .cat-scroll {
+        max-height: 260px;
+        overflow-y: auto;
+      }
+
+      /* ================= Toast ================= */
+      .toast {
+        position: fixed;
+        left: 50%;
+        top: 60px;
+        transform: translate(-50%, -10px);
+        background: color-mix(in srgb, var(--fg) 92%, transparent);
+        color: var(--canvas);
+        font-size: 12.5px;
+        padding: 8px 14px;
+        border-radius: 999px;
+        box-shadow: 0 8px 26px rgba(0, 0, 0, 0.32);
+        opacity: 0;
+        pointer-events: none;
+        transition: all 0.18s ease;
+        z-index: 200;
+      }
+      .toast.show {
+        opacity: 1;
+        transform: translate(-50%, 0);
+      }
+
+      /* 窗口较窄时收起会话列表，保证输入区和面板完整 */
+      @media (max-width: 900px) {
+        .sidebar {
+          display: none;
+        }
+      }
+
+      /* ================= 设计说明抽屉 ================= */
+      .docs {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: 340px;
+        background: var(--canvas-subtle);
+        border-left: 1px solid var(--border-strong);
+        box-shadow: -16px 0 48px rgba(0, 0, 0, 0.28);
+        transform: translateX(100%);
+        transition: transform 0.22s ease;
+        z-index: 90;
+        display: flex;
+        flex-direction: column;
+      }
+      .docs.open {
+        transform: translateX(0);
+      }
+      .docs-head {
+        display: flex;
+        align-items: center;
+        padding: 14px 16px;
+        border-bottom: 1px solid var(--border);
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .docs-head .close {
+        margin-left: auto;
+        width: 26px;
+        height: 26px;
+        border-radius: 7px;
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+      }
+      .docs-head .close:hover {
+        background: var(--hover);
+      }
+      .docs-body {
+        flex: 1;
+        overflow-y: auto;
+        padding: 14px 16px 24px;
+        font-size: 12.5px;
+        line-height: 1.72;
+      }
+      .docs-body h4 {
+        margin: 16px 0 6px;
+        font-size: 12px;
+        color: var(--accent);
+        letter-spacing: 0.02em;
+      }
+      .docs-body h4:first-child {
+        margin-top: 0;
+      }
+      .docs-body p {
+        margin: 0 0 8px;
+        color: var(--dim);
+      }
+      .docs-body ul {
+        margin: 0;
+        padding-left: 18px;
+        color: var(--dim);
+      }
+      .docs-body li {
+        margin-bottom: 4px;
+      }
+      .docs-body code {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        background: var(--inset);
+        border-radius: 4px;
+        padding: 1px 4px;
+        color: var(--fg);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app" id="app">
+      <!-- 图标栏 -->
+      <aside class="rail">
+        <div class="rail-logo">EB</div>
+        <button class="rail-btn active" title="对话">
+          <svg viewBox="0 0 20 20" fill="none" width="18" height="18">
+            <path
+              d="M4 5.5h12v8H9.2L6 16.2v-2.7H4v-8Z"
+              stroke="currentColor"
+              stroke-width="1.4"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
+        <button class="rail-btn" title="任务">
+          <svg viewBox="0 0 20 20" fill="none" width="18" height="18">
+            <path d="M4.5 5.5h11M4.5 10h11M4.5 14.5h6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button class="rail-btn" title="文件">
+          <svg viewBox="0 0 20 20" fill="none" width="18" height="18">
+            <path d="M3.5 5.5h5l1.6 1.8h6.4v7.4H3.5v-9.2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+          </svg>
+        </button>
+        <button class="rail-btn" title="设置" style="margin-top: auto">
+          <svg viewBox="0 0 20 20" fill="none" width="18" height="18">
+            <circle cx="10" cy="10" r="2.6" stroke="currentColor" stroke-width="1.4" />
+            <path
+              d="M10 3.2v1.9M10 14.9v1.9M3.2 10h1.9M14.9 10h1.9M5.2 5.2l1.4 1.4M13.4 13.4l1.4 1.4M14.8 5.2l-1.4 1.4M6.6 13.4l-1.4 1.4"
+              stroke="currentColor"
+              stroke-width="1.2"
+              stroke-linecap="round"
+            />
+          </svg>
+        </button>
+      </aside>
+
+      <!-- 会话列表 -->
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <strong>every-code</strong>
+          <span class="icon-btn" style="width: 22px; height: 22px">
+            <svg viewBox="0 0 16 16" fill="none" width="15" height="15">
+              <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </span>
+        </div>
+        <button class="side-item active"><span>快捷发送面板原型</span></button>
+        <button class="side-item"><span>Git 面板重构</span></button>
+        <button class="side-item"><span>终端集成 node-pty</span></button>
+        <button class="side-item"><span>记忆系统调研</span></button>
+      </aside>
+
+      <!-- 主区域 -->
+      <main class="main">
+        <header class="topbar">
+          <div class="topbar-title">快捷发送面板原型</div>
+          <div class="topbar-sub">本地草稿 · every-code</div>
+          <div class="topbar-actions">
+            <button class="pill-btn" id="btnTheme" title="切换明暗主题">
+              <svg viewBox="0 0 16 16" fill="none">
+                <path d="M9.6 2.4a5.4 5.4 0 1 0 4 8.6A6 6 0 0 1 9.6 2.4Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+              </svg>
+              主题
+            </button>
+            <button class="pill-btn" id="btnDocs" title="查看设计说明">
+              <svg viewBox="0 0 16 16" fill="none">
+                <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.3" />
+                <path d="M8 7.2v4M8 4.9v.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              </svg>
+              设计说明
+            </button>
+          </div>
+        </header>
+
+        <div class="timeline">
+          <div class="thread">
+            <div class="msg-user">帮我看下 composer 这块，我想在输入框下面加个快捷发送入口。</div>
+            <div class="msg-ai">
+              <div class="ai-avatar">EB</div>
+              <div class="ai-body">
+                <p>可以。入口放在工具栏左侧、附件按钮右边最顺手：</p>
+                <div class="code-block">
+                  <div class="cb-head"><span>ChatComposer.vue</span><span>工具栏</span></div>
+                  <div class="cb-body">[ 智能体 ▾ ] [ 📎 ] [ ⚡ ]      [ 模型 ▾ ] [ ↑ ]</div>
+                </div>
+                <p>点击后在输入框上方弹出面板，点一条话术就直接作为消息发出，不用先填进输入框，输入框里的草稿也不会被打断。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="composer-area">
+          <div class="composer-shell">
+            <!-- 快捷发送面板 -->
+            <div class="quick-panel" id="quickPanel" style="display: none">
+              <div class="qp-head">
+                <div class="qp-title">快捷发送 <span class="qp-count" id="qpCount">0</span></div>
+                <div class="qp-head-actions">
+                  <button class="icon-btn" id="btnManageCats" title="管理分类">
+                    <svg viewBox="0 0 16 16" fill="none">
+                      <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                      <circle cx="6" cy="4.5" r="1.5" stroke="currentColor" stroke-width="1.2" />
+                      <circle cx="10" cy="8" r="1.5" stroke="currentColor" stroke-width="1.2" />
+                      <circle cx="7" cy="11.5" r="1.5" stroke="currentColor" stroke-width="1.2" />
+                    </svg>
+                  </button>
+                  <button class="icon-btn" id="btnClosePanel" title="关闭（Esc）">
+                    <svg viewBox="0 0 16 16" fill="none">
+                      <path d="m4.5 4.5 7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="qp-search">
+                <svg viewBox="0 0 16 16" fill="none">
+                  <circle cx="7" cy="7" r="4.3" stroke="currentColor" stroke-width="1.3" />
+                  <path d="m10.2 10.2 3 3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+                </svg>
+                <input id="qpSearch" type="text" placeholder="搜索快捷语（跨分类）" spellcheck="false" />
+                <button class="clear" id="btnClearSearch" title="清空搜索" style="display: none">
+                  <svg viewBox="0 0 16 16" fill="none">
+                    <path d="m4.5 4.5 7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                </button>
+              </div>
+
+              <div class="qp-body">
+                <aside class="qp-cats">
+                  <div class="qp-cats-head">
+                    分类
+                    <button class="cat-add" id="tabAddCat" title="新建分类">
+                      <svg viewBox="0 0 16 16" fill="none">
+                        <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                      </svg>
+                    </button>
+                  </div>
+                  <div class="qp-cats-list" id="qpTabs"></div>
+                </aside>
+                <section class="qp-main">
+                  <div class="qp-note" id="qpNote" style="display: none"></div>
+                  <div class="qp-list" id="qpList"></div>
+                </section>
+              </div>
+
+              <div class="qp-foot">
+                <button class="add-item-btn" id="btnAddItem">
+                  <svg viewBox="0 0 16 16" fill="none">
+                    <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  新建快捷语
+                </button>
+                <div class="foot-hint">
+                  <svg viewBox="0 0 16 16" fill="none" width="11" height="11">
+                    <path d="M8 2.4v2M8 11.6v2M2.4 8h2M11.6 8h2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+                    <rect x="5.4" y="5.4" width="5.2" height="5.2" rx="1.4" stroke="currentColor" stroke-width="1.2" />
+                  </svg>
+                  仅存本地 · 点击即发送
+                </div>
+              </div>
+            </div>
+
+            <!-- 输入框 -->
+            <form class="composer-card" id="composerForm">
+              <textarea
+                class="composer-input"
+                id="composerInput"
+                rows="2"
+                placeholder="想干什么就告诉我？输入 / 打开快捷功能或选技能"
+                spellcheck="false"
+              ></textarea>
+              <div class="composer-toolbar">
+                <button type="button" class="select-chip" title="选择智能体">
+                  <span class="label">Every Buddy（默认）</span>
+                  <svg viewBox="0 0 16 16" fill="none">
+                    <path d="m4.5 6.5 3.5 3.5 3.5-3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+                  </svg>
+                </button>
+                <button type="button" class="icon-btn" title="添加图片或文件">
+                  <svg viewBox="0 0 16 16" fill="none">
+                    <path
+                      d="M10.6 7.2 6.4 11.4a2.5 2.5 0 0 1-3.5-3.5l5-5a1.8 1.8 0 0 1 2.5 2.5l-5 5a.9.9 0 0 1-1.3-1.3l4.3-4.3"
+                      stroke="currentColor"
+                      stroke-width="1.3"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                </button>
+                <button type="button" class="quick-trigger" id="btnQuick" title="快捷发送" aria-label="快捷发送">
+                  <svg viewBox="0 0 16 16" fill="none">
+                    <path d="M8.6 1.8 4 9.1h3.3L7.2 14.2l4.7-7.4H8.6l0-5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                  </svg>
+                </button>
+                <span class="spacer"></span>
+                <button type="button" class="select-chip" title="选择模型">
+                  <span class="label">Doubao / Seed</span>
+                  <svg viewBox="0 0 16 16" fill="none">
+                    <path d="m4.5 6.5 3.5 3.5 3.5-3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+                  </svg>
+                </button>
+                <button type="submit" class="send-btn off" id="btnSend" title="先输入内容再发送">
+                  <svg viewBox="0 0 16 16" fill="none">
+                    <path
+                      d="M8 12.5V3.5M8 3.5 4.5 7M8 3.5 11.5 7"
+                      stroke="currentColor"
+                      stroke-width="1.6"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- 新建 / 编辑快捷语 -->
+    <div class="overlay" id="dlgItem">
+      <div class="dialog" role="dialog" aria-modal="true">
+        <div class="dlg-head">
+          <h3 id="dlgItemTitle">新建快捷语</h3>
+          <span class="sub">发送时按原样保留换行</span>
+          <button class="close" data-close="dlgItem" title="关闭">
+            <svg viewBox="0 0 16 16" fill="none">
+              <path d="m4.5 4.5 7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+        <div class="dlg-body">
+          <div class="field">
+            <label for="itemCat">分类</label>
+            <select id="itemCat"></select>
+          </div>
+          <div class="field">
+            <label for="itemText">
+              <span>话术内容</span>
+              <span class="counter" id="itemCounter">0 / 2000</span>
+            </label>
+            <textarea id="itemText" placeholder="例如：帮我实现一个新功能：&#10;1. …&#10;验收标准：…"></textarea>
+            <p class="field-hint">多行内容按原样发送；留空不保存。</p>
+          </div>
+        </div>
+        <div class="dlg-foot">
+          <span class="spacer"></span>
+          <button class="btn-quiet" data-close="dlgItem" style="height: 30px; padding: 0 14px; font-size: 12.5px">取消</button>
+          <button class="btn-primary" id="btnSaveItem" disabled>保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 分类管理 -->
+    <div class="overlay" id="dlgCats">
+      <div class="dialog manage" role="dialog" aria-modal="true">
+        <div class="dlg-head">
+          <h3>管理分类</h3>
+          <span class="sub" id="catTotal"></span>
+          <button class="close" data-close="dlgCats" title="关闭">
+            <svg viewBox="0 0 16 16" fill="none">
+              <path d="m4.5 4.5 7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+        <div class="dlg-body">
+          <div class="cat-scroll" id="catList"></div>
+          <div class="cat-new">
+            <input id="newCatName" type="text" maxlength="12" placeholder="新分类名称，最多 12 字" />
+            <button class="btn-primary" id="btnAddCat" style="height: 30px">新建分类</button>
+          </div>
+          <div class="manage-tip">
+            「默认分类」用于新建快捷语时的默认归属，不能删除；删除分类时，其中的快捷语会一并删除（会先确认）。
+          </div>
+        </div>
+        <div class="dlg-foot">
+          <span class="spacer"></span>
+          <button class="btn-quiet" data-close="dlgCats" style="height: 30px; padding: 0 14px; font-size: 12.5px">完成</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast -->
+    <div class="toast" id="toast"></div>
+
+    <!-- 设计说明 -->
+    <aside class="docs" id="docs">
+      <div class="docs-head">
+        原型说明
+        <button class="close" id="btnDocsClose" title="关闭">
+          <svg viewBox="0 0 16 16" fill="none" width="14" height="14">
+            <path d="m4.5 4.5 7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+      <div class="docs-body">
+        <h4>入口</h4>
+        <p>输入框下方工具栏、附件按钮右侧加一个纯图标按钮（⚡），28×28 与附件按钮同档，悬停给 tooltip「快捷发送」，不占工具栏横向空间。</p>
+
+        <h4>面板</h4>
+        <ul>
+          <li>从按钮上方弹出，宽度 588px、最高约 66vh，分类栏和列表各自内部滚动。</li>
+          <li>头部：标题 + 总条数 + 管理分类入口 + 关闭。</li>
+          <li>搜索框跨分类搜索；命中时列表上方给一行「全部分类 · N 条」提示。</li>
+          <li>分类在面板左侧纵向排列（宽 132px），每项显示名称 + 条数；分类多时栏内滚动，标题右侧「＋」新建分类。</li>
+          <li>点卡片 = 直接把这条话术作为消息发送，发完关闭面板；不经过输入框，已有草稿保持不动。</li>
+          <li>卡片 hover 才露出编辑/删除；删除在行内二次确认，不弹窗。</li>
+        </ul>
+
+        <h4>新建 / 编辑</h4>
+        <ul>
+          <li>弹窗内只有两项：分类（下拉）+ 话术内容（多行 textarea）。</li>
+          <li>内容为空时保存按钮禁用；<code>⌘/Ctrl+Enter</code> 也能保存。</li>
+          <li>编辑时分类可改；分类下拉直接复用当前分类列表。</li>
+        </ul>
+
+        <h4>分类规则</h4>
+        <ul>
+          <li>默认分类 <code>c-default</code> 恒存在、不可删除、不可重命名。</li>
+          <li>分类名 1–12 字，同名校验；删除分类会连带删除其下话术（确认弹窗里说明条数）。</li>
+          <li>分类为空时列表给空状态，并给「在该分类下新建」的快捷按钮。</li>
+        </ul>
+
+        <h4>数据与存储</h4>
+        <p>纯本地，走 <code>localStorage</code> 的 <code>everybuddy.quickSend.v1</code>；后续如需跨设备同步再改成 electron-store 或本地 sqlite 表，结构不变。</p>
+        <ul>
+          <li><code>categories: [{ id, name, isDefault }]</code></li>
+          <li><code>items: [{ id, categoryId, text, createdAt, updatedAt }]</code></li>
+          <li>写入统一 <code>save()</code>，解析失败回退种子数据，不让面板打不开。</li>
+        </ul>
+
+        <h4>边界与交互</h4>
+        <ul>
+          <li><code>Esc</code> 关面板/关弹窗；<code>Alt+Q</code> 开关面板。</li>
+          <li>点面板外自动收起；输入框聚焦时不自动收起，保持连续操作。</li>
+          <li>点击卡片立即发送并关闭面板；输入框草稿不受影响，可接着输入下一条。</li>
+          <li>发送后面板关闭，字号、分类、搜索之外的 UI 状态保持不变。</li>
+        </ul>
+      </div>
+    </aside>
+
+    <script>
+      /* ========== 数据层 ========== */
+      const STORE_KEY = 'everybuddy.quickSend.v1'
+      const DEFAULT_CAT = 'c-default'
+
+      function uid(prefix) {
+        return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+      }
+
+      function seedData() {
+        return {
+          version: 1,
+          categories: [
+            { id: DEFAULT_CAT, name: '默认分类', isDefault: true },
+            { id: 'c-req', name: '需求描述' },
+            { id: 'c-review', name: '代码审查' },
+            { id: 'c-debug', name: '调试排查' },
+            { id: 'c-doc', name: '提交与文档' }
+          ],
+          items: [
+            {
+              id: 'i-1',
+              categoryId: DEFAULT_CAT,
+              text: '继续执行下一步',
+              createdAt: 1,
+              updatedAt: 1
+            },
+            {
+              id: 'i-2',
+              categoryId: DEFAULT_CAT,
+              text: '先别改代码，把影响面和风险点列出来',
+              createdAt: 2,
+              updatedAt: 2
+            },
+            {
+              id: 'i-3',
+              categoryId: 'c-req',
+              text: '帮我实现一个新功能：\n1. \n2. \n验收标准：',
+              createdAt: 3,
+              updatedAt: 3
+            },
+            {
+              id: 'i-4',
+              categoryId: 'c-req',
+              text: '帮我把它拆成可执行的任务清单，标注顺序和依赖',
+              createdAt: 4,
+              updatedAt: 4
+            },
+            {
+              id: 'i-5',
+              categoryId: 'c-review',
+              text: '审查当前未提交的改动，重点看边界条件、错误处理和命名',
+              createdAt: 5,
+              updatedAt: 5
+            },
+            {
+              id: 'i-6',
+              categoryId: 'c-review',
+              text: '这段代码有没有性能或并发问题？给出具体行号和改法',
+              createdAt: 6,
+              updatedAt: 6
+            },
+            {
+              id: 'i-7',
+              categoryId: 'c-review',
+              text: '按项目现有风格重构这个文件，去掉重复逻辑',
+              createdAt: 7,
+              updatedAt: 7
+            },
+            {
+              id: 'i-8',
+              categoryId: 'c-debug',
+              text: '运行时报错了，帮我定位根因：\n错误信息：\n复现步骤：',
+              createdAt: 8,
+              updatedAt: 8
+            },
+            {
+              id: 'i-9',
+              categoryId: 'c-debug',
+              text: '分析下面这段日志，把异常发生的时间线理出来',
+              createdAt: 9,
+              updatedAt: 9
+            },
+            {
+              id: 'i-10',
+              categoryId: 'c-doc',
+              text: '根据当前 diff 生成一条符合 conventional commits 的提交信息',
+              createdAt: 10,
+              updatedAt: 10
+            },
+            {
+              id: 'i-11',
+              categoryId: 'c-doc',
+              text: '更新 README，补上这次新增的命令和配置项',
+              createdAt: 11,
+              updatedAt: 11
+            },
+            {
+              id: 'i-12',
+              categoryId: 'c-doc',
+              text: '把这轮改动整理成可以直接贴进周报的一段说明',
+              createdAt: 12,
+              updatedAt: 12
+            }
+          ]
+        }
+      }
+
+      function normalize(data) {
+        if (!data || !Array.isArray(data.categories) || !Array.isArray(data.items)) return seedData()
+        const categories = data.categories
+          .filter((c) => c && c.id && c.name)
+          .map((c) => ({ id: String(c.id), name: String(c.name).slice(0, 12), isDefault: c.id === DEFAULT_CAT }))
+        if (!categories.some((c) => c.id === DEFAULT_CAT)) {
+          categories.unshift({ id: DEFAULT_CAT, name: '默认分类', isDefault: true })
+        }
+        const validCats = new Set(categories.map((c) => c.id))
+        const items = data.items
+          .filter((i) => i && typeof i.text === 'string' && i.text.trim())
+          .map((i) => ({
+            id: String(i.id || uid('i')),
+            categoryId: validCats.has(i.categoryId) ? i.categoryId : DEFAULT_CAT,
+            text: i.text.slice(0, 2000),
+            createdAt: Number(i.createdAt) || Date.now(),
+            updatedAt: Number(i.updatedAt) || Number(i.createdAt) || Date.now()
+          }))
+        return { version: 1, categories, items }
+      }
+
+      function load() {
+        try {
+          const raw = localStorage.getItem(STORE_KEY)
+          if (!raw) return seedData()
+          return normalize(JSON.parse(raw))
+        } catch (err) {
+          return seedData()
+        }
+      }
+
+      function save() {
+        try {
+          localStorage.setItem(STORE_KEY, JSON.stringify(state))
+        } catch (err) {
+          toast('本地保存失败，改动只在本页有效')
+        }
+      }
+
+      let state = load()
+
+      /* ========== 交互状态 ========== */
+      const ui = {
+        open: false,
+        activeCat: state.categories[0]?.id || DEFAULT_CAT,
+        query: '',
+        editingId: null,
+        renamingCatId: null,
+        confirmItemId: null,
+        confirmCatId: null,
+        newItemCat: DEFAULT_CAT
+      }
+
+      /* ========== DOM ========== */
+      const $ = (id) => document.getElementById(id)
+      const panel = $('quickPanel')
+      const list = $('qpList')
+      const tabs = $('qpTabs')
+      const note = $('qpNote')
+      const searchInput = $('qpSearch')
+      const composer = $('composerInput')
+      const sendBtn = $('btnSend')
+      const quickBtn = $('btnQuick')
+
+      function esc(text) {
+        return String(text)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+      }
+
+      let toastTimer = 0
+      function toast(text) {
+        const el = $('toast')
+        el.textContent = text
+        el.classList.add('show')
+        clearTimeout(toastTimer)
+        toastTimer = setTimeout(() => el.classList.remove('show'), 1600)
+      }
+
+      /* ========== 渲染 ========== */
+      function catName(id) {
+        return state.categories.find((c) => c.id === id)?.name || '默认分类'
+      }
+
+      function countByCat(id) {
+        return state.items.filter((i) => i.categoryId === id).length
+      }
+
+      function visibleItems() {
+        const q = ui.query.trim().toLowerCase()
+        if (q) {
+          return state.items
+            .filter((i) => i.text.toLowerCase().includes(q))
+            .sort((a, b) => b.createdAt - a.createdAt)
+        }
+        return state.items
+          .filter((i) => i.categoryId === ui.activeCat)
+          .sort((a, b) => b.createdAt - a.createdAt)
+      }
+
+      function renderTabs() {
+        const searching = !!ui.query.trim()
+        const html = state.categories
+          .map((cat) => {
+            const active = !searching && cat.id === ui.activeCat
+            return `<button class="cat-item${active ? ' active' : ''}" data-cat="${esc(cat.id)}" title="${esc(cat.name)}">
+              <span class="name">${esc(cat.name)}</span><span class="num">${countByCat(cat.id)}</span>
+            </button>`
+          })
+          .join('')
+        tabs.innerHTML = html
+      }
+
+      function renderList() {
+        const items = visibleItems()
+        const searching = !!ui.query.trim()
+        const active = state.categories.find((c) => c.id === ui.activeCat)
+        $('qpCount').textContent = state.items.length
+
+        note.style.display = searching ? 'flex' : 'none'
+        if (searching) {
+          note.innerHTML = `<span>在<b>全部分类</b>中搜索「${esc(ui.query.trim())}」· ${items.length} 条</span>`
+        }
+
+        if (!items.length) {
+          if (searching) {
+            list.innerHTML = `<div class="qp-empty">
+              <div class="icon">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <circle cx="8.6" cy="8.6" r="5.2" stroke="currentColor" stroke-width="1.4" />
+                  <path d="m12.6 12.6 3.4 3.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                </svg>
+              </div>
+              <p>没有匹配的快捷语</p>
+              <small>换个关键词，或直接新建一条</small>
+              <button data-action="add-item">新建快捷语</button>
+            </div>`
+            return
+          }
+          list.innerHTML = `<div class="qp-empty">
+            <div class="icon">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M4 5.5h12v8H9.2L6 16.2v-2.7H4v-8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+              </svg>
+            </div>
+            <p>「${esc(active?.name || '默认分类')}」还没有快捷语</p>
+            <small>把常说的话存下来，下次一键发送</small>
+            <button data-action="add-item-here">在该分类下新建</button>
+          </div>`
+          return
+        }
+
+        const searchingNow = !!ui.query.trim()
+        list.innerHTML = items
+          .map((item) => {
+            if (ui.confirmItemId === item.id) {
+              return `<div class="qs-confirm">
+                <div class="text">删除这条快捷语？<span>删除后本地不可恢复</span></div>
+                <button class="btn-quiet" data-action="cancel-delete" data-id="${esc(item.id)}">取消</button>
+                <button class="btn-danger" data-action="confirm-delete" data-id="${esc(item.id)}">删除</button>
+              </div>`
+            }
+            return `<div class="qs-item" data-action="use" data-id="${esc(item.id)}" role="button" tabindex="0" title="点击直接发送">
+              <span class="marker"></span>
+              <div class="qs-body">
+                <p class="qs-text">${esc(item.text)}</p>
+                ${
+                  searchingNow
+                    ? `<div class="qs-meta"><span class="qs-cat">${esc(catName(item.categoryId))}</span></div>`
+                    : ''
+                }
+              </div>
+              <div class="qs-actions">
+                <button data-action="edit" data-id="${esc(item.id)}" title="编辑">
+                  <svg viewBox="0 0 16 16" fill="none">
+                    <path d="M10.8 2.9 13.1 5.2 6.1 12.2l-3 .7.7-3 7-7Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                  </svg>
+                </button>
+                <button class="danger" data-action="ask-delete" data-id="${esc(item.id)}" title="删除">
+                  <svg viewBox="0 0 16 16" fill="none">
+                    <path d="M3.5 4.5h9M6 4.5V3h4v1.5M5 4.5l.6 8h4.8l.6-8" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                  </svg>
+                </button>
+              </div>
+            </div>`
+          })
+          .join('')
+      }
+
+      function renderPanel() {
+        renderTabs()
+        renderList()
+      }
+
+      /* ========== 面板开关 ========== */
+      function openPanel() {
+        ui.open = true
+        panel.style.display = 'flex'
+        quickBtn.classList.add('open')
+        renderPanel()
+        setTimeout(() => searchInput.focus(), 30)
+      }
+
+      function closePanel() {
+        ui.open = false
+        panel.style.display = 'none'
+        quickBtn.classList.remove('open')
+        ui.query = ''
+        searchInput.value = ''
+        $('btnClearSearch').style.display = 'none'
+        ui.confirmItemId = null
+      }
+
+      function togglePanel() {
+        if (ui.open) closePanel()
+        else openPanel()
+      }
+
+      /* ========== 发送 ========== */
+      /** 点卡片直接把话术作为一条消息发出；输入框里已有的草稿保持不动。 */
+      function sendItem(item) {
+        const text = item.text.trim()
+        if (!text) return
+        closePanel()
+        appendMessage(text)
+        toast('已发送')
+      }
+
+      function appendMessage(text) {
+        const thread = document.querySelector('.thread')
+        const user = document.createElement('div')
+        user.className = 'msg-user'
+        user.textContent = text
+        thread.appendChild(user)
+        const ai = document.createElement('div')
+        ai.className = 'msg-ai'
+        ai.innerHTML = `<div class="ai-avatar">EB</div><div class="ai-body"><p>（原型演示）已经收到这条消息，接下来会在这里继续执行。</p></div>`
+        thread.appendChild(ai)
+        const timeline = document.querySelector('.timeline')
+        timeline.scrollTop = timeline.scrollHeight
+      }
+
+      function syncSendState() {
+        const can = !!composer.value.trim()
+        sendBtn.classList.toggle('on', can)
+        sendBtn.classList.toggle('off', !can)
+        sendBtn.title = can ? '发送消息（Enter）' : '先输入内容再发送'
+      }
+
+      /* ========== 编辑弹窗 ========== */
+      function fillCatSelect() {
+        $('itemCat').innerHTML = state.categories
+          .map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`)
+          .join('')
+      }
+
+      function openItemDialog(itemId) {
+        fillCatSelect()
+        ui.editingId = itemId || null
+        const item = itemId ? state.items.find((i) => i.id === itemId) : null
+        $('dlgItemTitle').textContent = item ? '编辑快捷语' : '新建快捷语'
+        $('itemText').value = item ? item.text : ''
+        const targetCat = item
+          ? item.categoryId
+          : state.categories.some((c) => c.id === ui.newItemCat)
+            ? ui.newItemCat
+            : ui.activeCat
+        $('itemCat').value =
+          state.categories.some((c) => c.id === targetCat) ? targetCat : DEFAULT_CAT
+        updateItemCounter()
+        $('dlgItem').classList.add('open')
+        setTimeout(() => $('itemText').focus(), 30)
+      }
+
+      function closeDialog(id) {
+        $(id).classList.remove('open')
+      }
+
+      function updateItemCounter() {
+        const len = $('itemText').value.length
+        $('itemCounter').textContent = `${len} / 2000`
+        $('btnSaveItem').disabled = !$('itemText').value.trim()
+      }
+
+      function saveItem() {
+        const text = $('itemText').value.trim()
+        if (!text) return
+        const catId = $('itemCat').value || DEFAULT_CAT
+        if (ui.editingId) {
+          const item = state.items.find((i) => i.id === ui.editingId)
+          if (item) {
+            item.text = text.slice(0, 2000)
+            item.categoryId = catId
+            item.updatedAt = Date.now()
+          }
+        } else {
+          const now = Date.now()
+          state.items.unshift({
+            id: uid('i'),
+            categoryId: catId,
+            text: text.slice(0, 2000),
+            createdAt: now,
+            updatedAt: now
+          })
+          ui.activeCat = catId
+        }
+        save()
+        closeDialog('dlgItem')
+        renderPanel()
+        toast(ui.editingId ? '已保存修改' : '已添加快捷语')
+        ui.editingId = null
+      }
+
+      /* ========== 分类管理 ========== */
+      function renderCats() {
+        $('catTotal').textContent = `${state.categories.length} 个分类 · ${state.items.length} 条话术`
+        $('catList').innerHTML = state.categories
+          .map((cat) => {
+            if (ui.renamingCatId === cat.id) {
+              return `<div class="cat-row">
+                <div class="cat-rename">
+                  <input id="renameInput" type="text" maxlength="12" value="${esc(cat.name)}" />
+                  <button class="mini-btn" data-action="rename-save" data-id="${esc(cat.id)}">保存</button>
+                  <button class="mini-btn" data-action="rename-cancel">取消</button>
+                </div>
+              </div>`
+            }
+            if (ui.confirmCatId === cat.id) {
+              return `<div class="cat-row" style="background: color-mix(in srgb, var(--danger) 8%, transparent)">
+                <div class="name"><span>删除「${esc(cat.name)}」及其 ${countByCat(cat.id)} 条话术？</span></div>
+                <button class="mini-btn" data-action="cat-del-cancel">取消</button>
+                <button class="btn-danger" data-action="cat-del-confirm" data-id="${esc(cat.id)}">删除</button>
+              </div>`
+            }
+            const isDefault = cat.id === DEFAULT_CAT
+            return `<div class="cat-row">
+              <div class="name">
+                <span>${esc(cat.name)}</span>
+                ${isDefault ? '<span class="badge-default">默认</span>' : ''}
+              </div>
+              <span class="count">${countByCat(cat.id)} 条</span>
+              ${
+                isDefault
+                  ? ''
+                  : `<div class="ops">
+                <button data-action="rename" data-id="${esc(cat.id)}" title="重命名">
+                  <svg viewBox="0 0 16 16" fill="none">
+                    <path d="M10.8 2.9 13.1 5.2 6.1 12.2l-3 .7.7-3 7-7Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                  </svg>
+                </button>
+                <button class="danger" data-action="ask-cat-del" data-id="${esc(cat.id)}" title="删除分类">
+                  <svg viewBox="0 0 16 16" fill="none">
+                    <path d="M3.5 4.5h9M6 4.5V3h4v1.5M5 4.5l.6 8h4.8l.6-8" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                  </svg>
+                </button>
+              </div>`
+              }
+            </div>`
+          })
+          .join('')
+      }
+
+      function addCategory() {
+        const input = $('newCatName')
+        const name = input.value.trim()
+        if (!name) {
+          toast('请输入分类名称')
+          return
+        }
+        if (state.categories.some((c) => c.name === name)) {
+          toast('已有同名分类')
+          return
+        }
+        state.categories.push({ id: uid('c'), name: name.slice(0, 12) })
+        input.value = ''
+        save()
+        renderCats()
+        renderPanel()
+        toast('已新建分类')
+      }
+
+      function saveRename(catId) {
+        const input = $('renameInput')
+        const name = (input?.value || '').trim()
+        if (!name) {
+          toast('分类名不能为空')
+          return
+        }
+        if (state.categories.some((c) => c.id !== catId && c.name === name)) {
+          toast('已有同名分类')
+          return
+        }
+        const cat = state.categories.find((c) => c.id === catId)
+        if (cat) cat.name = name.slice(0, 12)
+        ui.renamingCatId = null
+        save()
+        renderCats()
+        renderPanel()
+        toast('分类已重命名')
+      }
+
+      function deleteCategory(catId) {
+        if (catId === DEFAULT_CAT) {
+          toast('默认分类不能删除')
+          return
+        }
+        const cat = state.categories.find((c) => c.id === catId)
+        state.categories = state.categories.filter((c) => c.id !== catId)
+        state.items = state.items.filter((i) => i.categoryId !== catId)
+        if (ui.activeCat === catId) ui.activeCat = DEFAULT_CAT
+        ui.confirmCatId = null
+        save()
+        renderCats()
+        renderPanel()
+        toast(`已删除分类${cat ? `「${cat.name}」` : ''}`)
+      }
+
+      /* ========== 事件绑定 ========== */
+      quickBtn.addEventListener('click', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        if (ui.open) closePanel()
+        else openPanel()
+      })
+
+      $('btnClosePanel').addEventListener('click', closePanel)
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          if ($('dlgItem').classList.contains('open')) return closeDialog('dlgItem')
+          if ($('dlgCats').classList.contains('open')) return closeDialog('dlgCats')
+          if (ui.open) return closePanel()
+          if ($('docs').classList.contains('open')) return $('docs').classList.remove('open')
+        }
+        if (e.altKey && (e.key === 'q' || e.key === 'Q')) {
+          e.preventDefault()
+          togglePanel()
+        }
+      })
+
+      // 点面板外收起
+      document.addEventListener('mousedown', (e) => {
+        if (!ui.open) return
+        const target = e.target
+        if (panel.contains(target) || quickBtn.contains(target)) return
+        if (target.closest('.overlay')) return
+        closePanel()
+      })
+
+      // 搜索
+      searchInput.addEventListener('input', () => {
+        ui.query = searchInput.value
+        $('btnClearSearch').style.display = ui.query ? 'grid' : 'none'
+        ui.confirmItemId = null
+        renderPanel()
+      })
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation()
+          searchInput.value = ''
+          ui.query = ''
+          $('btnClearSearch').style.display = 'none'
+          renderPanel()
+        }
+      })
+      $('btnClearSearch').addEventListener('click', () => {
+        searchInput.value = ''
+        ui.query = ''
+        $('btnClearSearch').style.display = 'none'
+        renderPanel()
+        searchInput.focus()
+      })
+
+      // 分类 chip
+      tabs.addEventListener('click', (e) => {
+        const chip = e.target.closest('[data-cat]')
+        if (!chip) return
+        ui.activeCat = chip.dataset.cat
+        ui.query = ''
+        searchInput.value = ''
+        $('btnClearSearch').style.display = 'none'
+        ui.confirmItemId = null
+        renderPanel()
+      })
+
+      // 列表交互
+      list.addEventListener('click', (e) => {
+        const actionEl = e.target.closest('[data-action]')
+        if (!actionEl) return
+        e.stopPropagation()
+        const action = actionEl.dataset.action
+        const id = actionEl.dataset.id
+
+        if (action === 'use') {
+          const item = state.items.find((i) => i.id === id)
+          if (item) sendItem(item)
+          return
+        }
+        if (action === 'edit') {
+          openItemDialog(id)
+          return
+        }
+        if (action === 'ask-delete') {
+          ui.confirmItemId = id
+          renderList()
+          return
+        }
+        if (action === 'cancel-delete') {
+          ui.confirmItemId = null
+          renderList()
+          return
+        }
+        if (action === 'confirm-delete') {
+          state.items = state.items.filter((i) => i.id !== id)
+          ui.confirmItemId = null
+          save()
+          renderPanel()
+          toast('已删除')
+          return
+        }
+        if (action === 'add-item' || action === 'add-item-here') {
+          ui.newItemCat = ui.activeCat
+          openItemDialog(null)
+        }
+      })
+
+      // 新建按钮 / 空状态键盘
+      $('btnAddItem').addEventListener('click', () => {
+        ui.newItemCat = ui.activeCat
+        openItemDialog(null)
+      })
+
+      // 编辑弹窗
+      $('itemText').addEventListener('input', updateItemCounter)
+      $('btnSaveItem').addEventListener('click', saveItem)
+      $('itemText').addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault()
+          saveItem()
+        }
+      })
+      document.querySelectorAll('[data-close]').forEach((btn) => {
+        btn.addEventListener('click', () => closeDialog(btn.dataset.close))
+      })
+      document.querySelectorAll('.overlay').forEach((ov) => {
+        ov.addEventListener('mousedown', (e) => {
+          if (e.target === ov) {
+            ov.classList.remove('open')
+            if (ov.id === 'dlgCats') restoreAfterCats()
+          }
+        })
+      })
+
+      // 分类管理
+      function openCats() {
+        ui.renamingCatId = null
+        ui.confirmCatId = null
+        $('newCatName').value = ''
+        renderCats()
+        $('dlgCats').classList.add('open')
+      }
+
+      function restoreAfterCats() {
+        ui.renamingCatId = null
+        ui.confirmCatId = null
+        renderPanel()
+      }
+
+      $('btnManageCats').addEventListener('click', openCats)
+      $('tabAddCat').addEventListener('click', openCats)
+      $('btnAddCat').addEventListener('click', addCategory)
+      $('newCatName').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          addCategory()
+        }
+      })
+
+      $('catList').addEventListener('click', (e) => {
+        const el = e.target.closest('[data-action]')
+        if (!el) return
+        const action = el.dataset.action
+        const id = el.dataset.id
+        if (action === 'rename') {
+          ui.renamingCatId = id
+          renderCats()
+          setTimeout(() => {
+            const input = $('renameInput')
+            if (input) {
+              input.focus()
+              input.select()
+            }
+          }, 20)
+          return
+        }
+        if (action === 'rename-cancel') {
+          ui.renamingCatId = null
+          renderCats()
+          return
+        }
+        if (action === 'rename-save') {
+          saveRename(id)
+          return
+        }
+        if (action === 'ask-cat-del') {
+          ui.confirmCatId = id
+          renderCats()
+          return
+        }
+        if (action === 'cat-del-cancel') {
+          ui.confirmCatId = null
+          renderCats()
+          return
+        }
+        if (action === 'cat-del-confirm') {
+          deleteCategory(id)
+        }
+      })
+
+      $('catList').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && e.target.id === 'renameInput') {
+          e.preventDefault()
+          saveRename(ui.renamingCatId)
+        }
+        if (e.key === 'Escape' && e.target.id === 'renameInput') {
+          ui.renamingCatId = null
+          renderCats()
+        }
+      })
+      $('catList').addEventListener('input', (e) => {
+        if (e.target.id === 'renameInput') {
+          // 保持输入框存在，不重绘
+        }
+      })
+
+      // 输入框
+      composer.addEventListener('input', () => {
+        syncSendState()
+        composer.style.height = 'auto'
+        composer.style.height = Math.min(150, composer.scrollHeight) + 'px'
+      })
+      composer.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault()
+          submitComposer()
+        }
+      })
+
+      function submitComposer() {
+        const text = composer.value.trim()
+        if (!text) return
+        appendMessage(text)
+        composer.value = ''
+        composer.style.height = 'auto'
+        syncSendState()
+        closePanel()
+      }
+
+      $('composerForm').addEventListener('submit', (e) => {
+        e.preventDefault()
+        submitComposer()
+      })
+
+      // 主题
+      $('btnTheme').addEventListener('click', () => {
+        const html = document.documentElement
+        html.dataset.theme = html.dataset.theme === 'dark' ? 'light' : 'dark'
+      })
+
+      // 设计说明
+      $('btnDocs').addEventListener('click', (e) => {
+        e.stopPropagation()
+        $('docs').classList.toggle('open')
+      })
+      $('btnDocsClose').addEventListener('click', () => $('docs').classList.remove('open'))
+
+      // 初始化
+      renderPanel()
+      syncSendState()
+    </script>
+  </body>
+</html>

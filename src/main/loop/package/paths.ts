@@ -50,6 +50,38 @@ export function packageDir(id: string, version: string): string {
   return join(packagesRoot(), id, version)
 }
 
+/** 智能体的稳定目录根：~/.every-buddy/agents。每个已安装的包一个子目录，不随包版本变化。 */
+export function agentsRoot(): string {
+  return join(dataRoot(), 'agents')
+}
+
+/** 包 id 的合法形式，与 manifest.yaml 的 id、商店条目的 slug 一致。 */
+export const agentIdPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/
+
+/** 单个智能体的稳定目录。调用方先用 assertAgentId 校验，避免拼出越界路径。 */
+export function agentDir(id: string): string {
+  return join(agentsRoot(), id)
+}
+
+export function assertAgentId(id: string): string {
+  const trimmed = (id || '').trim()
+  if (!agentIdPattern.test(trimmed)) throw new Error(`智能体 ID 无效: ${trimmed}`)
+  return trimmed
+}
+
+/** 能力中心总目录：~/.every-buddy/capabilities/{tools,skills,connectors}。 */
+export function capabilitiesRoot(): string {
+  const dir = join(dataRoot(), 'capabilities')
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+export function capabilityDir(kind: 'tools' | 'skills' | 'connectors'): string {
+  const dir = join(capabilitiesRoot(), kind)
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
 /** 用户自定义工具目录。首次创建时写入格式说明。 */
 export function userToolsDir(): string {
   const dir = join(dataRoot(), 'tools')

@@ -1,0 +1,3434 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Every Buddy · 能力中心改版原型</title>
+    <style>
+      :root {
+        --canvas: #09090b;
+        --canvas-subtle: #141418;
+        --list: #0f0f12;
+        --rail: #08080a;
+        --border: rgba(255, 255, 255, 0.1);
+        --border-strong: rgba(255, 255, 255, 0.16);
+        --fg: #f4f4f5;
+        --muted: #a1a1aa;
+        --dim: #c4c4ce;
+        --accent: #6d8bff;
+        --accent-soft: rgba(109, 139, 255, 0.14);
+        --on-accent: #10131c;
+        --success: #3ddc97;
+        --danger: #ff6b86;
+        --attention: #ffc14d;
+        --field: #24242a;
+        --field-border: rgba(255, 255, 255, 0.34);
+        --hover: rgba(255, 255, 255, 0.06);
+        --radius-sm: 8px;
+        --radius: 12px;
+        --shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+        --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+        --meta: 12px;
+        --body: 14px;
+        --title: 16px;
+        --display: 22px;
+      }
+      html[data-theme='light'] {
+        --canvas: #f5f5f7;
+        --canvas-subtle: #ffffff;
+        --list: #f7f7f8;
+        --rail: #ececee;
+        --border: rgba(17, 17, 19, 0.08);
+        --border-strong: rgba(17, 17, 19, 0.16);
+        --fg: #111113;
+        --muted: #6b6b76;
+        --dim: #9898a2;
+        --accent: #3557f5;
+        --accent-soft: rgba(53, 87, 245, 0.12);
+        --on-accent: #ffffff;
+        --success: #0a7a56;
+        --danger: #e11d48;
+        --attention: #b45309;
+        --field: #ffffff;
+        --field-border: rgba(17, 17, 19, 0.14);
+        --hover: rgba(17, 17, 19, 0.05);
+        --shadow: 0 16px 40px rgba(17, 17, 19, 0.14);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        background: var(--canvas);
+        color: var(--fg);
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Segoe UI', 'Noto Sans',
+          Helvetica, Arial, sans-serif;
+        font-size: var(--body);
+        -webkit-font-smoothing: antialiased;
+        overflow: hidden;
+      }
+      .app {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      }
+      /* ---------- 窗口条 ---------- */
+      .titlebar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        height: 38px;
+        padding: 0 14px;
+        border-bottom: 1px solid var(--border);
+        background: var(--rail);
+        flex-shrink: 0;
+        user-select: none;
+      }
+      .dots {
+        display: flex;
+        gap: 7px;
+      }
+      .dot {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+      }
+      .dot.r {
+        background: #ff5f57;
+      }
+      .dot.y {
+        background: #febc2e;
+      }
+      .dot.g {
+        background: #28c840;
+      }
+      .brand {
+        font-size: 12px;
+        color: var(--muted);
+        margin-left: 6px;
+      }
+      .titlebar .spacer {
+        flex: 1;
+      }
+      .ghost-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 26px;
+        padding: 0 9px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 12px;
+        cursor: pointer;
+        font-family: inherit;
+      }
+      .ghost-btn:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .ghost-btn.icon {
+        width: 26px;
+        padding: 0;
+        justify-content: center;
+      }
+      /* ---------- 通用 ---------- */
+      .screen {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+      }
+      .screen.hidden {
+        display: none;
+      }
+      .hidden {
+        display: none !important;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 18px;
+        padding: 0 6px;
+        border-radius: 99px;
+        font-size: 11px;
+        line-height: 1;
+        white-space: nowrap;
+        background: rgba(255, 255, 255, 0.08);
+        color: var(--muted);
+      }
+      html[data-theme='light'] .badge {
+        background: rgba(17, 17, 19, 0.06);
+      }
+      .badge.accent {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .badge.warn {
+        background: rgba(255, 193, 77, 0.14);
+        color: var(--attention);
+      }
+      .badge.ok {
+        background: rgba(61, 220, 151, 0.14);
+        color: var(--success);
+      }
+      .path {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 100%;
+        padding: 4px 8px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid var(--border);
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 11px;
+        overflow: hidden;
+      }
+      html[data-theme='light'] .path {
+        background: rgba(17, 17, 19, 0.04);
+      }
+      .path span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .primary-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 14px;
+        border: none;
+        border-radius: 8px;
+        background: var(--accent);
+        color: var(--on-accent);
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        font-family: inherit;
+      }
+      .primary-btn:hover {
+        filter: brightness(1.08);
+      }
+      .primary-btn:disabled {
+        opacity: 0.4;
+        cursor: default;
+        filter: none;
+      }
+      .plain-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border-strong);
+        background: transparent;
+        color: var(--fg);
+        font-size: 13px;
+        cursor: pointer;
+        font-family: inherit;
+      }
+      .plain-btn:hover {
+        background: var(--hover);
+      }
+      .plain-btn.sm {
+        height: 26px;
+        padding: 0 9px;
+        font-size: 12px;
+      }
+      .link-btn {
+        border: none;
+        background: none;
+        color: var(--accent);
+        font-size: 12px;
+        cursor: pointer;
+        padding: 0;
+        font-family: inherit;
+      }
+      .link-btn:hover {
+        text-decoration: underline;
+      }
+      input[type='search'],
+      input[type='text'],
+      input[type='password'],
+      select {
+        height: 30px;
+        padding: 0 9px;
+        border-radius: 7px;
+        border: 1px solid var(--field-border);
+        background: var(--field);
+        color: var(--fg);
+        font-size: 13px;
+        font-family: inherit;
+        outline: none;
+      }
+      input[type='search']:focus,
+      input[type='text']:focus,
+      select:focus {
+        border-color: var(--accent);
+      }
+      .checkbox {
+        appearance: none;
+        width: 15px;
+        height: 15px;
+        margin: 0;
+        border-radius: 4px;
+        border: 1px solid var(--border-strong);
+        background: transparent;
+        cursor: pointer;
+        position: relative;
+        flex-shrink: 0;
+      }
+      .checkbox:checked {
+        background: var(--accent);
+        border-color: var(--accent);
+      }
+      .checkbox:checked::after {
+        content: '';
+        position: absolute;
+        left: 4px;
+        top: 0.5px;
+        width: 5px;
+        height: 9px;
+        border-right: 2px solid var(--on-accent);
+        border-bottom: 2px solid var(--on-accent);
+        transform: rotate(40deg);
+      }
+      .checkbox:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      /* 半选状态（连接器按工具勾选） */
+      .checkbox[data-partial='true'] {
+        background: var(--accent-soft);
+        border-color: var(--accent);
+      }
+      .checkbox[data-partial='true']::after {
+        content: '';
+        position: absolute;
+        left: 3px;
+        top: 6px;
+        width: 7px;
+        height: 2px;
+        background: var(--accent);
+        border: none;
+        transform: none;
+      }
+
+      /* ================= 屏幕一：能力中心 ================= */
+      .agents-aside {
+        width: 236px;
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        border-right: 1px solid var(--border);
+        background: var(--list);
+      }
+      .aside-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 48px;
+        padding: 0 14px;
+        flex-shrink: 0;
+      }
+      .aside-head h1 {
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: -0.2px;
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .nav-list {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 0 8px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .nav-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 8px 10px;
+        border: none;
+        border-radius: 8px;
+        background: none;
+        color: var(--muted);
+        font-size: 13px;
+        text-align: left;
+        cursor: pointer;
+        font-family: inherit;
+      }
+      .nav-item:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .nav-item.active {
+        background: var(--accent-soft);
+        color: var(--fg);
+        font-weight: 500;
+      }
+      .nav-item .count {
+        margin-left: auto;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .aside-note {
+        margin: 8px 10px 0;
+        padding: 10px;
+        border: 1px dashed var(--border-strong);
+        border-radius: 8px;
+        font-size: 11px;
+        line-height: 1.65;
+        color: var(--muted);
+      }
+      .aside-foot {
+        flex-shrink: 0;
+        padding: 8px;
+        border-top: 1px solid var(--border);
+      }
+      .stage {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .stage-head {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 20px;
+        border-bottom: 1px solid var(--border);
+        flex-shrink: 0;
+      }
+      .stage-head .title {
+        font-size: 14px;
+        font-weight: 500;
+      }
+      .stage-head .hint {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .stage-head .spacer {
+        flex: 1;
+      }
+      .stage-body {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 16px 20px 28px;
+      }
+      .agent-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+        gap: 12px;
+      }
+      .agent-card {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 14px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--canvas-subtle);
+        transition:
+          border-color 0.15s,
+          background 0.15s;
+      }
+      .agent-card:hover {
+        border-color: var(--border-strong);
+      }
+      .agent-card.current {
+        border-color: var(--accent);
+        background: linear-gradient(180deg, var(--accent-soft), transparent 60%);
+      }
+      .agent-top {
+        display: flex;
+        gap: 10px;
+      }
+      .avatar {
+        width: 38px;
+        height: 38px;
+        border-radius: 10px;
+        display: grid;
+        place-items: center;
+        font-size: 15px;
+        font-weight: 600;
+        flex-shrink: 0;
+        color: color-mix(in srgb, var(--accent) 84%, var(--fg));
+        background: var(--accent-soft);
+        border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+      }
+      .agent-title-row {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .agent-title-row h3 {
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .agent-title-row .ver {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .agent-desc {
+        margin-top: 3px;
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--muted);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+      .agent-badges {
+        display: flex;
+        gap: 4px;
+        flex-wrap: wrap;
+      }
+      .card-foot {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding-top: 10px;
+        border-top: 1px solid var(--border);
+        margin-top: auto;
+      }
+      .card-foot .meta {
+        font-size: 11px;
+        color: var(--muted);
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .card-foot .spacer {
+        flex: 1;
+      }
+      .config-btn {
+        white-space: nowrap;
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 27px;
+        padding: 0 10px;
+        border-radius: 7px;
+        border: 1px solid var(--border-strong);
+        background: transparent;
+        color: var(--fg);
+        font-size: 12px;
+        cursor: pointer;
+        font-family: inherit;
+      }
+      .update-btn {
+        white-space: nowrap;
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        height: 27px;
+        padding: 0 10px;
+        border-radius: 7px;
+        border: 1px solid transparent;
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-size: 12px;
+        cursor: pointer;
+        font-family: inherit;
+      }
+      .update-btn:hover {
+        filter: brightness(1.1);
+      }
+      .config-btn:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .config-btn svg {
+        width: 13px;
+        height: 13px;
+        flex-shrink: 0;
+      }
+
+      /* 商店入口 */
+      .store-entry {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 27px;
+        padding: 0 10px;
+        border-radius: 7px;
+        border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-size: 12px;
+        font-family: inherit;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .store-entry:hover {
+        filter: brightness(1.12);
+      }
+
+      /* 商店卡片 */
+      .store-meta {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 6px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .store-meta .publisher {
+        color: var(--fg);
+        opacity: 0.8;
+      }
+      .install-btn {
+        display: inline-flex;
+        align-items: center;
+        height: 27px;
+        padding: 0 12px;
+        border-radius: 7px;
+        border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-size: 12px;
+        font-family: inherit;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .install-btn:hover {
+        filter: brightness(1.12);
+      }
+      .install-btn:disabled {
+        border-color: var(--border);
+        background: transparent;
+        color: var(--muted);
+        cursor: default;
+        filter: none;
+      }
+      /* ================= 屏幕二：智能体配置 ================= */
+      .config-wrap {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      .config-head {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-height: 62px;
+        padding: 10px 20px;
+        border-bottom: 1px solid var(--border);
+        flex-shrink: 0;
+      }
+      .back-btn {
+        display: grid;
+        place-items: center;
+        width: 30px;
+        height: 30px;
+        border-radius: 8px;
+        border: 1px solid transparent;
+        background: none;
+        color: var(--muted);
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .back-btn:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .back-btn svg {
+        width: 16px;
+        height: 16px;
+      }
+      .config-head .avatar {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        font-size: 14px;
+      }
+      .config-title {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 0;
+      }
+      .config-title-row {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+      }
+      .config-title-row h2 {
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .config-title-row .ver {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .config-title .path {
+        display: inline-flex;
+        max-width: 520px;
+      }
+      .config-head .spacer {
+        flex: 1;
+      }
+      .config-body {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+      }
+      .config-nav {
+        width: 208px;
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 12px 8px;
+        border-right: 1px solid var(--border);
+        background: var(--list);
+      }
+      .config-nav .nav-item {
+        padding: 9px 10px;
+      }
+      .config-nav .nav-item svg {
+        width: 15px;
+        height: 15px;
+        flex-shrink: 0;
+        opacity: 0.8;
+      }
+      .config-nav .nav-item .count {
+        font-variant-numeric: tabular-nums;
+      }
+      .config-nav .spacer {
+        flex: 1;
+      }
+      .config-nav .nav-hint {
+        margin: 4px 6px 0;
+        font-size: 11px;
+        line-height: 1.65;
+        color: var(--muted);
+      }
+      .panel {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .panel-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 14px 20px 10px;
+        flex-shrink: 0;
+        flex-wrap: wrap;
+      }
+      .panel-head h3 {
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .panel-head .desc {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .panel-head .spacer {
+        flex: 1;
+      }
+      .filters {
+        display: flex;
+        gap: 6px;
+        padding: 0 20px 10px;
+        flex-shrink: 0;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .chip {
+        height: 26px;
+        padding: 0 10px;
+        border-radius: 99px;
+        border: 1px solid var(--border);
+        background: transparent;
+        color: var(--muted);
+        font-size: 12px;
+        cursor: pointer;
+        font-family: inherit;
+      }
+      .chip:hover {
+        color: var(--fg);
+        border-color: var(--border-strong);
+      }
+      .chip.active {
+        background: var(--accent-soft);
+        color: var(--accent);
+        border-color: transparent;
+      }
+      .panel-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 0 20px 16px;
+      }
+      .group {
+        margin-top: 4px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        overflow: hidden;
+        background: var(--canvas-subtle);
+      }
+      .group + .group {
+        margin-top: 12px;
+      }
+      .group-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 14px;
+        background: rgba(255, 255, 255, 0.03);
+        border-bottom: 1px solid var(--border);
+      }
+      html[data-theme='light'] .group-head {
+        background: rgba(17, 17, 19, 0.025);
+      }
+      .group-head h4 {
+        font-size: 12px;
+        font-weight: 600;
+        margin: 0;
+      }
+      .group-head .desc {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .group-head .spacer {
+        flex: 1;
+      }
+      .row {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        padding: 11px 14px;
+        border-bottom: 1px solid var(--border);
+      }
+      .row:last-child {
+        border-bottom: none;
+      }
+      .row:hover {
+        background: var(--hover);
+      }
+      .row .checkbox {
+        margin-top: 2px;
+      }
+      .row-main {
+        min-width: 0;
+        flex: 1;
+      }
+      .row-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .row-title code {
+        font-family: var(--mono);
+        font-size: 12.5px;
+        color: var(--fg);
+        background: transparent;
+      }
+      .row-title .name {
+        font-size: 13px;
+        font-weight: 500;
+      }
+      .row-sub {
+        margin-top: 3px;
+        font-size: 12px;
+        line-height: 1.6;
+        color: var(--muted);
+      }
+      .row-side {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+        padding-top: 1px;
+      }
+      .row-side .remove {
+        border: none;
+        background: none;
+        color: var(--muted);
+        font-size: 11px;
+        cursor: pointer;
+        padding: 2px 4px;
+        border-radius: 5px;
+        font-family: inherit;
+      }
+      .row-side .remove:hover {
+        color: var(--danger);
+        background: var(--hover);
+      }
+      .row.locked {
+        opacity: 0.86;
+      }
+      .mcp-row {
+        padding: 0;
+        display: block;
+        border-bottom: 1px solid var(--border);
+      }
+      .mcp-row:last-child {
+        border-bottom: none;
+      }
+      .mcp-head {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        padding: 12px 14px;
+      }
+      .mcp-head .checkbox {
+        margin-top: 2px;
+      }
+      .mcp-name-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        flex-wrap: wrap;
+      }
+      .mcp-name-row .name {
+        font-size: 13px;
+        font-weight: 500;
+      }
+      .mcp-name-row .transport {
+        font-family: var(--mono);
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .mcp-sub {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 3px;
+        line-height: 1.6;
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .mcp-sub .mono {
+        font-family: var(--mono);
+        font-size: 11px;
+      }
+      .mcp-toggle {
+        border: none;
+        background: none;
+        color: var(--accent);
+        font-size: 12px;
+        cursor: pointer;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-family: inherit;
+      }
+      .mcp-tools {
+        margin: 0 14px 12px 38px;
+        border: 1px dashed var(--border-strong);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .mcp-tools.hidden {
+        display: none;
+      }
+      .mcp-tool-row {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 7px 10px;
+        border-bottom: 1px solid var(--border);
+      }
+      .mcp-tool-row:last-child {
+        border-bottom: none;
+      }
+      .mcp-tool-row code {
+        font-family: var(--mono);
+        font-size: 12px;
+      }
+      .mcp-tool-row .desc {
+        font-size: 11px;
+        color: var(--muted);
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .mcp-tools-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 10px;
+        border-bottom: 1px solid var(--border);
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .mcp-tools-head .spacer {
+        flex: 1;
+      }
+      .empty-state {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        padding: 56px 24px;
+        border: 1px dashed var(--border-strong);
+        border-radius: 12px;
+        text-align: center;
+        margin-top: 4px;
+      }
+      .empty-state svg {
+        width: 34px;
+        height: 34px;
+        color: var(--muted);
+        opacity: 0.6;
+      }
+      .empty-state .t {
+        font-size: 13px;
+        font-weight: 500;
+      }
+      .empty-state .d {
+        font-size: 12px;
+        color: var(--muted);
+        line-height: 1.7;
+        max-width: 420px;
+      }
+
+      /* 用户设置面板 */
+      .settings-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        max-width: 620px;
+      }
+      .settings-card {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: var(--canvas-subtle);
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .settings-note {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 9px 12px;
+        border-radius: 8px;
+        background: var(--accent-soft);
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.65;
+      }
+      .settings-note b {
+        color: var(--fg);
+        font-weight: 500;
+      }
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .field label {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .field .row-inline {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .switch {
+        position: relative;
+        width: 34px;
+        height: 18px;
+        border-radius: 99px;
+        background: var(--border-strong);
+        border: none;
+        cursor: pointer;
+        padding: 0;
+        flex-shrink: 0;
+      }
+      .switch[aria-checked='true'] {
+        background: var(--accent);
+      }
+      .switch::after {
+        content: '';
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: #fff;
+        transition: transform 0.15s;
+      }
+      .switch[aria-checked='true']::after {
+        transform: translateX(16px);
+      }
+
+      /* 保存条 */
+      .savebar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-height: 56px;
+        padding: 9px 20px;
+        border-top: 1px solid var(--border);
+        background: var(--list);
+        flex-shrink: 0;
+      }
+      .savebar .dirty {
+        font-size: 12px;
+        color: var(--attention);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .savebar .dirty.idle {
+        color: var(--muted);
+      }
+      .savebar .spacer {
+        flex: 1;
+      }
+      .savebar .save-hint {
+        font-size: 11px;
+        color: var(--muted);
+        max-width: 380px;
+        text-align: right;
+        line-height: 1.5;
+      }
+
+      /* ---------- 抽屉 ---------- */
+      .drawer-mask {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.45);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.18s;
+        z-index: 40;
+      }
+      .drawer-mask.show {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      .drawer {
+        position: fixed;
+        top: 0;
+        right: 0;
+        height: 100%;
+        width: 560px;
+        max-width: 92vw;
+        background: var(--canvas-subtle);
+        border-left: 1px solid var(--border);
+        box-shadow: var(--shadow);
+        transform: translateX(102%);
+        transition: transform 0.2s ease;
+        z-index: 41;
+        display: flex;
+        flex-direction: column;
+      }
+      .drawer.show {
+        transform: translateX(0);
+      }
+      .drawer-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 16px 18px;
+        border-bottom: 1px solid var(--border);
+      }
+      .drawer-head h3 {
+        font-size: 14px;
+        font-weight: 600;
+        flex: 1;
+      }
+      .drawer-head .close {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+        border: none;
+        background: none;
+        color: var(--muted);
+        cursor: pointer;
+        font-size: 16px;
+        line-height: 1;
+      }
+      .drawer-head .close:hover {
+        background: var(--hover);
+        color: var(--fg);
+      }
+      .drawer-body > * {
+        flex-shrink: 0;
+      }
+      .drawer-body {
+        flex: 1;
+        overflow: auto;
+        padding: 16px 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        font-size: 13px;
+        line-height: 1.7;
+      }
+      .drawer-body p.lead {
+        font-size: 12px;
+        color: var(--muted);
+        line-height: 1.7;
+      }
+      .drop {
+        border: 1px dashed var(--border-strong);
+        border-radius: 10px;
+        padding: 26px 18px;
+        text-align: center;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.8;
+        cursor: pointer;
+      }
+      .drop:hover {
+        border-color: var(--accent);
+        color: var(--fg);
+      }
+      .drop b {
+        display: block;
+        color: var(--fg);
+        font-size: 13px;
+        font-weight: 500;
+        margin-bottom: 3px;
+      }
+      .file-chip {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .file-chip code {
+        color: var(--fg);
+        font-family: var(--mono);
+      }
+      .drawer-foot {
+        padding: 12px 18px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        gap: 8px;
+        justify-content: flex-end;
+      }
+      .code-block {
+        margin: 0;
+        padding: 12px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid var(--border);
+        font-family: var(--mono);
+        font-size: 11.5px;
+        line-height: 1.75;
+        color: var(--dim);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        overflow: auto;
+      }
+      html[data-theme='light'] .code-block {
+        background: rgba(17, 17, 19, 0.04);
+      }
+      .toast {
+        position: fixed;
+        left: 50%;
+        bottom: 88px;
+        transform: translateX(-50%) translateY(12px);
+        background: var(--canvas-subtle);
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        box-shadow: var(--shadow);
+        padding: 10px 16px;
+        font-size: 12.5px;
+        color: var(--fg);
+        opacity: 0;
+        pointer-events: none;
+        transition:
+          opacity 0.18s,
+          transform 0.18s;
+        z-index: 60;
+        max-width: 78vw;
+      }
+      .toast.show {
+        opacity: 1;
+        transform: translateX(-50%) translateY(0);
+      }
+      .toast .ok {
+        color: var(--success);
+        margin-right: 6px;
+      }
+      .kbd {
+        font-family: var(--mono);
+        font-size: 10.5px;
+        border: 1px solid var(--border-strong);
+        border-radius: 4px;
+        padding: 1px 4px;
+        color: var(--muted);
+      }
+      .copy-target {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .copy-target code {
+        font-family: var(--mono);
+        font-size: 11px;
+        color: var(--fg);
+      }
+      .code-block.tree {
+        white-space: pre;
+        overflow-x: auto;
+      }
+      .usage {
+        margin-top: 6px;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-wrap: wrap;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      .mini {
+        display: inline-flex;
+        align-items: center;
+        height: 18px;
+        padding: 0 7px;
+        border-radius: 99px;
+        border: 1px solid var(--border);
+        background: var(--hover);
+        color: var(--dim);
+        font-size: 11px;
+      }
+      .lib-row .row-side {
+        padding-top: 0;
+      }
+      .legend {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        font-size: 11px;
+        color: var(--muted);
+        padding: 8px 20px 0;
+      }
+      .legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .legend i {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        display: inline-block;
+      }
+      .legend .i-accent {
+        background: var(--accent);
+      }
+      .legend .i-muted {
+        background: var(--muted);
+      }
+      /* ---------- 版本更新说明 ---------- */
+      .rel-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        font-family: var(--mono);
+      }
+      .rel-head .from {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--muted);
+        text-decoration: line-through;
+      }
+      .rel-head .arrow {
+        color: var(--muted);
+        font-family: var(--mono);
+      }
+      .rel-head .to {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--accent);
+      }
+      .rel-meta {
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      .rel-group h5 {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--fg);
+        margin: 0 0 2px;
+      }
+      .rel-tag {
+        font-size: 10.5px;
+        font-weight: 500;
+        padding: 1px 6px;
+        border-radius: 5px;
+        line-height: 1.6;
+      }
+      .rel-tag.new {
+        color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .rel-tag.opt {
+        color: var(--success);
+        background: rgba(61, 220, 151, 0.13);
+      }
+      .rel-tag.fix {
+        color: var(--attention);
+        background: rgba(255, 193, 77, 0.13);
+      }
+      .rel-tag.compat {
+        color: var(--dim);
+        background: rgba(255, 255, 255, 0.07);
+      }
+      .rel-group ul {
+        margin: 2px 0 0;
+        padding-left: 18px;
+        color: var(--dim);
+        font-size: 12.5px;
+      }
+      .rel-group li {
+        margin: 2px 0;
+      }
+      .rel-group code,
+      .rel-meta code {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--fg);
+        opacity: 0.9;
+      }
+
+      /* 描述过长时的悬停提示 */
+      .desc-tip {
+        position: fixed;
+        z-index: 70;
+        max-width: 320px;
+        padding: 8px 10px;
+        border: 1px solid var(--border-strong);
+        border-radius: 8px;
+        background: var(--canvas-subtle);
+        color: var(--fg);
+        font-size: 12px;
+        line-height: 1.6;
+        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34);
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.12s;
+      }
+      .desc-tip.show {
+        opacity: 1;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <div class="titlebar">
+        <div class="dots"><i class="dot r"></i><i class="dot y"></i><i class="dot g"></i></div>
+        <span class="brand">Every Buddy · 能力中心改版原型</span>
+        <span class="spacer"></span>
+        <button class="ghost-btn" id="themeBtn" title="切换主题">◐ 主题</button>
+      </div>
+
+      <!-- ========== 屏幕一：能力中心 ========== -->
+      <div class="screen" id="screenAgents">
+        <aside class="agents-aside">
+          <header class="aside-head">
+            <h1>能力中心</h1>
+            <button class="ghost-btn icon" title="安装插件" aria-label="安装插件">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
+                <path d="M8 3v10M3 8h10" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+            </button>
+            <button class="ghost-btn icon" title="打开本机目录" aria-label="打开本机目录">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
+                <path
+                  d="M2.2 4.9h4.2l1.2 1.4h6.4v7a.9.9 0 0 1-.9.9H3.1a.9.9 0 0 1-.9-.9V4.9Z"
+                  stroke-width="1.3"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+            <button class="ghost-btn icon" title="刷新" aria-label="刷新">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
+                <path
+                  d="M13.2 8a5.2 5.2 0 1 1-1.9-4"
+                  stroke-width="1.3"
+                  stroke-linecap="round"
+                />
+                <path d="M13.4 2.6v3.2h-3.2" stroke-width="1.3" stroke-linecap="round" />
+              </svg>
+            </button>
+          </header>
+
+          <nav class="nav-list" aria-label="能力中心">
+            <button class="nav-item active" data-nav="agents">
+              <span>智能体</span>
+            </button>
+            <button class="nav-item" data-nav="store">
+              <span>智能体商店</span>
+            </button>
+            <button class="nav-item" data-nav="library">
+              <span>我的能力</span>
+            </button>
+          </nav>
+
+          <div class="aside-note">
+            智能体全部来自「智能体商店」的发布版本或本机导入的包，客户端只做安装与更新，没有全局智能体。<br />
+            能力导入「我的能力」总目录；智能体里勾选后，再复制一份到它自己的稳定目录。
+          </div>
+
+          <div class="aside-foot">
+            <button class="ghost-btn" id="capDirBtn" style="width: 100%; justify-content: flex-start">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor">
+                <path
+                  d="M2.2 4.9h4.2l1.2 1.4h6.4v7a.9.9 0 0 1-.9.9H3.1a.9.9 0 0 1-.9-.9V4.9Z"
+                  stroke-width="1.3"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              能力中心目录
+            </button>
+          </div>
+        </aside>
+
+        <section class="stage" data-stage="agents">
+          <div class="stage-head">
+            <span class="title">全部智能体</span>
+            <span class="hint">全部来自智能体商店或本机导入的包，点「配置」绑定能力</span>
+            <span class="spacer"></span>
+            <button class="store-entry" id="storeEntry" title="打开智能体商店">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor">
+                <path d="M2.6 5.4h10.8l-.8 8.2h-9.2l-.8-8.2Z" stroke-width="1.2" stroke-linejoin="round" />
+                <path d="M5.4 5.4V4a2.6 2.6 0 0 1 5.2 0v1.4" stroke-width="1.2" stroke-linecap="round" />
+              </svg>
+              智能体商店
+            </button>
+            <button class="plain-btn sm" id="checkUpdates">检查更新</button>
+            <input type="search" placeholder="搜索智能体" aria-label="搜索智能体" style="width: 200px" />
+          </div>
+          <div class="stage-body">
+            <div class="agent-grid">
+              <article class="agent-card current">
+                <div class="agent-top">
+                  <div class="avatar">审</div>
+                  <div style="min-width: 0">
+                    <div class="agent-title-row">
+                      <h3>代码审查助手</h3>
+                      <span class="ver">v1.2.0</span>
+                    </div>
+                    <div class="agent-badges" style="margin-top: 5px">
+                      <span class="badge accent">商店</span>
+                      <span class="badge ok">使用中</span>
+                    </div>
+                    <div class="agent-desc">按仓库规范审查改动，输出可执行的修改建议。</div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="meta">3 工具 · 2 技能 · 2 连接器</span>
+                  <span class="spacer"></span>
+                  <button class="config-btn" data-agent="code-reviewer">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                      <path d="M3 5h10M3 11h10" stroke-width="1.3" stroke-linecap="round" />
+                      <circle cx="6" cy="5" r="1.6" stroke-width="1.2" />
+                      <circle cx="10.4" cy="11" r="1.6" stroke-width="1.2" />
+                    </svg>
+                    配置
+                  </button>
+                </div>
+              </article>
+
+              <article class="agent-card">
+                <div class="agent-top">
+                  <div class="avatar">文</div>
+                  <div style="min-width: 0">
+                    <div class="agent-title-row">
+                      <h3>文档写作</h3>
+                      <span class="ver">v0.3.4</span>
+                    </div>
+                    <div class="agent-badges" style="margin-top: 5px">
+                      <span class="badge accent">商店</span>
+                      <span class="badge warn">可更新 v0.4.0</span>
+                    </div>
+                    <div class="agent-desc">把会话整理成结构化文档，支持长文分段与配图。</div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="meta">2 工具 · 3 技能</span>
+                  <span class="spacer"></span>
+                  <button class="update-btn" data-update="doc-writer">更新</button>
+                  <button class="config-btn" data-agent="doc-writer">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                      <path d="M3 5h10M3 11h10" stroke-width="1.3" stroke-linecap="round" />
+                      <circle cx="6" cy="5" r="1.6" stroke-width="1.2" />
+                      <circle cx="10.4" cy="11" r="1.6" stroke-width="1.2" />
+                    </svg>
+                    配置
+                  </button>
+                </div>
+              </article>
+
+              <article class="agent-card">
+                <div class="agent-top">
+                  <div class="avatar">数</div>
+                  <div style="min-width: 0">
+                    <div class="agent-title-row">
+                      <h3>数据分析</h3>
+                      <span class="ver">v1.0.3</span>
+                    </div>
+                    <div class="agent-badges" style="margin-top: 5px">
+                      <span class="badge accent">商店</span>
+                    </div>
+                    <div class="agent-desc">读取数据文件、做统计与图表，结论附带口径说明。</div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="meta">2 工具 · 1 技能 · 1 连接器</span>
+                  <span class="spacer"></span>
+                  <button class="config-btn" data-agent="data-analyst">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                      <path d="M3 5h10M3 11h10" stroke-width="1.3" stroke-linecap="round" />
+                      <circle cx="6" cy="5" r="1.6" stroke-width="1.2" />
+                      <circle cx="10.4" cy="11" r="1.6" stroke-width="1.2" />
+                    </svg>
+                    配置
+                  </button>
+                </div>
+              </article>
+
+              <article class="agent-card">
+                <div class="agent-top">
+                  <div class="avatar">E</div>
+                  <div style="min-width: 0">
+                    <div class="agent-title-row">
+                      <h3>Every Buddy 助手</h3>
+                      <span class="ver">v2.1.0</span>
+                      <span class="badge" style="font-size: 11px">默认</span>
+                    </div>
+                    <div class="agent-badges" style="margin-top: 5px">
+                      <span class="badge accent">商店</span>
+                    </div>
+                    <div class="agent-desc">通用办公助手，负责拆任务、找文件、跑命令。</div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="meta">3 工具 · 2 技能</span>
+                  <span class="spacer"></span>
+                  <button class="config-btn" data-agent="every-buddy">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                      <path d="M3 5h10M3 11h10" stroke-width="1.3" stroke-linecap="round" />
+                      <circle cx="6" cy="5" r="1.6" stroke-width="1.2" />
+                      <circle cx="10.4" cy="11" r="1.6" stroke-width="1.2" />
+                    </svg>
+                    配置
+                  </button>
+                </div>
+              </article>
+
+              <article class="agent-card">
+                <div class="agent-top">
+                  <div class="avatar">前</div>
+                  <div style="min-width: 0">
+                    <div class="agent-title-row">
+                      <h3>前端工程师</h3>
+                      <span class="ver">v2.0.1</span>
+                    </div>
+                    <div class="agent-badges" style="margin-top: 5px">
+                      <span class="badge">本机导入</span>
+                    </div>
+                    <div class="agent-desc">读懂代码库并直接改页面，强制走 lint 与截图对比。</div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="meta">4 工具 · 2 技能 · 1 连接器</span>
+                  <span class="spacer"></span>
+                  <button class="config-btn" data-agent="frontend-dev">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                      <path d="M3 5h10M3 11h10" stroke-width="1.3" stroke-linecap="round" />
+                      <circle cx="6" cy="5" r="1.6" stroke-width="1.2" />
+                      <circle cx="10.4" cy="11" r="1.6" stroke-width="1.2" />
+                    </svg>
+                    配置
+                  </button>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <section class="stage hidden" data-stage="store">
+          <div class="stage-head">
+            <span class="title">智能体商店</span>
+            <span class="hint">管理员在服务端上传发布，客户端只安装与更新</span>
+            <span class="spacer"></span>
+            <button class="plain-btn sm" id="storeRefresh">刷新列表</button>
+            <button class="plain-btn sm" id="storeImportPkg">导入 .cpk</button>
+            <input type="search" placeholder="搜索商店" aria-label="搜索商店" style="width: 190px" />
+          </div>
+          <div class="stage-body">
+            <div class="filters" style="padding: 0 0 12px">
+              <button class="chip active" data-store-filter="all">全部 <span id="stAll">7</span></button>
+              <button class="chip" data-store-filter="available">可安装 <span id="stAvail">3</span></button>
+              <button class="chip" data-store-filter="installed">已安装 <span id="stInstalled">4</span></button>
+              <button class="chip" data-store-filter="update">可更新 <span id="stUpdate">1</span></button>
+            </div>
+
+            <div class="agent-grid">
+              <article class="agent-card" data-store-state="installed" data-store-id="code-reviewer">
+                <div class="agent-top">
+                  <div class="avatar">审</div>
+                  <div style="min-width: 0">
+                    <div class="agent-title-row">
+                      <h3>代码审查助手</h3>
+                      <span class="ver">v1.2.0</span>
+                    </div>
+                    <div class="agent-badges" style="margin-top: 5px">
+                      <span class="badge ok">已安装</span>
+                    </div>
+                    <div class="agent-desc">按仓库规范审查改动，输出可执行的修改建议。</div>
+                    <div class="store-meta">
+                      <span class="publisher">官方</span><span>·</span><span>1.6 MB</span><span>·</span><span>11-20 发布</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="meta">3 工具 · 2 技能 · 2 连接器</span>
+                  <span class="spacer"></span>
+                  <button class="install-btn" disabled>已安装</button>
+                </div>
+              </article>
+
+              <article class="agent-card" data-store-state="update" data-store-id="doc-writer">
+                <div class="agent-top">
+                  <div class="avatar">文</div>
+                  <div style="min-width: 0">
+                    <div class="agent-title-row">
+                      <h3>文档写作</h3>
+                      <span class="ver">v0.4.0</span>
+                    </div>
+                    <div class="agent-badges" style="margin-top: 5px">
+                      <span class="badge ok">已安装 v0.3.4</span>
+                      <span class="badge warn">可更新</span>
+                    </div>
+                    <div class="agent-desc">把会话整理成结构化文档，支持长文分段与配图。</div>
+                    <div class="store-meta">
+                      <span class="publisher">官方</span><span>·</span><span>2.3 MB</span><span>·</span><span>11-24 发布</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="meta">2 工具 · 3 技能</span>
+                  <span class="spacer"></span>
+                  <button class="link-btn" data-notes="doc-writer">更新说明</button>
+                  <button class="update-btn" data-update="doc-writer">更新到 v0.4.0</button>
+                </div>
+              </article>
+
+              <article class="agent-card" data-store-state="installed" data-store-id="data-analyst">
+                <div class="agent-top">
+                  <div class="avatar">数</div>
+                  <div style="min-width: 0">
+                    <div class="agent-title-row">
+                      <h3>数据分析</h3>
+                      <span class="ver">v1.0.3</span>
+                    </div>
+                    <div class="agent-badges" style="margin-top: 5px">
+                      <span class="badge ok">已安装</span>
+                    </div>
+                    <div class="agent-desc">读取数据文件、做统计与图表，结论附带口径说明。</div>
+                    <div class="store-meta">
+                      <span class="publisher">官方</span><span>·</span><span>1.1 MB</span><span>·</span><span>11-11 发布</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="meta">2 工具 · 1 技能 · 1 连接器</span>
+                  <span class="spacer"></span>
+                  <button class="install-btn" disabled>已安装</button>
+                </div>
+              </article>
+
+              <article class="agent-card" data-store-state="installed" data-store-id="every-buddy">
+                <div class="agent-top">
+                  <div class="avatar">E</div>
+                  <div style="min-width: 0">
+                    <div class="agent-title-row">
+                      <h3>Every Buddy 助手</h3>
+                      <span class="ver">v2.1.0</span>
+                      <span class="badge" style="font-size: 11px">默认</span>
+                    </div>
+                    <div class="agent-badges" style="margin-top: 5px">
+                      <span class="badge ok">已安装</span>
+                    </div>
+                    <div class="agent-desc">通用办公助手，负责拆任务、找文件、跑命令。</div>
+                    <div class="store-meta">
+                      <span class="publisher">官方</span><span>·</span><span>0.9 MB</span><span>·</span><span>10-30 发布</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="meta">3 工具 · 2 技能</span>
+                  <span class="spacer"></span>
+                  <button class="install-btn" disabled>已安装</button>
+                </div>
+              </article>
+
+              <article class="agent-card" data-store-state="available" data-store-id="test-engineer">
+                <div class="agent-top">
+                  <div class="avatar">测</div>
+                  <div style="min-width: 0">
+                    <div class="agent-title-row">
+                      <h3>测试工程师</h3>
+                      <span class="ver">v1.0.0</span>
+                    </div>
+                    <div class="agent-badges" style="margin-top: 5px">
+                      <span class="badge accent">可安装</span>
+                    </div>
+                    <div class="agent-desc">按改动生成用例，跑 e2e 并用截图对比给出失败定位。</div>
+                    <div class="store-meta">
+                      <span class="publisher">官方</span><span>·</span><span>2.6 MB</span><span>·</span><span>11-18 发布</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="meta">1 工具 · 2 技能 · 1 连接器</span>
+                  <span class="spacer"></span>
+                  <button class="install-btn" data-install="test-engineer">安装</button>
+                </div>
+              </article>
+
+              <article class="agent-card" data-store-state="available" data-store-id="requirement-analyst">
+                <div class="agent-top">
+                  <div class="avatar">需</div>
+                  <div style="min-width: 0">
+                    <div class="agent-title-row">
+                      <h3>需求分析师</h3>
+                      <span class="ver">v0.9.2</span>
+                    </div>
+                    <div class="agent-badges" style="margin-top: 5px">
+                      <span class="badge accent">可安装</span>
+                    </div>
+                    <div class="agent-desc">把口述需求整理成验收标准，标注歧义与缺失信息。</div>
+                    <div class="store-meta">
+                      <span class="publisher">官方</span><span>·</span><span>1.2 MB</span><span>·</span><span>11-06 发布</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="meta">3 技能</span>
+                  <span class="spacer"></span>
+                  <button class="install-btn" data-install="requirement-analyst">安装</button>
+                </div>
+              </article>
+
+              <article class="agent-card" data-store-state="available" data-store-id="release-helper">
+                <div class="agent-top">
+                  <div class="avatar">发</div>
+                  <div style="min-width: 0">
+                    <div class="agent-title-row">
+                      <h3>发布助手</h3>
+                      <span class="ver">v1.5.0</span>
+                    </div>
+                    <div class="agent-badges" style="margin-top: 5px">
+                      <span class="badge accent">可安装</span>
+                    </div>
+                    <div class="agent-desc">按 tag 生成变更说明，检查版本号与构建产物是否一致，顺带核对商店条目里的包大小与校验值，并把结论回写到发布记录。</div>
+                    <div class="store-meta">
+                      <span class="publisher">官方</span><span>·</span><span>3.4 MB</span><span>·</span><span>11-22 发布</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="card-foot">
+                  <span class="meta">2 工具 · 1 技能 · 2 连接器</span>
+                  <span class="spacer"></span>
+                  <button class="install-btn" data-install="release-helper">安装</button>
+                </div>
+              </article>
+            </div>
+
+          </div>
+        </section>
+
+        <section class="stage hidden" data-stage="library">
+          <div class="stage-head">
+            <span class="title">我的能力</span>
+            <span class="hint">能力中心总目录 · 原件只存在本机</span>
+            <span class="spacer"></span>
+            <button class="plain-btn sm" data-import-lib="tool">导入工具</button>
+            <button class="plain-btn sm" data-import-lib="skill">导入技能</button>
+            <button class="plain-btn sm" data-import-lib="mcp">导入连接器</button>
+          </div>
+          <div class="stage-body">
+            <div class="filters" style="padding: 0 0 10px">
+              <button class="chip active" data-lib-filter="all">全部 9</button>
+              <button class="chip" data-lib-filter="tools">工具 3</button>
+              <button class="chip" data-lib-filter="skills">技能 3</button>
+              <button class="chip" data-lib-filter="mcp">连接器 3</button>
+              <span style="flex: 1"></span>
+              <input type="search" placeholder="搜索名称或文件" style="width: 220px" />
+            </div>
+
+            <div class="group" data-lib-group="tools">
+              <div class="group-head">
+                <h4>工具</h4>
+                <span class="desc">一个 .js 一个工具，绑定后复制到智能体 tools/</span>
+                <span class="spacer"></span>
+                <span class="badge">capabilities/tools</span>
+              </div>
+              <div class="row lib-row" data-lib-type="tools">
+                <div class="row-main">
+                  <div class="row-title"><code>echo.js</code><span class="badge accent">工具</span></div>
+                  <div class="row-sub">回显文本，用于验证工具链路。2.4 KB · 修改于 11-20</div>
+                  <div class="usage">被 2 个智能体使用 <span class="mini">代码审查助手</span><span class="mini">前端工程师</span></div>
+                </div>
+                <div class="row-side">
+                  <button class="link-btn">打开位置</button>
+                  <button class="remove" data-lib-remove="echo.js">移除</button>
+                </div>
+              </div>
+              <div class="row lib-row" data-lib-type="tools">
+                <div class="row-main">
+                  <div class="row-title"><code>lint_runner.js</code><span class="badge accent">工具</span></div>
+                  <div class="row-sub">按仓库配置运行 ESLint / Prettier。3.1 KB · 修改于 11-18</div>
+                  <div class="usage">被 2 个智能体使用 <span class="mini">代码审查助手</span><span class="mini">前端工程师</span></div>
+                </div>
+                <div class="row-side">
+                  <button class="link-btn">打开位置</button>
+                  <button class="remove" data-lib-remove="lint_runner.js">移除</button>
+                </div>
+              </div>
+              <div class="row lib-row" data-lib-type="tools">
+                <div class="row-main">
+                  <div class="row-title"><code>git_diff_summary.js</code><span class="badge accent">工具</span><span class="badge warn">未使用</span></div>
+                  <div class="row-sub">汇总未提交改动并标记风险。2.8 KB · 修改于 11-22</div>
+                  <div class="usage">还没有智能体绑定</div>
+                </div>
+                <div class="row-side">
+                  <button class="link-btn">打开位置</button>
+                  <button class="remove" data-lib-remove="git_diff_summary.js">移除</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="group" data-lib-group="skills">
+              <div class="group-head">
+                <h4>技能</h4>
+                <span class="desc">含 SKILL.md 的目录，绑定后整目录复制到智能体 skills/</span>
+                <span class="spacer"></span>
+                <span class="badge">capabilities/skills</span>
+              </div>
+              <div class="row lib-row" data-lib-type="skills">
+                <div class="row-main">
+                  <div class="row-title"><span class="name">代码审查清单</span><code>code-review-checklist</code><span class="badge accent">技能</span></div>
+                  <div class="row-sub">按严重度分级列出必查项。8 个文件 · 36 KB</div>
+                  <div class="usage">被 1 个智能体使用 <span class="mini">代码审查助手</span></div>
+                </div>
+                <div class="row-side">
+                  <button class="link-btn">打开位置</button>
+                  <button class="remove" data-lib-remove="code-review-checklist">移除</button>
+                </div>
+              </div>
+              <div class="row lib-row" data-lib-type="skills">
+                <div class="row-main">
+                  <div class="row-title"><span class="name">提交规范</span><code>git-conventions</code><span class="badge accent">技能</span></div>
+                  <div class="row-sub">Conventional Commits 写法与拆分粒度。3 个文件 · 9 KB</div>
+                  <div class="usage">被 1 个智能体使用 <span class="mini">代码审查助手</span></div>
+                </div>
+                <div class="row-side">
+                  <button class="link-btn">打开位置</button>
+                  <button class="remove" data-lib-remove="git-conventions">移除</button>
+                </div>
+              </div>
+              <div class="row lib-row" data-lib-type="skills">
+                <div class="row-main">
+                  <div class="row-title"><span class="name">PDF 处理</span><code>pdf-tools</code><span class="badge accent">技能</span><span class="badge warn">未使用</span></div>
+                  <div class="row-sub">抽取文本、合并拆分、表单填写。12 个文件 · 210 KB</div>
+                  <div class="usage">还没有智能体绑定</div>
+                </div>
+                <div class="row-side">
+                  <button class="link-btn">打开位置</button>
+                  <button class="remove" data-lib-remove="pdf-tools">移除</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="group" data-lib-group="mcp">
+              <div class="group-head">
+                <h4>连接器</h4>
+                <span class="desc">MCP Server 定义，绑定后复制 JSON 到智能体 connectors/</span>
+                <span class="spacer"></span>
+                <span class="badge">capabilities/connectors</span>
+              </div>
+              <div class="row lib-row" data-lib-type="mcp">
+                <div class="row-main">
+                  <div class="row-title"><code>filesystem.json</code><span class="badge accent">连接器</span><span class="badge ok">已连接</span></div>
+                  <div class="row-sub">stdio · npx @modelcontextprotocol/server-filesystem · 未填敏感项</div>
+                  <div class="usage">被 2 个智能体使用 <span class="mini">代码审查助手</span><span class="mini">数据分析</span></div>
+                </div>
+                <div class="row-side">
+                  <button class="link-btn">打开位置</button>
+                  <button class="remove" data-lib-remove="filesystem">移除</button>
+                </div>
+              </div>
+              <div class="row lib-row" data-lib-type="mcp">
+                <div class="row-main">
+                  <div class="row-title"><code>github.json</code><span class="badge accent">连接器</span><span class="badge ok">已连接</span><span class="badge warn">含密钥</span></div>
+                  <div class="row-sub">http · api.githubcopilot.com/mcp · Token 存在本机</div>
+                  <div class="usage">被 1 个智能体使用 <span class="mini">代码审查助手</span></div>
+                </div>
+                <div class="row-side">
+                  <button class="link-btn">打开位置</button>
+                  <button class="remove" data-lib-remove="github">移除</button>
+                </div>
+              </div>
+              <div class="row lib-row" data-lib-type="mcp">
+                <div class="row-main">
+                  <div class="row-title"><code>postgres.json</code><span class="badge accent">连接器</span><span class="badge warn">未连接</span></div>
+                  <div class="row-sub">stdio · 连接串未填写 · 还没有智能体绑定</div>
+                  <div class="usage">还没有智能体绑定</div>
+                </div>
+                <div class="row-side">
+                  <button class="link-btn">打开位置</button>
+                  <button class="remove" data-lib-remove="postgres">移除</button>
+                </div>
+              </div>
+            </div>
+
+            <p class="legend">
+              <span>这里是原件：修改不会自动更新已复制到智能体的副本，需要回智能体里重新保存。</span>
+              <span>移除原件后，已经复制出去的副本仍可用，但不能再绑定到新智能体。</span>
+            </p>
+          </div>
+        </section>
+      </div>
+
+      <!-- ========== 屏幕二：智能体配置 ========== -->
+      <div class="screen hidden" id="screenConfig">
+        <div class="config-wrap">
+          <header class="config-head">
+            <button class="back-btn" id="backBtn" aria-label="返回能力中心">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                <path d="M9.6 3.2 4.8 8l4.8 4.8" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+            </button>
+            <div class="avatar" id="cfgAvatar">审</div>
+            <div class="config-title">
+              <div class="config-title-row">
+                <h2 id="cfgName">代码审查助手</h2>
+                <span class="ver" id="cfgVer">v1.2.0</span>
+                <span class="badge accent" id="cfgSource">本机包</span>
+              </div>
+              <span class="path" title="绑定与用户配置写入的稳定目录">
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor">
+                  <path
+                    d="M2.2 4.9h4.2l1.2 1.4h6.4v7a.9.9 0 0 1-.9.9H3.1a.9.9 0 0 1-.9-.9V4.9Z"
+                    stroke-width="1.3"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span id="cfgPath">~/.every-buddy/agents/code-reviewer</span>
+                <em id="cfgPkg" style="font-style: normal; color: var(--muted)">包 1.2.0</em>
+              </span>
+            </div>
+            <span class="spacer"></span>
+            <button class="plain-btn sm" id="dirBtn">打开目录</button>
+          </header>
+
+          <div class="config-body">
+            <nav class="config-nav" aria-label="智能体配置">
+              <button class="nav-item active" data-tab="settings">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                  <circle cx="8" cy="8" r="2.2" stroke-width="1.2" />
+                  <path
+                    d="M8 2.2v1.4M8 12.4v1.4M2.2 8h1.4M12.4 8h1.4M3.9 3.9l1 1M11.1 11.1l1 1M12.1 3.9l-1 1M4.9 11.1l-1 1"
+                    stroke-width="1.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+                <span>用户设置</span>
+              </button>
+              <button class="nav-item" data-tab="tools">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                  <path
+                    d="M9.8 2.6a2.6 2.6 0 0 0-3.4 3.4L2.8 9.6l1.6 1.6 3.6-3.6a2.6 2.6 0 0 0 3.4-3.4l-1.6 1.6-1.7-.5-.5-1.7 1.6-1.6Z"
+                    stroke-width="1.2"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span>工具</span>
+              </button>
+              <button class="nav-item" data-tab="skills">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                  <path
+                    d="M8 2.4 13.2 5v6L8 13.6 2.8 11V5L8 2.4Z"
+                    stroke-width="1.2"
+                    stroke-linejoin="round"
+                  />
+                  <path d="M2.8 5 8 7.7l5.2-2.7M8 7.7v5.9" stroke-width="1.2" />
+                </svg>
+                <span>技能配置</span>
+              </button>
+              <button class="nav-item" data-tab="mcp">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                  <path
+                    d="M6.2 3.2a2.4 2.4 0 0 1 3.4 3.4l-2.3 2.3M9.8 12.8a2.4 2.4 0 0 1-3.4-3.4l2.3-2.3"
+                    stroke-width="1.2"
+                    stroke-linecap="round"
+                  />
+                  <path
+                    d="M10.9 3.5a2.4 2.4 0 0 1 2.4 4.1M5.1 8.4a2.4 2.4 0 1 1-1.7-4"
+                    stroke-width="1.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+                <span>连接器配置</span>
+              </button>
+              <div class="spacer"></div>
+              <p class="nav-hint">绑定即复制副本，只存本机。</p>
+              <button class="nav-item" id="structureBtn" style="margin-top: 2px">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor">
+                  <path
+                    d="M5.2 3.4h9M5.2 8h9M5.2 12.6h9M2.4 3.4h.02M2.4 8h.02M2.4 12.6h.02"
+                    stroke-width="1.3"
+                    stroke-linecap="round"
+                  />
+                </svg>
+                <span>磁盘结构</span>
+              </button>
+            </nav>
+
+            <div class="panel">
+              <!-- 用户设置 -->
+              <section data-panel="settings" class="panel hidden">
+                <div class="panel-head">
+                  <h3>用户设置</h3>
+                  <span class="desc">由智能体插件自带的界面渲染，值只存在本机</span>
+                </div>
+                <div class="panel-scroll">
+                  <div id="settingsContent"></div>
+                </div>
+              </section>
+
+              <!-- 工具 -->
+              <section data-panel="tools" class="panel hidden">
+                <div class="panel-head">
+                  <h3>工具</h3>
+                  <span class="desc">勾选后保存时，把能力中心的文件复制到该智能体目录</span>
+                  <span class="copy-target">→ 复制到 <code>tools/</code></span>
+                  <span class="spacer"></span>
+                  <button class="plain-btn sm" data-import="tool">导入工具</button>
+                </div>
+                <div class="filters">
+                  <button class="chip active" data-filter="all">全部</button>
+                  <button class="chip" data-filter="bound">已绑定</button>
+                  <button class="chip" data-filter="lib">我的能力库</button>
+                  <span style="flex: 1"></span>
+                  <input type="search" placeholder="搜索工具" style="width: 180px" />
+                </div>
+                <div class="panel-scroll">
+                  <div class="group">
+                    <div class="group-head">
+                      <h4>内置工具</h4>
+                      <span class="desc">随客户端发布，始终启用，不可取消</span>
+                    </div>
+                    <label class="row locked">
+                      <input class="checkbox" type="checkbox" checked disabled />
+                      <div class="row-main">
+                        <div class="row-title"><code>read</code><span class="badge">内置</span></div>
+                        <div class="row-sub">读取文件内容，支持按行范围截取。</div>
+                      </div>
+                      <div class="row-side"><span class="badge">始终启用</span></div>
+                    </label>
+                    <label class="row locked">
+                      <input class="checkbox" type="checkbox" checked disabled />
+                      <div class="row-main">
+                        <div class="row-title"><code>edit</code><span class="badge">内置</span></div>
+                        <div class="row-sub">按精确文本替换修改文件。</div>
+                      </div>
+                      <div class="row-side"><span class="badge">始终启用</span></div>
+                    </label>
+                    <label class="row locked">
+                      <input class="checkbox" type="checkbox" checked disabled />
+                      <div class="row-main">
+                        <div class="row-title"><code>shell_exec</code><span class="badge">内置</span></div>
+                        <div class="row-sub">在本机执行 shell 命令，超时可中断。</div>
+                      </div>
+                      <div class="row-side"><span class="badge">始终启用</span></div>
+                    </label>
+                  </div>
+
+                  <div class="group" data-group="tools-lib">
+                    <div class="group-head">
+                      <h4>我的工具</h4>
+                      <span class="desc">能力中心总目录 · 导入一次，所有智能体可勾选</span>
+                      <span class="spacer"></span>
+                      <span class="badge">能力中心总目录 · ~/.every-buddy/capabilities/tools</span>
+                    </div>
+                    <label class="row">
+                      <input class="checkbox" type="checkbox" checked data-kind="tools" data-id="echo" />
+                      <div class="row-main">
+                        <div class="row-title"><code>echo</code><span class="badge accent">自建</span></div>
+                        <div class="row-sub">回显文本，用于验证工具链路。</div>
+                      </div>
+                      <div class="row-side">
+                        <button class="remove" data-remove="tool" data-name="echo">从能力中心移除</button>
+                      </div>
+                    </label>
+                    <label class="row">
+                      <input class="checkbox" type="checkbox" checked data-kind="tools" data-id="lint_runner" />
+                      <div class="row-main">
+                        <div class="row-title"><code>lint_runner</code><span class="badge accent">自建</span></div>
+                        <div class="row-sub">按仓库配置运行 ESLint / Prettier，返回结构化问题列表。</div>
+                      </div>
+                      <div class="row-side">
+                        <button class="remove" data-remove="tool" data-name="lint_runner">从能力中心移除</button>
+                      </div>
+                    </label>
+                    <label class="row">
+                      <input class="checkbox" type="checkbox" data-kind="tools" data-id="git_diff_summary" />
+                      <div class="row-main">
+                        <div class="row-title"><code>git_diff_summary</code><span class="badge accent">自建</span></div>
+                        <div class="row-sub">汇总未提交改动，按文件给出增删行数与风险标记。</div>
+                      </div>
+                      <div class="row-side">
+                        <button class="remove" data-remove="tool" data-name="git_diff_summary">从能力中心移除</button>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div class="group">
+                    <div class="group-head">
+                      <h4>插件工具</h4>
+                      <span class="desc">随插件包安装，只读；重新安装插件后更新</span>
+                      <span class="spacer"></span>
+                      <span class="badge">code-reviewer@1.2.0</span>
+                    </div>
+                    <label class="row locked">
+                      <input class="checkbox" type="checkbox" checked disabled />
+                      <div class="row-main">
+                        <div class="row-title"><code>review_note</code><span class="badge">插件</span></div>
+                        <div class="row-sub">把审查结论写回代码行内注释，包内固定启用。</div>
+                      </div>
+                      <div class="row-side"><span class="badge">只读</span></div>
+                    </label>
+                  </div>
+                </div>
+              </section>
+
+              <!-- 技能配置 -->
+              <section data-panel="skills" class="panel hidden">
+                <div class="panel-head">
+                  <h3>技能配置</h3>
+                  <span class="desc">勾选后保存时，把技能目录复制到该智能体</span>
+                  <span class="copy-target">→ 复制到 <code>skills/</code></span>
+                  <span class="spacer"></span>
+                  <button class="plain-btn sm" data-import="skill">导入技能</button>
+                </div>
+                <div class="filters">
+                  <button class="chip active" data-filter="all">全部</button>
+                  <button class="chip" data-filter="bound">已绑定</button>
+                  <button class="chip" data-filter="lib">我的能力库</button>
+                  <span style="flex: 1"></span>
+                  <input type="search" placeholder="搜索技能" style="width: 180px" />
+                </div>
+                <div class="panel-scroll">
+                  <div class="group" data-group="skills-lib">
+                    <div class="group-head">
+                      <h4>我的技能</h4>
+                      <span class="desc">本机目录，导入一次即可在多个智能体复用</span>
+                      <span class="spacer"></span>
+                      <span class="badge">能力中心总目录 · ~/.every-buddy/capabilities/skills</span>
+                    </div>
+                    <label class="row">
+                      <input class="checkbox" type="checkbox" checked data-kind="skills" data-id="code-review-checklist" />
+                      <div class="row-main">
+                        <div class="row-title">
+                          <span class="name">代码审查清单</span>
+                          <code>code-review-checklist</code>
+                        </div>
+                        <div class="row-sub">按严重度分级列出必查项，含语言专项规则与常见反模式。</div>
+                      </div>
+                      <div class="row-side">
+                        <span class="badge">8 个文件</span>
+                        <button class="remove" data-remove="skill" data-name="代码审查清单">从能力中心移除</button>
+                      </div>
+                    </label>
+                    <label class="row">
+                      <input class="checkbox" type="checkbox" checked data-kind="skills" data-id="git-conventions" />
+                      <div class="row-main">
+                        <div class="row-title">
+                          <span class="name">提交规范</span>
+                          <code>git-conventions</code>
+                        </div>
+                        <div class="row-sub">Conventional Commits 写法、拆分粒度与中文正文格式。</div>
+                      </div>
+                      <div class="row-side">
+                        <span class="badge">3 个文件</span>
+                        <button class="remove" data-remove="skill" data-name="提交规范">从能力中心移除</button>
+                      </div>
+                    </label>
+                    <label class="row">
+                      <input class="checkbox" type="checkbox" data-kind="skills" data-id="pdf-tools" />
+                      <div class="row-main">
+                        <div class="row-title">
+                          <span class="name">PDF 处理</span>
+                          <code>pdf-tools</code>
+                        </div>
+                        <div class="row-sub">抽取文本、合并拆分、表单填写与扫描件识别的操作指引。</div>
+                      </div>
+                      <div class="row-side">
+                        <span class="badge">12 个文件</span>
+                        <button class="remove" data-remove="skill" data-name="PDF 处理">从能力中心移除</button>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div class="group">
+                    <div class="group-head">
+                      <h4>插件技能</h4>
+                      <span class="desc">随插件包安装，只读</span>
+                      <span class="spacer"></span>
+                      <span class="badge">code-reviewer@1.2.0</span>
+                    </div>
+                    <label class="row locked">
+                      <input class="checkbox" type="checkbox" checked disabled />
+                      <div class="row-main">
+                        <div class="row-title">
+                          <span class="name">审查规则</span>
+                          <code>review-rules</code>
+                        </div>
+                        <div class="row-sub">该插件的默认规则集，包内固定启用。</div>
+                      </div>
+                      <div class="row-side"><span class="badge">只读</span></div>
+                    </label>
+                  </div>
+                </div>
+              </section>
+
+              <!-- 连接器配置 -->
+              <section data-panel="mcp" class="panel hidden">
+                <div class="panel-head">
+                  <h3>连接器配置</h3>
+                  <span class="desc">连接器就是 MCP Server；勾选后保存时复制连接定义到本智能体</span>
+                  <span class="copy-target">→ 复制到 <code>connectors/</code></span>
+                  <span class="spacer"></span>
+                  <button class="plain-btn sm" data-import="mcp">导入连接器</button>
+                </div>
+                <div class="filters">
+                  <button class="chip active" data-filter="all">全部</button>
+                  <button class="chip" data-filter="bound">已绑定</button>
+                  <button class="chip" data-filter="lib">我的能力库</button>
+                  <span style="flex: 1"></span>
+                  <input type="search" placeholder="搜索连接器" style="width: 180px" />
+                </div>
+                <div class="panel-scroll">
+                  <div class="group" data-group="mcp-lib">
+                    <div class="group-head">
+                      <h4>我的连接器</h4>
+                      <span class="desc">勾选整个 Server，或展开后只勾部分工具</span>
+                      <span class="spacer"></span>
+                      <span class="badge">能力中心总目录 · ~/.every-buddy/capabilities/connectors</span>
+                    </div>
+
+                    <div class="mcp-row">
+                      <div class="mcp-head">
+                        <input class="checkbox" type="checkbox" checked data-kind="mcp" data-id="filesystem" data-server />
+                        <div class="row-main">
+                          <div class="mcp-name-row">
+                            <span class="name">filesystem</span>
+                            <span class="badge ok">已连接</span>
+                            <span class="badge">stdio</span>
+                            <span class="transport">npx -y @modelcontextprotocol/server-filesystem</span>
+                          </div>
+                          <div class="mcp-sub">
+                            <span>访问白名单目录内的文件系统</span>
+                            <span class="mono">5 个工具 · 已启用 3 个</span>
+                            <button class="mcp-toggle" data-expand="fs">展开工具 ▾</button>
+                          </div>
+                        </div>
+                        <div class="row-side">
+                          <button class="remove" data-remove="connector" data-name="filesystem">从能力中心移除</button>
+                        </div>
+                      </div>
+                      <div class="mcp-tools hidden" data-tools="fs">
+                        <div class="mcp-tools-head">
+                          <input class="checkbox" type="checkbox" data-tools-all="fs" />
+                          <span>全选本 Server 的工具</span>
+                          <span class="spacer"></span>
+                          <span>只勾需要的工具，减少上下文与误调用</span>
+                        </div>
+                        <label class="mcp-tool-row">
+                          <input class="checkbox" type="checkbox" checked data-kind="mcpTool" data-id="fs/read_file" />
+                          <code>read_file</code>
+                          <span class="desc">读取文件内容</span>
+                        </label>
+                        <label class="mcp-tool-row">
+                          <input class="checkbox" type="checkbox" checked data-kind="mcpTool" data-id="fs/list_dir" />
+                          <code>list_dir</code>
+                          <span class="desc">列出目录条目</span>
+                        </label>
+                        <label class="mcp-tool-row">
+                          <input class="checkbox" type="checkbox" checked data-kind="mcpTool" data-id="fs/search" />
+                          <code>search</code>
+                          <span class="desc">按关键词搜索文件</span>
+                        </label>
+                        <label class="mcp-tool-row">
+                          <input class="checkbox" type="checkbox" data-kind="mcpTool" data-id="fs/write_file" />
+                          <code>write_file</code>
+                          <span class="desc">写入文件（本智能体未开启）</span>
+                        </label>
+                        <label class="mcp-tool-row">
+                          <input class="checkbox" type="checkbox" data-kind="mcpTool" data-id="fs/move" />
+                          <code>move</code>
+                          <span class="desc">移动或重命名</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="mcp-row">
+                      <div class="mcp-head">
+                        <input class="checkbox" type="checkbox" checked data-kind="mcp" data-id="github" data-server />
+                        <div class="row-main">
+                          <div class="mcp-name-row">
+                            <span class="name">github</span>
+                            <span class="badge ok">已连接</span>
+                            <span class="badge warn">需要 Token</span>
+                            <span class="badge">http</span>
+                            <span class="transport">https://api.githubcopilot.com/mcp</span>
+                          </div>
+                          <div class="mcp-sub">
+                            <span>读取仓库、Issue 与 PR</span>
+                            <span class="mono">12 个工具 · 已启用 12 个</span>
+                            <button class="mcp-toggle" data-expand="gh">展开工具 ▾</button>
+                          </div>
+                        </div>
+                        <div class="row-side">
+                          <button class="remove" data-remove="connector" data-name="github">从能力中心移除</button>
+                        </div>
+                      </div>
+                      <div class="mcp-tools hidden" data-tools="gh">
+                        <div class="mcp-tools-head">
+                          <input class="checkbox" type="checkbox" checked data-tools-all="gh" />
+                          <span>全选本 Server 的工具</span>
+                          <span class="spacer"></span>
+                          <span>Token 保存在本机配置里</span>
+                        </div>
+                        <label class="mcp-tool-row">
+                          <input class="checkbox" type="checkbox" checked data-kind="mcpTool" data-id="gh/list_prs" />
+                          <code>list_prs</code>
+                          <span class="desc">列出 Pull Request</span>
+                        </label>
+                        <label class="mcp-tool-row">
+                          <input class="checkbox" type="checkbox" checked data-kind="mcpTool" data-id="gh/get_diff" />
+                          <code>get_diff</code>
+                          <span class="desc">读取 PR 变更</span>
+                        </label>
+                        <label class="mcp-tool-row">
+                          <input class="checkbox" type="checkbox" checked data-kind="mcpTool" data-id="gh/create_comment" />
+                          <code>create_comment</code>
+                          <span class="desc">在 PR 上写评论</span>
+                        </label>
+                        <label class="mcp-tool-row">
+                          <input class="checkbox" type="checkbox" checked data-kind="mcpTool" data-id="gh/issues" />
+                          <code>issues</code>
+                          <span class="desc">查询与更新 Issue</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="mcp-row">
+                      <div class="mcp-head">
+                        <input class="checkbox" type="checkbox" data-kind="mcp" data-id="postgres" data-server />
+                        <div class="row-main">
+                          <div class="mcp-name-row">
+                            <span class="name">postgres</span>
+                            <span class="badge warn">未连接</span>
+                            <span class="badge">stdio</span>
+                            <span class="transport">npx -y @modelcontextprotocol/server-postgres</span>
+                          </div>
+                          <div class="mcp-sub">
+                            <span>只读查询开发库</span>
+                            <span class="mono">连接串未填写</span>
+                            <button class="mcp-toggle" data-expand="pg">展开工具 ▾</button>
+                          </div>
+                        </div>
+                        <div class="row-side">
+                          <button class="remove" data-remove="connector" data-name="postgres">从能力中心移除</button>
+                        </div>
+                      </div>
+                      <div class="mcp-tools hidden" data-tools="pg">
+                        <div class="mcp-tools-head">
+                          <input class="checkbox" type="checkbox" data-tools-all="pg" />
+                          <span>全选本 Server 的工具</span>
+                          <span class="spacer"></span>
+                          <span>连接成功后才能勾选</span>
+                        </div>
+                        <label class="mcp-tool-row" style="opacity: 0.6">
+                          <input class="checkbox" type="checkbox" disabled />
+                          <code>query</code>
+                          <span class="desc">执行只读 SQL</span>
+                        </label>
+                        <label class="mcp-tool-row" style="opacity: 0.6">
+                          <input class="checkbox" type="checkbox" disabled />
+                          <code>list_tables</code>
+                          <span class="desc">列出表与字段</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <p class="legend">
+                    <span><i class="i-accent"></i>已勾选并复制到本智能体</span>
+                    <span><i class="i-muted"></i>能力中心有、但本智能体未复制</span>
+                    <span>连接器未连接时不允许勾选工具，可先保存 Server 定义</span>
+                  </p>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <footer class="savebar">
+            <span class="dirty idle" id="dirtyText">没有未保存的修改</span>
+            <span class="spacer"></span>
+            <span class="save-hint" id="saveHint">保存时把勾选项从能力中心复制到智能体目录</span>
+            <button class="plain-btn" id="discardBtn">放弃</button>
+            <button class="primary-btn" id="saveBtn" disabled>保存并复制</button>
+          </footer>
+        </div>
+      </div>
+    </div>
+
+    <!-- 抽屉 -->
+    <div class="drawer-mask" id="drawerMask"></div>
+    <aside class="drawer" id="drawer" aria-hidden="true">
+      <header class="drawer-head">
+        <h3 id="drawerTitle">导入</h3>
+        <button class="close" id="drawerClose" aria-label="关闭">×</button>
+      </header>
+      <div class="drawer-body" id="drawerBody"></div>
+      <footer class="drawer-foot">
+        <button class="plain-btn" id="drawerCancel">取消</button>
+        <button class="primary-btn" id="drawerConfirm">确认导入</button>
+      </footer>
+    </aside>
+
+    <div class="toast" id="toast"></div>
+
+    <script>
+      /* ---------------- 基础交互 ---------------- */
+      const $ = (sel, root = document) => root.querySelector(sel)
+      const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel))
+
+      const html = document.documentElement
+      $('#themeBtn').addEventListener('click', () => {
+        html.dataset.theme = html.dataset.theme === 'dark' ? 'light' : 'dark'
+      })
+
+      const toast = (text) => {
+        const el = $('#toast')
+        el.innerHTML = '<span class="ok">✓</span>' + text
+        el.classList.add('show')
+        clearTimeout(toast.timer)
+        toast.timer = setTimeout(() => el.classList.remove('show'), 2600)
+      }
+
+      /* 描述被截断时，悬停显示完整文本 */
+      const descTip = document.createElement('div')
+      descTip.className = 'desc-tip'
+      document.body.appendChild(descTip)
+      const DESC_SEL = '.agent-desc'
+      document.addEventListener('mousemove', (e) => {
+        const el = e.target.closest ? e.target.closest(DESC_SEL) : null
+        if (!el || el.scrollHeight <= el.clientHeight + 1) {
+          descTip.classList.remove('show')
+          return
+        }
+        descTip.textContent = el.textContent.trim().replace(/\s+/g, ' ')
+        descTip.classList.add('show')
+        const gap = 14
+        const rect = descTip.getBoundingClientRect()
+        let x = e.clientX + gap
+        let y = e.clientY + gap
+        if (x + rect.width > window.innerWidth - 8) x = e.clientX - rect.width - gap
+        if (y + rect.height > window.innerHeight - 8) y = e.clientY - rect.height - gap
+        descTip.style.left = Math.max(8, x) + 'px'
+        descTip.style.top = Math.max(8, y) + 'px'
+      })
+      document.addEventListener('mouseleave', () => descTip.classList.remove('show'))
+
+      const screenAgents = $('#screenAgents')
+      const screenConfig = $('#screenConfig')
+
+      const agents = {
+        'code-reviewer': {
+          name: '代码审查助手',
+          ver: 'v1.2.0',
+          avatar: '审',
+          source: '商店',
+          path: '~/.every-buddy/agents/code-reviewer',
+          pkg: 'packages/code-reviewer/1.2.0',
+          hasUserSettings: true
+        },
+        'doc-writer': {
+          name: '文档写作',
+          ver: 'v0.3.4',
+          avatar: '文',
+          source: '商店',
+          path: '~/.every-buddy/agents/doc-writer',
+          pkg: 'packages/doc-writer/0.3.4',
+          hasUserSettings: true
+        },
+        'frontend-dev': {
+          name: '前端工程师',
+          ver: 'v2.0.1',
+          avatar: '前',
+          source: '本机导入',
+          path: '~/.every-buddy/agents/frontend-dev',
+          pkg: 'packages/frontend-dev/2.0.1',
+          hasUserSettings: true
+        },
+        'data-analyst': {
+          name: '数据分析',
+          ver: 'v1.0.3',
+          avatar: '数',
+          source: '商店',
+          path: '~/.every-buddy/agents/data-analyst',
+          pkg: 'packages/data-analyst/1.0.3',
+          hasUserSettings: true
+        },
+        'every-buddy': {
+          name: 'Every Buddy 助手',
+          ver: 'v2.1.0',
+          avatar: 'E',
+          source: '商店',
+          path: '~/.every-buddy/agents/every-buddy',
+          pkg: 'packages/every-buddy/2.1.0',
+          hasUserSettings: true
+        }
+      }
+
+      let currentAgent = 'code-reviewer'
+
+      // 打开配置页
+      $$('[data-agent]').forEach((btn) => {
+        btn.addEventListener('click', () => openConfig(btn.dataset.agent))
+        btn.addEventListener('dblclick', () => openConfig(btn.dataset.agent))
+      })
+
+      function openConfig(id) {
+        currentAgent = id
+        const a = agents[id]
+        if (!a) return
+        $('#cfgName').textContent = a.name
+        $('#cfgVer').textContent = a.ver
+        $('#cfgAvatar').textContent = a.avatar
+        const sourceBadge = $('#cfgSource')
+        sourceBadge.textContent = a.source
+        sourceBadge.className = 'badge ' + (a.source === '商店' ? 'accent' : '')
+        $('#cfgPath').textContent = a.path
+        $('#cfgPkg').textContent = '包 ' + a.pkg.replace(/^packages\//, '')
+        $('#saveHint').innerHTML = '保存时把勾选项复制到本智能体目录，并更新 capabilities.json'
+        renderSettings(a)
+        screenAgents.classList.add('hidden')
+        screenConfig.classList.remove('hidden')
+        resetDirty()
+        switchTab('settings')
+      }
+
+      function renderSettings(a) {
+        const box = $('#settingsContent')
+        if (a.hasUserSettings) {
+          box.innerHTML = `
+            <div class="settings-panel">
+              <div class="settings-card">
+                <div class="settings-note">
+                  <span>ⓘ</span>
+                  <span>这一块就是现在的「配置弹窗」。改成页面后嵌在这里，<b>不再以浮层出现</b>；
+                    字段、校验与保存动作仍由插件自己的 <code>ui/index.html</code> 决定。</span>
+                </div>
+                <div class="field">
+                  <label>默认仓库路径</label>
+                  <input type="text" value="~/Documents/ygcz/every-code" />
+                </div>
+                <div class="field">
+                  <label>审查严格度</label>
+                  <select>
+                    <option>严格（阻塞明显问题）</option>
+                    <option>标准</option>
+                    <option>宽松（只提示）</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>提交前自动跑测试</label>
+                  <div class="row-inline">
+                    <button class="switch" role="switch" aria-checked="true"
+                      onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true')"></button>
+                    <span style="font-size:12px;color:var(--muted)">开启后每次保存前执行 lint 与单测</span>
+                  </div>
+                </div>
+              </div>
+            </div>`
+          return
+        }
+        box.innerHTML = `
+          <div class="empty-state">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
+              <circle cx="12" cy="12" r="9" stroke-width="1.5" />
+              <path d="M12 7.5v5.2M12 16.2v.2" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+            <div class="t">该智能体没有提供配置界面</div>
+            <div class="d">
+              包内没有 <code style="font-family: var(--mono)">ui/index.html</code>，所以没有可编辑的用户设置。<br />
+              工具 / 技能 / 连接器仍然可以在本机绑定。
+            </div>
+          </div>`
+      }
+
+      $('#backBtn').addEventListener('click', () => {
+        if (isDirty && !confirm('还有未保存的修改，确定返回能力中心？')) return
+        screenConfig.classList.add('hidden')
+        screenAgents.classList.remove('hidden')
+      })
+
+      // 标签切换
+      function switchTab(name) {
+        $$('.config-nav .nav-item[data-tab]').forEach((b) =>
+          b.classList.toggle('active', b.dataset.tab === name)
+        )
+        $$('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== name))
+        const panel = $(`[data-panel="${name}"]`)
+        if (panel) {
+          const scroll = panel.classList.contains('panel') ? $('.panel-scroll', panel) : panel
+          if (scroll) scroll.scrollTop = 0
+        }
+      }
+      $$('.config-nav .nav-item[data-tab]').forEach((b) =>
+        b.addEventListener('click', () => switchTab(b.dataset.tab))
+      )
+
+      // 筛选 chip
+      $$('.filters').forEach((bar) => {
+        bar.addEventListener('click', (e) => {
+          const chip = e.target.closest('.chip')
+          if (!chip) return
+          $$('.chip', bar).forEach((c) => c.classList.toggle('active', c === chip))
+          const filter = chip.dataset.filter
+          const rows = $$('.row, .mcp-row', bar.parentElement)
+          rows.forEach((row) => {
+            if (filter === 'all' || filter === 'lib') {
+              row.style.display = ''
+              return
+            }
+            const box = $('input.checkbox[data-kind]', row)
+            row.style.display = box && box.checked ? '' : 'none'
+          })
+        })
+      })
+
+      // 连接器展开
+      $$('.mcp-toggle').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const box = $(`[data-tools="${btn.dataset.expand}"]`)
+          if (!box) return
+          const hidden = box.classList.toggle('hidden')
+          btn.textContent = hidden ? '展开工具 ▾' : '收起工具 ▴'
+        })
+      })
+
+      // 连接器：勾选 Server 联动工具
+      $$('input[data-server]').forEach((serverBox) => {
+        const id = serverBox.dataset.id
+        const toolsBox = $(`[data-tools="${id === 'filesystem' ? 'fs' : id === 'github' ? 'gh' : 'pg'}"]`)
+        if (!toolsBox) return
+        const tools = $$('input[data-kind="mcpTool"]', toolsBox).filter((t) => !t.disabled)
+        const allBox = $('input[data-tools-all]', toolsBox)
+
+        serverBox.addEventListener('change', () => {
+          tools.forEach((t) => {
+            t.checked = serverBox.checked
+          })
+          if (allBox) {
+            allBox.checked = serverBox.checked
+            allBox.dataset.partial = 'false'
+          }
+          markDirty()
+        })
+
+        tools.forEach((t) =>
+          t.addEventListener('change', () => {
+            const on = tools.filter((x) => x.checked).length
+            serverBox.checked = on > 0
+            serverBox.dataset.partial = on > 0 && on < tools.length ? 'true' : 'false'
+            if (allBox) {
+              allBox.checked = on === tools.length
+              allBox.dataset.partial = on > 0 && on < tools.length ? 'true' : 'false'
+            }
+            markDirty()
+            })
+        )
+
+        if (allBox) {
+          allBox.addEventListener('change', () => {
+            tools.forEach((t) => (t.checked = allBox.checked))
+            serverBox.checked = allBox.checked
+            serverBox.dataset.partial = 'false'
+            markDirty()
+            })
+        }
+      })
+
+      /* ---------------- 脏状态与保存 ---------------- */
+      let isDirty = false
+      function markDirty() {
+        isDirty = true
+        $('#dirtyText').textContent = '有未保存的修改'
+        $('#dirtyText').classList.remove('idle')
+        $('#saveBtn').disabled = false
+      }
+      function resetDirty() {
+        isDirty = false
+        $('#dirtyText').textContent = '没有未保存的修改'
+        $('#dirtyText').classList.add('idle')
+        $('#saveBtn').disabled = true
+      }
+
+      $$('input[data-kind]:not([data-server]):not([data-kind="mcpTool"])').forEach((box) =>
+        box.addEventListener('change', () => {
+          markDirty()
+        })
+      )
+
+      // 用户设置里的输入框也算修改
+      $('#settingsContent').addEventListener('input', markDirty)
+      $('#settingsContent').addEventListener('change', markDirty)
+
+
+      $('#saveBtn').addEventListener('click', () => {
+        const path = agents[currentAgent].path
+        const tools = $$('input[data-kind="tools"]').filter((b) => b.checked).length
+        const skills = $$('input[data-kind="skills"]').filter((b) => b.checked).length
+        const mcp = $$('input[data-kind="mcp"][data-server]').filter((b) => b.checked).length
+        resetDirty()
+        toast(
+          `已复制 ${tools + skills + mcp} 项到 ${path}，未勾选的副本已删除（能力中心原件保留）`
+        )
+      })
+
+      $('#discardBtn').addEventListener('click', () => {
+        if (!isDirty) return
+        resetDirty()
+        toast('已放弃本次修改（原型仅重置保存状态）')
+      })
+
+      /* ---------------- 导入抽屉 ---------------- */
+      const drawer = $('#drawer')
+      const mask = $('#drawerMask')
+      const drawerTitle = $('#drawerTitle')
+      const drawerBody = $('#drawerBody')
+      let importKind = 'tool'
+      let importTarget = 'agent'
+
+      const importCopy = {
+        tool: {
+          title: '导入工具',
+          lead:
+            '工具是单个 .js 文件（CommonJS），导入后复制到能力中心的总目录。之后的任意智能体都能在「工具」里勾选，保存时再复制一份到智能体目录。',
+          extra: `
+            <div class="file-chip">
+              <code>echo.js</code>
+              <span style="flex:1">已选择 · 2.4 KB</span>
+              <span class="badge accent">待导入</span>
+            </div>
+            <p class="lead">导入位置：<code style="font-family:var(--mono)">~/.every-buddy/capabilities/tools/echo.js</code></p>
+            <p class="lead">不依赖 npm 包，可 require Node 内置模块；同名工具会要求覆盖确认。</p>`
+        },
+        skill: {
+          title: '导入技能',
+          lead:
+            '技能是一个包含 SKILL.md 的目录，也可以选择 zip。导入后复制到能力中心总目录，其他智能体可直接勾选，保存时再复制到各自的目录。',
+          extra: `
+            <div class="file-chip">
+              <code>code-review-checklist.zip</code>
+              <span style="flex:1">已选择 · 38 KB · 8 个文件</span>
+              <span class="badge accent">待导入</span>
+            </div>
+            <p class="lead">导入位置：<code style="font-family:var(--mono)">~/.every-buddy/capabilities/skills/code-review-checklist/</code></p>
+            <p class="lead">校验：必须有 SKILL.md；单文件 ≤ 2MB，总大小 ≤ 32MB。</p>`
+        },
+        mcp: {
+          title: '导入连接器',
+          lead:
+            '连接器就是 MCP Server。粘贴 JSON 或手填命令 / 地址，导入后定义只保存在本机，不上传服务端。',
+          extra: `
+            <pre class="code-block">{
+  "name": "postgres",
+  "transport": "stdio",
+  "command": "npx",
+  "args": ["-y", "@modelcontextprotocol/server-postgres"],
+  "env": { "DATABASE_URL": "" }
+}</pre>
+            <p class="lead">敏感字段（Token、连接串）留在本机配置里，不进服务端。</p>`
+        }
+      }
+
+      const dropHtml = `
+        <label class="drop">
+          <b>点击选择文件</b>
+          工具选 .js，技能选目录或 .zip
+        </label>`
+
+      $$('[data-import]').forEach((btn) =>
+        btn.addEventListener('click', () => openDrawer(btn.dataset.import, 'agent'))
+      )
+      $$('[data-import-lib]').forEach((btn) =>
+        btn.addEventListener('click', () => openDrawer(btn.dataset.importLib, 'library'))
+      )
+
+      function openDrawer(kind, target = 'agent') {
+        importKind = kind
+        importTarget = target
+        pendingUpdate = null
+        drawerTitle.textContent = importCopy[kind].title
+        drawerBody.innerHTML = importCopy[kind].lead
+          ? `<p class="lead">${importCopy[kind].lead}</p>` + importCopy[kind].extra
+          : importCopy[kind].extra
+        const confirm = $('#drawerConfirm')
+        confirm.style.display = ''
+        confirm.textContent = '确认导入'
+        $('#drawerCancel').textContent = '取消'
+        drawer.classList.add('show')
+        drawer.setAttribute('aria-hidden', 'false')
+        mask.classList.add('show')
+      }
+
+      function closeDrawer() {
+        drawer.classList.remove('show')
+        drawer.setAttribute('aria-hidden', 'true')
+        mask.classList.remove('show')
+        $('#drawerConfirm').style.display = ''
+        $('#drawerConfirm').textContent = '确认导入'
+        $('#drawerCancel').textContent = '取消'
+        pendingUpdate = null
+      }
+
+      $('#drawerClose').addEventListener('click', closeDrawer)
+      $('#drawerCancel').addEventListener('click', closeDrawer)
+      mask.addEventListener('click', closeDrawer)
+
+      const importedRows = {
+        tool: `
+          <label class="row">
+            <input class="checkbox" type="checkbox" checked data-kind="tools" data-id="http_probe" />
+            <div class="row-main">
+              <div class="row-title"><code>http_probe</code><span class="badge accent">自建</span></div>
+              <div class="row-sub">刚刚导入：发送一个 HTTP 请求，返回状态码与响应头，用于排查接口连通性。</div>
+            </div>
+            <div class="row-side">
+              <button class="remove" data-remove="tool" data-name="http_probe">从能力中心移除</button>
+            </div>
+          </label>`,
+        skill: `
+          <label class="row">
+            <input class="checkbox" type="checkbox" checked data-kind="skills" data-id="api-contract-review" />
+            <div class="row-main">
+              <div class="row-title">
+                <span class="name">接口契约审查</span>
+                <code>api-contract-review</code>
+              </div>
+              <div class="row-sub">刚刚导入：对照 OpenAPI 检查字段命名、状态码与错误结构。</div>
+            </div>
+            <div class="row-side">
+              <span class="badge">6 个文件</span>
+              <button class="remove" data-remove="skill" data-name="接口契约审查">从能力中心移除</button>
+            </div>
+          </label>`,
+        mcp: `
+          <div class="mcp-row">
+            <div class="mcp-head">
+              <input class="checkbox" type="checkbox" checked data-kind="mcp" data-id="notion" data-server />
+              <div class="row-main">
+                <div class="mcp-name-row">
+                  <span class="name">notion</span>
+                  <span class="badge ok">已连接</span>
+                  <span class="badge">http</span>
+                  <span class="transport">https://mcp.notion.com/mcp</span>
+                </div>
+                <div class="mcp-sub"><span>刚刚导入：读取页面与数据库</span><span class="mono">4 个工具 · 已启用 4 个</span></div>
+              </div>
+              <div class="row-side">
+                <button class="remove" data-remove="connector" data-name="notion">从能力中心移除</button>
+              </div>
+            </div>
+          </div>`
+      }
+
+      /* ---------------- 我的能力（总目录） ---------------- */
+      const libraryRows = {
+        tool: `
+          <div class="row lib-row" data-lib-type="tools">
+            <div class="row-main">
+              <div class="row-title"><code>http_probe.js</code><span class="badge accent">工具</span></div>
+              <div class="row-sub">刚刚导入：发送 HTTP 请求，返回状态码与响应头。1.8 KB</div>
+              <div class="usage">还没有智能体绑定</div>
+            </div>
+            <div class="row-side">
+              <button class="link-btn">打开位置</button>
+              <button class="remove" data-lib-remove="http_probe.js">移除</button>
+            </div>
+          </div>`,
+        skill: `
+          <div class="row lib-row" data-lib-type="skills">
+            <div class="row-main">
+              <div class="row-title"><span class="name">接口契约审查</span><code>api-contract-review</code><span class="badge accent">技能</span></div>
+              <div class="row-sub">刚刚导入：对照 OpenAPI 检查字段命名与错误结构。6 个文件 · 24 KB</div>
+              <div class="usage">还没有智能体绑定</div>
+            </div>
+            <div class="row-side">
+              <button class="link-btn">打开位置</button>
+              <button class="remove" data-lib-remove="api-contract-review">移除</button>
+            </div>
+          </div>`,
+        mcp: `
+          <div class="row lib-row" data-lib-type="mcp">
+            <div class="row-main">
+              <div class="row-title"><code>notion.json</code><span class="badge accent">连接器</span><span class="badge ok">已连接</span></div>
+              <div class="row-sub">刚刚导入：http · mcp.notion.com/mcp · 读取页面与数据库</div>
+              <div class="usage">还没有智能体绑定</div>
+            </div>
+            <div class="row-side">
+              <button class="link-btn">打开位置</button>
+              <button class="remove" data-lib-remove="notion">移除</button>
+            </div>
+          </div>`
+      }
+
+      function updateLibCount() {
+        const count = $$('.lib-row').length
+        const chips = $$('[data-lib-filter]')
+        chips[0].textContent = `全部 ${count}`
+      }
+
+      // 我的能力：分类筛选
+      $$('[data-lib-filter]').forEach((chip) =>
+        chip.addEventListener('click', () => {
+          $$('[data-lib-filter]').forEach((c) => c.classList.toggle('active', c === chip))
+          const filter = chip.dataset.libFilter
+          $$('.group[data-lib-group]').forEach((group) =>
+            group.classList.toggle('hidden', filter !== 'all' && group.dataset.libGroup !== filter)
+          )
+        })
+      )
+
+      // 我的能力：移除原件
+      const libraryStage = $('[data-stage="library"]')
+      if (libraryStage) {
+        libraryStage.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-lib-remove]')
+          if (!btn) return
+          if (
+            !confirm(
+              `从能力中心移除「${btn.dataset.libRemove}」？已复制到智能体目录的副本不受影响，但之后不能再绑定到新智能体。`
+            )
+          )
+            return
+          btn.closest('.lib-row').remove()
+          updateLibCount()
+          toast('已从能力中心移除原件（原型演示）')
+        })
+      }
+
+      // 侧栏：智能体 / 我的能力
+      $$('.nav-item[data-nav]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          $$('.nav-item[data-nav]').forEach((b) => b.classList.toggle('active', b === btn))
+          $$('.stage[data-stage]').forEach((stage) =>
+            stage.classList.toggle('hidden', stage.dataset.stage !== btn.dataset.nav)
+          )
+        })
+      )
+
+      $('#drawerConfirm').addEventListener('click', () => {
+        if (pendingUpdate) {
+          const entry = pendingUpdate
+          pendingUpdate = null
+          applyUpdate(entry)
+          closeDrawer()
+          return
+        }
+        if (importTarget === 'library') {
+          const groupKey = { tool: 'tools', skill: 'skills', mcp: 'mcp' }[importKind]
+          const group = $(`[data-lib-group="${groupKey}"]`)
+          if (group) group.insertAdjacentHTML('beforeend', libraryRows[importKind])
+          updateLibCount()
+          closeDrawer()
+          $$('[data-lib-filter]').forEach((c, i) => c.classList.toggle('active', i === 0))
+          $$('.group[data-lib-group]').forEach((g) => g.classList.remove('hidden'))
+          toast('已导入能力中心总目录，智能体保存绑定时会再复制一份')
+          return
+        }
+
+        const box = {
+          tool: $('[data-group="tools-lib"]'),
+          skill: $('[data-group="skills-lib"]'),
+          mcp: $('[data-group="mcp-lib"]')
+        }[importKind]
+        const anchor = {
+          tool: 'input[data-id="git_diff_summary"]',
+          skill: 'input[data-id="pdf-tools"]',
+          mcp: 'input[data-id="postgres"]'
+        }[importKind]
+        const target = box && $(anchor, box)
+        const holder = target ? target.closest('label, .mcp-row') : null
+        if (holder) holder.insertAdjacentHTML('afterend', importedRows[importKind])
+        else if (box) box.insertAdjacentHTML('beforeend', importedRows[importKind])
+
+        if (importKind === 'mcp') {
+          toast('连接器已导入能力中心总目录，保存后副本进入当前智能体')
+        } else {
+          toast('已导入能力中心总目录，其他智能体可以直接勾选')
+        }
+        closeDrawer()
+        bindRowEvents()
+        markDirty()
+      })
+
+      // 移除（原型里只做提示）
+      function bindRowEvents() {
+        $$('[data-remove]').forEach((btn) => {
+          if (btn.dataset.bound) return
+          btn.dataset.bound = '1'
+          btn.addEventListener('click', () => {
+            const label =
+              btn.dataset.remove === 'connector'
+                ? '连接器'
+                : btn.dataset.remove === 'skill'
+                  ? '技能'
+                  : '工具'
+            if (
+              !confirm(
+                `从能力中心总目录移除「${btn.dataset.name}」？已复制到智能体目录的副本不受影响，但之后重新绑定会找不到原件。`
+              )
+            )
+              return
+            toast(`已从能力中心移除${label}「${btn.dataset.name}」（原型演示）`)
+          })
+        })
+      }
+      bindRowEvents()
+
+      /* ---------------- 磁盘结构抽屉 ---------------- */
+      const structure = `<pre class="code-block tree">~/.every-buddy/
+├─ capabilities/             # 能力中心总目录（导入）
+│  ├─ tools/echo.js
+│  ├─ skills/code-review-checklist/
+│  └─ connectors/github.json
+├─ agents/&lt;agent-id&gt;/        # 每个智能体的稳定目录
+│  ├─ capabilities.json      # 绑定清单（含来源哈希）
+│  ├─ tools/echo.js          # 绑定 = 复制过来的副本
+│  ├─ skills/code-review-checklist/
+│  ├─ connectors/github.json
+│  └─ user-config.json       # 原配置弹窗的值
+└─ packages/&lt;id&gt;/&lt;version&gt;/   # 商店下载的包，升级即替换</pre>
+        <p class="lead">capabilities.json 示例：</p>
+        <pre class="code-block">{
+  "version": 1,
+  "agent": { "id": "code-reviewer", "source": "store", "version": "1.2.0" },
+  "bound": {
+    "tools": [
+      { "name": "echo", "source": "capabilities/tools/echo.js",
+        "sourceHash": "sha256:1a2b…", "copiedAt": "2026-11-25" }
+    ],
+    "skills": [
+      { "name": "code-review-checklist",
+        "source": "capabilities/skills/code-review-checklist",
+        "sourceHash": "sha256:9f8e…" }
+    ],
+    "connectors": [
+      { "id": "github", "source": "capabilities/connectors/github.json",
+        "tools": ["*"] }
+    ]
+  },
+  "updatedAt": "2026-11-25T10:20:00+08:00"
+}</pre>
+        <p class="lead">插件自带的能力不复制，直接从 packages 目录按名字引用（pkg: 前缀）。</p>
+        <p class="lead">没有「全局智能体」：商店发布的包按版本落在 packages/，更新只换版本目录；agents/&lt;id&gt;/ 不随版本变化，所以绑定与用户配置都留得住。</p>`
+
+      $('#structureBtn').addEventListener('click', () => {
+        drawerTitle.textContent = '磁盘结构'
+        drawerBody.innerHTML = structure
+        $('#drawerConfirm').style.display = 'none'
+        drawer.classList.add('show')
+        drawer.setAttribute('aria-hidden', 'false')
+        mask.classList.add('show')
+      })
+
+      $('#capDirBtn').addEventListener('click', () => {
+        toast('打开 ~/.every-buddy/capabilities（原型演示）')
+      })
+
+      $('#dirBtn').addEventListener('click', () => {
+        toast(`打开目录：${agents[currentAgent].path}（原型演示）`)
+      })
+
+      // 打开抽屉时恢复确认按钮
+      const origOpen = openDrawer
+      $('#drawerClose').addEventListener('click', () => {
+        $('#drawerConfirm').style.display = ''
+      })
+      $('#drawerCancel').addEventListener('click', () => {
+        $('#drawerConfirm').style.display = ''
+      })
+
+
+      // 检查更新 / 单个更新（原型演示）
+      $('#checkUpdates').addEventListener('click', () => {
+        const btn = $('#checkUpdates')
+        btn.disabled = true
+        btn.textContent = '检查中…'
+        setTimeout(() => {
+          btn.disabled = false
+          btn.textContent = '检查更新'
+          toast('检查完成：1 个智能体有更新（文档写作 v0.4.0）')
+        }, 700)
+      })
+
+      /* ---------------- 版本更新说明（服务端 store_item_versions.notes） ---------------- */
+      const releaseNotes = {
+        'doc-writer': {
+          name: '文档写作',
+          from: 'v0.3.4',
+          to: 'v0.4.0',
+          author: '官方',
+          date: '11-24',
+          size: '2.3 MB',
+          groups: [
+            {
+              tag: 'new',
+              label: '新增',
+              items: [
+                '分段续写：超过 8000 字的稿子自动分章，保留上下文与标题层级',
+                '配图占位：可写 <code>![fig:path]</code> 指定图片，导出时保留位置'
+              ]
+            },
+            {
+              tag: 'opt',
+              label: '优化',
+              items: ['宽表渲染自动换行，不再横向裁切', '导出 Markdown 时脚注改为连续编号']
+            },
+            { tag: 'fix', label: '修复', items: ['重复导出会残留上一次的目录条目'] },
+            {
+              tag: 'compat',
+              label: '兼容',
+              items: [
+                '绑定能力沿用 <code>agents/doc-writer/capabilities.json</code>，升级后无需重新勾选；提示「可更新」时重新保存一次即可'
+              ]
+            }
+          ]
+        }
+      }
+
+      function notesHTML(id) {
+        const n = releaseNotes[id]
+        if (!n) return ''
+        return `
+          <div class="rel-head">
+            <span class="from">${n.from}</span><span class="arrow">→</span><span class="to">${n.to}</span>
+          </div>
+          <div class="rel-meta">${n.author} 发布 · ${n.date} · 包 ${n.size} · 更新说明由服务端 <code>store_item_versions.notes</code> 下发，客户端只读</div>
+          ${n.groups
+            .map(
+              (g) => `
+            <div class="rel-group">
+              <h5><span class="rel-tag ${g.tag}">${g.label}</span></h5>
+              <ul>${g.items.map((i) => `<li>${i}</li>`).join('')}</ul>
+            </div>`
+            )
+            .join('')}
+          <p class="lead">更新只替换 <code>packages/${id}/&lt;version&gt;</code>，绑定与用户配置保留在 <code>agents/${id}/</code>；旧版本保留到下次启动，可回滚。</p>`
+      }
+
+      let pendingUpdate = null
+
+      function openNotes(id, updateBtn) {
+        const n = releaseNotes[id]
+        if (!n) return
+        drawerTitle.textContent = `${n.name} ${n.to} 更新说明`
+        drawerBody.innerHTML = notesHTML(id)
+        const confirm = $('#drawerConfirm')
+        confirm.style.display = updateBtn ? '' : 'none'
+        confirm.textContent = updateBtn ? `更新到 ${n.to}` : '关闭'
+        $('#drawerCancel').textContent = updateBtn ? '取消' : '关闭'
+        pendingUpdate = updateBtn
+          ? { id, btn: updateBtn, card: updateBtn.closest('.agent-card') }
+          : null
+        drawer.classList.add('show')
+        drawer.setAttribute('aria-hidden', 'false')
+        mask.classList.add('show')
+      }
+
+      function applyUpdate(entry) {
+        const { id, btn, card } = entry
+        if (btn) {
+          btn.textContent = '已更新'
+          btn.disabled = true
+          btn.classList.replace('update-btn', 'install-btn')
+        }
+        if (card) {
+          const warn = card.querySelector('.badge.warn')
+          if (warn) warn.remove()
+          const ok = card.querySelector('.badge.ok')
+          if (ok && ok.textContent.startsWith('已安装')) ok.textContent = '已安装 v0.4.0'
+          card.dataset.storeState = 'installed'
+        }
+        const agentCard = $(`.agent-card[data-agent="${id}"]`)
+        if (agentCard) {
+          const warn = agentCard.querySelector('.badge.warn')
+          if (warn) warn.remove()
+          const ver = agentCard.querySelector('.ver')
+          if (ver) ver.textContent = 'v0.4.0'
+          const up = agentCard.querySelector('[data-update]')
+          if (up) up.remove()
+        }
+        refreshStore()
+        const n = releaseNotes[id]
+        toast(`已更新到 ${n.to}；agents/${id} 的绑定与用户配置保留`)
+      }
+
+      $$('[data-update]').forEach((btn) =>
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation()
+          openNotes(btn.dataset.update, btn)
+        })
+      )
+
+      $$('[data-notes]').forEach((btn) =>
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation()
+          openNotes(btn.dataset.notes, null)
+        })
+      )
+
+      /* ---------------- 智能体商店 ---------------- */
+      function refreshStore() {
+        const cards = $$('.agent-card[data-store-state]')
+        const count = (state) =>
+          state === 'all'
+            ? cards.length
+            : state === 'installed'
+              ? cards.filter(
+                  (c) =>
+                    c.dataset.storeState === 'installed' || c.dataset.storeState === 'update'
+                ).length
+              : cards.filter((c) => c.dataset.storeState === state).length
+        $('#stAll').textContent = count('all')
+        $('#stAvail').textContent = count('available')
+        $('#stInstalled').textContent = count('installed')
+        $('#stUpdate').textContent = count('update')
+      }
+
+      $$('[data-store-filter]').forEach((chip) =>
+        chip.addEventListener('click', () => {
+          $$('[data-store-filter]').forEach((c) => c.classList.toggle('active', c === chip))
+          const filter = chip.dataset.storeFilter
+          $$('.agent-card[data-store-state]').forEach((card) => {
+            const state = card.dataset.storeState
+            const show =
+              filter === 'all' ||
+              state === filter ||
+              (filter === 'installed' && state === 'update')
+            card.classList.toggle('hidden', !show)
+          })
+        })
+      )
+
+      $$('[data-install]').forEach((btn) =>
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation()
+          const card = btn.closest('.agent-card')
+          const name = card.querySelector('h3').textContent
+          const ver = card.querySelector('.ver').textContent
+          if (card) card.dataset.storeState = 'installed'
+          const badge = card.querySelector('.badge.accent')
+          if (badge) {
+            badge.className = 'badge ok'
+            badge.textContent = '已安装'
+          }
+          btn.className = 'install-btn'
+          btn.textContent = '已安装'
+          btn.disabled = true
+          refreshStore()
+          toast(`已安装「${name} ${ver}」；已加入智能体列表，之后可直接配置或更新`)
+        })
+      )
+
+      const storeEntry = $('#storeEntry')
+      if (storeEntry)
+        storeEntry.addEventListener('click', () => {
+          $('.nav-item[data-nav="store"]').click()
+        })
+      $('#storeRefresh').addEventListener('click', () => toast('已刷新商店列表（原型演示）'))
+      $('#storeImportPkg').addEventListener('click', () =>
+        toast('选择 .cpk 从本机导入（原型演示），不进能力中心，直接装进 packages/')
+      )
+      refreshStore()
+
+      if (location.hash === '#store') $('.nav-item[data-nav="store"]').click()
+
+      if (location.hash === '#library') {
+        $('.nav-item[data-nav="library"]').click()
+      }
+
+      // 便于演示 / 截图：直接打开某一屏
+      if (location.hash.startsWith('#config')) {
+        openConfig('code-reviewer')
+        const tab = location.hash.replace('#config-', '')
+        if (['tools', 'skills', 'mcp'].includes(tab)) switchTab(tab)
+      }
+      if (location.hash === '#drawer') openDrawer('tool')
+      if (location.hash === '#structure') {
+        openConfig('code-reviewer')
+        $('#structureBtn').click()
+      }
+    </script>
+  </body>
+</html>

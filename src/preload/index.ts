@@ -1,6 +1,18 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type {
+  AgentCapabilityState,
+  CapabilityConnectorItem,
+  CapabilityKind,
+  CapabilityLibraryResult,
+  CapabilitySelection,
+  CapabilitySkillItem,
+  CapabilityToolItem,
+  ConnectorConfig,
+  LocalAgentManifest,
+  SaveBindingsResult
+} from '../shared/capability'
+import type {
   LoopAgentHome,
   LoopInventory,
   LoopMessage,
@@ -124,6 +136,48 @@ const api = {
       ipcRenderer.invoke('loop:list-external-skills', source),
     readExternalSkill: (source: string, name: string): Promise<unknown> =>
       ipcRenderer.invoke('loop:read-external-skill', source, name)
+  },
+  // 能力中心：总目录 / 智能体绑定 / 商店安装，全部只落在本机磁盘。
+  capability: {
+    /** 总目录 + 各条目被哪些智能体使用；force 为 true 时重连全部连接器。 */
+    library: (force?: boolean): Promise<CapabilityLibraryResult> =>
+      ipcRenderer.invoke('cap:library', force === true),
+    /** 某个智能体目录里已经绑定了什么。 */
+    state: (agentId: string): Promise<AgentCapabilityState> => ipcRenderer.invoke('cap:state', agentId),
+    save: (agentId: string, selection: CapabilitySelection, version?: string): Promise<SaveBindingsResult> =>
+      ipcRenderer.invoke('cap:save', agentId, selection, version),
+    /** 发起对话前取这个智能体的运行时清单（工具 / 技能 / 连接器工具）。 */
+    resolve: (agentId: string): Promise<LocalAgentManifest> => ipcRenderer.invoke('cap:resolve', agentId),
+    importTool: (filePath?: string, id?: string): Promise<CapabilityToolItem | null> =>
+      ipcRenderer.invoke('cap:import-tool', filePath, id),
+    importSkillZip: (filePath?: string): Promise<CapabilitySkillItem | null> =>
+      ipcRenderer.invoke('cap:import-skill', filePath),
+    importSkillDir: (path?: string): Promise<CapabilitySkillItem | null> =>
+      ipcRenderer.invoke('cap:import-skill-dir', path),
+    /** 本机已有的技能生态（Claude Code / OpenCode）里的候选技能。 */
+    listExternalSkills: (source: 'claude' | 'opencode'): Promise<unknown[]> =>
+      ipcRenderer.invoke('cap:list-external-skills', source),
+    /** 把某个外部技能目录复制进能力中心。 */
+    importExternalSkill: (
+      source: 'claude' | 'opencode',
+      name: string
+    ): Promise<CapabilitySkillItem | null> =>
+      ipcRenderer.invoke('cap:import-external-skill', source, name),
+    /** 传 JSON 文件路径，或直接传配置对象（slug 必填）。 */
+    importConnector: (
+      input?: string | Record<string, unknown>,
+      slug?: string
+    ): Promise<CapabilityConnectorItem | null> => ipcRenderer.invoke('cap:import-connector', input, slug),
+    readConnector: (slug: string): Promise<ConnectorConfig> => ipcRenderer.invoke('cap:read-connector', slug),
+    saveConnector: (slug: string, config: ConnectorConfig): Promise<ConnectorConfig> =>
+      ipcRenderer.invoke('cap:save-connector', slug, config),
+    remove: (kind: CapabilityKind, id: string): Promise<void> => ipcRenderer.invoke('cap:remove', kind, id),
+    openAgentDir: (agentId: string): Promise<void> => ipcRenderer.invoke('cap:open-agent-dir', agentId),
+    openCapabilityDir: (kind: CapabilityKind): Promise<void> =>
+      ipcRenderer.invoke('cap:open-capability-dir', kind),
+    /** 安装商店下载好的包（base64），主进程按 sha256 校验后再装。 */
+    installStore: (base64: string, sha256: string): Promise<LoopPackage> =>
+      ipcRenderer.invoke('cap:install-store', base64, sha256)
   },
   files: {
     pathForFile: (file: File): string => webUtils.getPathForFile(file)

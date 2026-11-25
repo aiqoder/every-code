@@ -1,5 +1,17 @@
 import { ElectronAPI } from '@electron-toolkit/preload'
 import type {
+  AgentCapabilityState,
+  CapabilityConnectorItem,
+  CapabilityKind,
+  CapabilityLibraryResult,
+  CapabilitySelection,
+  CapabilitySkillItem,
+  CapabilityToolItem,
+  ConnectorConfig,
+  LocalAgentManifest,
+  SaveBindingsResult
+} from '../shared/capability'
+import type {
   LoopAgentHome,
   LoopInventory,
   LoopMessage,
@@ -95,6 +107,39 @@ export interface DesktopApi {
       source: 'claude' | 'opencode',
       name: string
     ) => Promise<{ name: string; path: string; files: { relPath: string; base64: string }[] }>
+  }
+  /** 能力中心：总目录 / 智能体绑定 / 商店安装，全部只落在本机磁盘。 */
+  capability: {
+    /** 总目录 + 各条目被哪些智能体使用；force 为 true 时重连全部连接器。 */
+    library: (force?: boolean) => Promise<CapabilityLibraryResult>
+    state: (agentId: string) => Promise<AgentCapabilityState>
+    save: (
+      agentId: string,
+      selection: CapabilitySelection,
+      version?: string
+    ) => Promise<SaveBindingsResult>
+    /** 发起对话前取这个智能体的运行时清单。 */
+    resolve: (agentId: string) => Promise<LocalAgentManifest>
+    importTool: (filePath?: string, id?: string) => Promise<CapabilityToolItem | null>
+    importSkillZip: (filePath?: string) => Promise<CapabilitySkillItem | null>
+    importSkillDir: (path?: string) => Promise<CapabilitySkillItem | null>
+    listExternalSkills: (source: 'claude' | 'opencode') => Promise<unknown[]>
+    importExternalSkill: (
+      source: 'claude' | 'opencode',
+      name: string
+    ) => Promise<CapabilitySkillItem | null>
+    /** 传 JSON 文件路径，或直接传配置对象（slug 必填）。 */
+    importConnector: (
+      input?: string | Record<string, unknown>,
+      slug?: string
+    ) => Promise<CapabilityConnectorItem | null>
+    readConnector: (slug: string) => Promise<ConnectorConfig>
+    saveConnector: (slug: string, config: ConnectorConfig) => Promise<ConnectorConfig>
+    remove: (kind: CapabilityKind, id: string) => Promise<void>
+    openAgentDir: (agentId: string) => Promise<void>
+    openCapabilityDir: (kind: CapabilityKind) => Promise<void>
+    /** 安装商店下载好的包（base64），主进程按 sha256 校验后再装。 */
+    installStore: (base64: string, sha256: string) => Promise<LoopPackage>
   }
   files: {
     pathForFile: (file: File) => string

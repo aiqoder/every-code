@@ -69,10 +69,15 @@ function fencedRanges(text: string): Array<[number, number]> {
   let open = -1
   let offset = 0
   for (const line of text.split('\n')) {
-    if (line.trimStart().startsWith('```')) {
+    const tick = line.indexOf('```')
+    // 只认行首（允许缩进）的围栏；结束符后面的同一行文字不算围栏内容，
+    // 历史消息里出现过 ```` 改为两个字` 这种粘贴，文字要留给气泡显示。
+    if (tick >= 0 && line.slice(0, tick).trim() === '') {
       if (open < 0) open = offset
       else {
-        ranges.push([open, offset + line.length])
+        const tail = line.slice(tick + 3)
+        const gap = tail.length - tail.trimStart().length
+        ranges.push([open, offset + tick + 3 + gap])
         open = -1
       }
     }
@@ -94,11 +99,30 @@ export function stripFencedCode(text: string): string {
   for (const [from, to] of ranges) {
     out += text.slice(cursor, from)
     cursor = to
+    // 展开后的消息是「引用头 + 代码块 + 空行 + 提问」，代码块拿掉后引用头和提问会各占一行。
+    // 气泡里要跟输入框一致：引用头后面直接接同一行的文字，所以这里把空行收成一个空格。
+    const trimmed = out.replace(/[ \t]*\n+$/, '')
+    const header = REF_HEADER_AT_END.exec(trimmed)
+    if (header && parseLineRef(header[1])) {
+      const rest = text.slice(cursor).replace(/^\s*\n+/, '')
+      // 紧跟着还是另一个引用头时先不合并，留给它自己的代码块处理
+      const nextIsHeader = /^([A-Za-z0-9_@.~\-/]+:\d+(?:-\d+)?)(?:\n|$|（)/.test(rest)
+      if (rest && !rest.startsWith('```') && !nextIsHeader) {
+        out = `${trimmed} `
+        cursor = text.length - rest.length
+      }
+    }
   }
   out += text.slice(cursor)
   // 围栏被移除后可能留下连续空行，压成单个空行
   return out.replace(/\n{3,}/g, '\n\n').trim()
 }
+
+/**
+ * 气泡文本末尾是否刚好停在一个引用头（代码块前面那一行）。
+ * 允许带上「有未保存修改」的尾巴，和 `compileContextBlock` 的输出对齐。
+ */
+const REF_HEADER_AT_END = /(?:^|\n)([A-Za-z0-9_@.~\-/]+:\d+(?:-\d+)?)(?:（编辑器内有未保存修改）)?[ \t]*$/
 
 export function splitMessageSegments(text: string, skillNames: string[] = []): MessageSegment[] {
   if (!text) return []

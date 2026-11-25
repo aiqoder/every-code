@@ -105,13 +105,16 @@ async function main() {
         const inlined = search.inlineContexts('src/index.ts:1-3这里的代码是什么', [
           block('src/index.ts', 1, 3, 'line1\nline2\nline3')
         ])
-        check(
-          '引用头只出现一次',
-          inlined.split('src/index.ts:1-3').length - 1 === 1,
-          inlined
-        )
+        check('引用头只出现一次', inlined.split('src/index.ts:1-3').length - 1 === 1, inlined)
         check('代码块跟在引用头后面', inlined.includes('src/index.ts:1-3\n```ts\nline1'))
         check('提问保留并另起一行', inlined.includes('```\n\n这里的代码是什么'), inlined)
+        // 用户习惯在引用后面敲一个空格再写问题：空格不能让提问粘在结束围栏那行，
+        // 否则 ```` 后面跟着的文字会被当成代码内容，气泡里什么都看不到。
+        const spaced = search.inlineContexts('src/index.ts:1-3 这里的代码是什么', [
+          block('src/index.ts', 1, 3, 'line1\nline2\nline3')
+        ])
+        check('引用后带空格也另起一行', spaced.includes('```\n\n这里的代码是什么'), spaced)
+        check('结束围栏后面没有尾随文字', spaced.endsWith('```\n\n这里的代码是什么'), spaced)
         check('没有引用时原样返回', search.inlineContexts('普通提问', []) === '普通提问')
 
         // 4. 路径守卫：越界、绝对路径、.. 一律拒绝。

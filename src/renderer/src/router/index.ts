@@ -44,8 +44,29 @@ const router = createRouter({
         },
         {
           path: 'agents',
-          name: 'agents',
-          component: () => import('@/views/agents/AgentsView.vue')
+          component: () => import('@/views/agents/CapabilityLayout.vue'),
+          children: [
+            {
+              path: '',
+              name: 'agents',
+              component: () => import('@/views/agents/AgentListView.vue')
+            },
+            // 智能体商店已改为列表页上的弹窗，旧链接回到智能体列表。
+            {
+              path: 'store',
+              redirect: '/agents'
+            },
+            {
+              path: 'library',
+              name: 'agents-library',
+              component: () => import('@/views/agents/LibraryView.vue')
+            }
+          ]
+        },
+        {
+          path: 'agents/:id/config',
+          name: 'agent-config',
+          component: () => import('@/views/agents/AgentConfigView.vue')
         },
         {
           path: 'settings',

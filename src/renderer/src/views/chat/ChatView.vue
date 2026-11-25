@@ -9,10 +9,8 @@ import {
   type ModelItem
 } from '@/api/catalog'
 import { answerQuestion } from '@/api/chat'
-import { getAgent } from '@/api/agents'
 import type { SkillOption } from './skillSlash'
 import { syncInstalledPackages } from '@/views/agents/syncInstalled'
-import { fillLocalAgentAvatars } from '@/lib/agentAvatar'
 import {
   createConversation,
   deleteConversation,
@@ -23,6 +21,8 @@ import {
   type Conversation
 } from '@/api/conversations'
 import { retainClientSocket, type SocketStatus } from '@/lib/clientSocket'
+import type { ChatAttachmentInput } from '@/api/chat'
+import { resolvePreferredAgent } from '@/lib/preferredAgent'
 
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
@@ -158,6 +158,25 @@ const runError = computed(() => {
   return record.error
 })
 const errorText = ref('')
+
+// 错误统一走轻提示，不在页面顶部压一条红条：设置 errorText 的地方不用改，
+// 这里收到值就弹一次 message 并清空，避免重复提示。
+watch(errorText, (value) => {
+  if (!value) return
+  message.error(value)
+  errorText.value = ''
+})
+
+let lastRunError = ''
+watch(
+  runError,
+  (value) => {
+    if (!value || value === lastRunError) return
+    lastRunError = value
+    message.error(value)
+  },
+  { immediate: true }
+)
 const socketStatus = ref<SocketStatus>('idle')
 const scroller = ref<HTMLElement | null>(null)
 const composerSeed = ref('')
@@ -233,6 +252,8 @@ const processManagerStore = useProcessManagerStore()
 const devOverlayShow = ref(false)
 const devOverlayRef = ref<InstanceType<typeof DevOverlay> | null>(null)
 /** 待办图标在工具条上，也是终端弹窗的锚点：弹窗从它底边往下展开。 */
+const rootRef = ref<HTMLElement | null>(null)
+/** 待办按钮的锚点：不用模板 ref，避免 ref 赋值反过来触发自身渲染。 */
 const todoAnchor = ref<HTMLElement | null>(null)
 /** 终端弹窗开关，与待办共用同一个锚点，避免两套定位逻辑。 */
 const terminalOpen = ref(false)
@@ -459,21 +480,6 @@ const currentConversations = computed(() => {
   return spaceConversations.value.filter((item) => directoryKey(item.workspace) === target)
 })
 
-/** 会话中出现过的目录，去重后作为最近目录候选 */
-const recentWorkspaces = computed(() => {
-  const seen = new Set<string>()
-  const list: string[] = []
-  const fallback = defaultWorkspace.value.trim()
-  for (const item of spaceConversations.value) {
-    const path = (item.workspace || '').trim()
-    // 默认目录在菜单里单独有一项，不重复列出。
-    if (!path || path === fallback || seen.has(path) || path === workspace.value.trim()) continue
-    seen.add(path)
-    list.push(path)
-  }
-  return list.slice(0, 5)
-})
-
 // 全局键只记录「最近一次选择」，给智能体页、定时任务、新会话当默认值；会话自己的选择存在服务端。
 watch(agentId, (value) => {
   if (value) localStorage.setItem('everycode.agentId', value)
@@ -554,7 +560,10 @@ watch(
   { immediate: true }
 )
 
-/** 拉取智能体绑定的技能；结果按智能体缓存，force 时跳过缓存。 */
+/**
+ * 「/」里可选的技能 = 这个智能体包自带的技能 + 用户在配置页绑定到它目录的技能。
+ * 都在本机，按智能体缓存，force 时跳过缓存。
+ */
 async function loadAgentSkills(id: number | null, force = false): Promise<void> {
   if (!id) {
     agentSkills.value = []
@@ -565,10 +574,17 @@ async function loadAgentSkills(id: number | null, force = false): Promise<void> 
     agentSkills.value = cached
     return
   }
+  const api = window.api?.capability
+  if (!api?.resolve) {
+    agentSkills.value = []
+    return
+  }
   try {
-    const detail = await getAgent(id)
+    const manifest = await api.resolve(
+      String(agents.value.find((item) => item.id === id)?.agentId || '')
+    )
     const seen = new Set<string>()
-    const list = detail.skills.flatMap((skill) => {
+    const list = manifest.skills.flatMap((skill) => {
       const name = (skill.name ?? '').trim()
       if (!name || seen.has(name)) return []
       seen.add(name)
@@ -582,7 +598,7 @@ async function loadAgentSkills(id: number | null, force = false): Promise<void> 
   }
 }
 
-/** 菜单打开时静默刷新一次绑定：控制台改绑定、插件同步后缓存会滞后。 */
+/** 菜单打开时静默刷新一次：改了绑定、更新了包之后缓存会滞后。 */
 let skillsRefreshAt = 0
 function onRefreshSkills(): void {
   const now = Date.now()
@@ -605,6 +621,7 @@ onMounted(() => {
   if (pendingTerminal) void openTerminalFromDock(pendingTerminal)
   const pending = takePendingTodoOpen()
   if (pending) void nextTick(() => openTodoOverlay(pending))
+  todoAnchor.value = rootRef.value?.querySelector<HTMLElement>('[data-todo-anchor]') ?? null
 })
 
 watch(
@@ -705,7 +722,7 @@ function bindSocket(): void {
 async function boot(generation: number): Promise<void> {
   bindSocket()
   errorText.value = ''
-  // 插件同步可能改动智能体绑定的技能，缓存整体作废。
+  // 安装、更新、改绑定都会改动技能，缓存整体作废。
   skillsCache.clear()
   const [agentList, modelList, conversationList] = await Promise.all([
     listAgents().catch(() => []),
@@ -716,20 +733,25 @@ async function boot(generation: number): Promise<void> {
     })
   ])
   if (disposed || generation !== bootGeneration) return
-  agents.value = await fillLocalAgentAvatars(agentList)
+  agents.value = agentList
+  // 本机包装的智能体在服务端是「投影」：技能/工具的库条目与绑定要跟着本机走。
+  // 不重新登记的话，服务端下发的 skill_call 只能看到旧编号，模型拿名称去调就会报
+  // 「技能 xxx 不在当前智能体中」。旧版本在进对话页时做这件事，改本地清单后被漏掉了。
+  if (session.loggedIn) {
+    try {
+      const synced = await syncInstalledPackages()
+      if (synced.error) errorText.value = synced.error
+      if (synced.changed) {
+        const refreshed = await listAgents().catch(() => agents.value)
+        agents.value = refreshed
+        await loadAgentSkills(currentAgentDbId.value, true)
+      }
+    } catch (err) {
+      errorText.value = err instanceof Error ? err.message : '同步智能体失败'
+    }
+  }
   models.value = modelList
   conversations.value = conversationList.filter((item) => item.workspaceId === workspaceId.value)
-  try {
-    const synced = await syncInstalledPackages()
-    if (synced.error) errorText.value = synced.error
-    if (synced.changed) {
-      const refreshed = await listAgents().catch(() => agents.value)
-      agents.value = await fillLocalAgentAvatars(refreshed)
-      await loadAgentSkills(currentAgentDbId.value, true)
-    }
-  } catch (err) {
-    errorText.value = err instanceof Error ? err.message : '同步智能体失败'
-  }
   if (disposed || generation !== bootGeneration) return
   // 进页面时按当前会话恢复；此时还没打开会话，就保持在默认项上。
   agentId.value = agentForConversation(activeId.value)
@@ -1012,8 +1034,8 @@ async function onDropDirectory(path: string): Promise<void> {
 
 function startNew(): void {
   activeId.value = null
-  // 新对话从服务端默认智能体开始，不沿用上一个会话的选择。
-  agentId.value = ''
+  // 新对话优先用本机设置的默认智能体，没设或已失效时交给服务端默认项。
+  agentId.value = resolvePreferredAgent(agents.value)
   errorText.value = ''
 }
 
@@ -1143,17 +1165,7 @@ async function onWorkspaceCreated(entry: { path: string }): Promise<void> {
   await onAddDirectory(entry.path)
 }
 
-/** 输入框目录菜单：回到默认目录（仍属于当前空间）。 */
-async function clearWorkspace(): Promise<void> {
-  await onSelectDirectory(directoryKey(defaultWorkspace.value))
-}
-
-/** 输入框目录菜单切换目录；目录始终属于当前空间。 */
-async function changeWorkspace(path: string): Promise<void> {
-  await onSelectDirectory(path)
-}
-
-async function send(text: string): Promise<void> {
+async function send(text: string, attachments: ChatAttachmentInput[] = []): Promise<void> {
   // 正在建会话：还没有会话 id，没地方排队，先把内容放回输入框。
   if (creating.value) {
     restoreComposer(text)
@@ -1195,7 +1207,8 @@ async function send(text: string): Promise<void> {
         title,
         workspace: workspace.value,
         agentId: agentId.value,
-        modelId: modelId.value ?? undefined
+        modelId: modelId.value ?? undefined,
+        attachments
       })
       composerContexts.value = []
       // 队列有积压但当前没在跑（上一轮失败/停止留下的）：先把队首发出去。
@@ -1242,7 +1255,8 @@ async function send(text: string): Promise<void> {
       prompt: content,
       content,
       agentId: agentId.value,
-      modelId: modelId.value ?? undefined
+      modelId: modelId.value ?? undefined,
+      attachments
     })
     if (outcome.error && outcome.error !== '已停止') errorText.value = outcome.error
     const current = conversations.value.find((item) => item.id === conversationId)
@@ -1360,7 +1374,7 @@ function numberOrNull(value: string | null): number | null {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 text-[var(--ec-fg)]">
+  <div ref="rootRef" class="flex h-full min-h-0 text-[var(--ec-fg)]">
     <WorkspaceNav v-if="isChat" active="chat" />
     <DirectorySidebar
       v-if="isChat"
@@ -1424,8 +1438,8 @@ function numberOrNull(value: string | null): number | null {
             </svg>
           </button>
           <button
-            ref="todoAnchor"
             type="button"
+            data-todo-anchor
             class="relative flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ec-fg-muted)] transition-colors hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
             title="待办"
             @click="openTodoOverlay()"
@@ -1491,16 +1505,11 @@ function numberOrNull(value: string | null): number | null {
         :dir-label="devDirLabel"
         :open-session-id="terminalOpenSessionId"
       />
-      <p
-        v-if="errorText || runError"
-        class="border-b border-[color-mix(in_srgb,var(--ec-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--ec-danger)_12%,transparent)] px-5 py-2 text-sm text-[var(--ec-danger)]"
-      >
-        {{ errorText || runError }}
-      </p>
       <div ref="scroller" class="min-h-0 flex-1 overflow-auto">
         <ChatTimeline
           :items="timeline"
           :sending="sending"
+          :conversation-id="activeId ?? undefined"
           :skill-names="agentSkills.map((skill) => skill.name)"
           :skills="agentSkills"
           @refresh-skills="onRefreshSkills"
@@ -1555,11 +1564,6 @@ function numberOrNull(value: string | null): number | null {
         :skills="agentSkills"
         :seed="composerSeed"
         :seed-key="composerSeedKey"
-        :workspace="workspace"
-        :directories="directories"
-        :recent-workspaces="recentWorkspaces"
-        :default-workspace="defaultWorkspace"
-        :workspace-names="workspaceNames"
         @send="send"
         @draft-change="onDraftChange"
         @update:agent-id="onAgentSelect"
@@ -1567,9 +1571,6 @@ function numberOrNull(value: string | null): number | null {
         @open-ref="openEditorAt"
         @quick-action="onQuickAction"
         @refresh-skills="onRefreshSkills"
-        @change-workspace="changeWorkspace"
-        @clear-workspace="clearWorkspace"
-        @create-workspace="openWorkspaceDialog()"
       />
     </section>
     <ConversationSidebar

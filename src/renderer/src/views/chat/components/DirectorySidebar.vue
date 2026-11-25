@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Conversation } from '@/api/conversations'
-import { folderLabel, relativeDayLabel } from '@/lib/workspaceLabel'
+import { folderLabel } from '@/lib/workspaceLabel'
 import FolderIcon from './icons/FolderIcon.vue'
 import FolderPlusIcon from './icons/FolderPlusIcon.vue'
 import EditIcon from './icons/EditIcon.vue'
@@ -71,20 +71,6 @@ function onOpenFolder(path: string): void {
   const target = (path || '').trim()
   if (!target) return
   emit('open', target)
-}
-
-function lastUsed(path: string): string {
-  const fallback = (props.defaultWorkspace || '').trim()
-  const target = path.trim() || fallback
-  const list = props.conversations.filter(
-    (item) => ((item.workspace || '').trim() || fallback) === target
-  )
-  if (!list.length) return ''
-  const latest = list.reduce((acc, item) => {
-    const time = item.updatedAt || item.createdAt || ''
-    return time > acc ? time : acc
-  }, '')
-  return relativeDayLabel(latest)
 }
 
 const activePath = computed(() => props.workspace.trim())
@@ -169,11 +155,6 @@ function onDrop(event: DragEvent): void {
               :class="activePath === group.path ? 'font-medium' : ''"
             >
               {{ group.label }}
-            </span>
-            <span class="block truncate text-[11px] text-[var(--ec-fg-muted)]">
-              {{ group.count }} 个会话<template v-if="lastUsed(group.path)">
-                · {{ lastUsed(group.path) }}</template
-              >
             </span>
           </span>
         </button>

@@ -1,11 +1,12 @@
+import { createHash } from 'crypto'
 import { createRequire } from 'module'
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync, mkdirSync } from 'fs'
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, mkdirSync, writeFileSync } from 'fs'
 import { join, extname, resolve } from 'path'
 import type { LoopPackage } from '../../../shared/loop'
 import { assertJsToolFile } from '../tool/jsTool'
 import { assertClientVersion, parseManifest } from './manifest'
 import { readEnv } from './envFile'
-import { packageDir, packagesRoot } from './paths'
+import { agentDir, agentIdPattern, packageDir, packagesRoot } from './paths'
 import {
   clearRecordEnv,
   findRecord,
@@ -20,7 +21,11 @@ import { extractPackage, readPackageZip, zipText } from './zip'
 import { compareVersions } from './version'
 
 /** 安装或升级 .cpk / .agent。reserved 是已占用的工具名，插件不能再用。 */
-export function installPackageFile(filePath: string, reserved: Iterable<string>): LoopPackage {
+export function installPackageFile(
+  filePath: string,
+  reserved: Iterable<string>,
+  source?: 'store' | 'local'
+): LoopPackage {
   const target = resolve((filePath || '').trim())
   const ext = extname(target).toLowerCase()
   if (ext !== '.cpk' && ext !== '.agent') throw new Error('请选择 .cpk 或 .agent 插件')
@@ -55,6 +60,7 @@ export function installPackageFile(filePath: string, reserved: Iterable<string>)
     id: manifest.id,
     version: manifest.version,
     remoteId: previous?.remoteId ?? null,
+    source: source ?? previous?.source ?? 'local',
     installedAt: previous?.installedAt || now,
     updatedAt: now
   })
@@ -69,6 +75,25 @@ export function uninstallInstalledPackage(id: string): void {
   if (!record) throw new Error('插件未安装')
   removeRecord(trimmed)
   rmSync(join(packagesRoot(), trimmed), { recursive: true, force: true })
+  // 绑定清单与能力副本也在智能体目录里，卸载时一起清掉。
+  if (agentIdPattern.test(trimmed)) rmSync(agentDir(trimmed), { recursive: true, force: true })
+}
+
+/** 从智能体商店安装：包内容先按服务端给的 sha256 校验，再走本地安装。 */
+export function installStorePackage(data: Uint8Array, sha256: string, reserved: Iterable<string>): LoopPackage {
+  const bytes = Buffer.from(data)
+  if (!bytes.length) throw new Error('下载到的安装包是空的')
+  const expected = (sha256 || '').trim().replace(/^sha256:/i, '').toLowerCase()
+  const actual = createHash('sha256').update(bytes).digest('hex')
+  if (expected && actual !== expected) throw new Error('安装包校验失败，请重新下载')
+  const tmp = join(packagesRoot(), `.store-${process.pid}-${Date.now()}.cpk`)
+  mkdirSync(packagesRoot(), { recursive: true })
+  writeFileSync(tmp, bytes)
+  try {
+    return installPackageFile(tmp, reserved, 'store')
+  } finally {
+    rmSync(tmp, { force: true })
+  }
 }
 
 /** 配置界面的插件读自己的值。除了这个入口，宿主不会把明文下发到渲染进程。 */

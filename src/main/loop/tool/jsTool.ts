@@ -1,7 +1,7 @@
 import { createRequire } from 'module'
-import { readdirSync, statSync } from 'fs'
+import { existsSync, readdirSync, statSync } from 'fs'
 import { join } from 'path'
-import { userToolsDir } from '../package/paths'
+import { agentDir, agentIdPattern, capabilityDir } from '../package/paths'
 import { withRuntimeEnv } from '../package/redact'
 import { findRecord, listRecords, packageEnv, recordRoot } from '../package/store'
 import { builtinTools } from './builtin'
@@ -75,7 +75,15 @@ export function assertJsToolFile(file: string, taken: Set<string>): string | nul
   return tool.name
 }
 
-export function inspectJsTools(): JsToolScan {
+/**
+ * 扫描本机工具。不带 agentId 是全局清单（设置页、上报服务端的 client_inventory）：
+ * 内置 → 能力中心总目录 → 各包自带的工具。
+ * 带 agentId 是「这个智能体能用的工具」：内置 → 它目录里绑定的副本 → 它自己的包，
+ * 再退回能力中心总目录——调用时副本已被取消也不会报「未知工具」。
+ *
+ * 同名先到先得，所以副本优先于总目录原件。
+ */
+export function inspectJsTools(agentId = ''): JsToolScan {
   const notes: string[] = []
   const tools: JsTool[] = []
   const seen = new Map<string, string>()
@@ -94,7 +102,7 @@ export function inspectJsTools(): JsToolScan {
     })
     seen.set(def.name, '内置工具')
   }
-  for (const source of sources()) {
+  for (const source of sources(agentId.trim())) {
     let entries
     try {
       entries = readdirSync(source.dir, { withFileTypes: true })
@@ -139,8 +147,23 @@ export function inspectJsTools(): JsToolScan {
   return { tools, notes }
 }
 
-export function findJsTool(name: string): JsTool | undefined {
-  return inspectJsTools().tools.find((tool) => tool.name === name)
+export function findJsTool(name: string, agentId = ''): JsTool | undefined {
+  return inspectJsTools(agentId).tools.find((tool) => tool.name === name)
+}
+
+/**
+ * 只读一个工具文件的定义（名称、描述、参数），不注册、不留模块缓存。
+ * 能力中心列目录用：文件不合规时抛错，调用方把原因展示给用户。
+ */
+export function describeToolFile(file: string): {
+  name: string
+  description: string
+  parameters: JsToolParam[]
+} {
+  const tool = readToolModule(file, { source: 'user', packageId: '', packageDir: '' })
+  if (!tool) throw new Error('缺少有效的 name / description')
+  forget(file)
+  return { name: tool.name, description: tool.description, parameters: tool.parameters }
 }
 
 export async function callJsTool(
@@ -180,9 +203,23 @@ interface SourceDir extends ToolOrigin {
   dir: string
 }
 
-function sources(): SourceDir[] {
-  const list: SourceDir[] = [{ dir: userToolsDir(), source: 'user', packageId: '', packageDir: '' }]
-  for (const record of listRecords()) {
+function sources(agentId: string): SourceDir[] {
+  const list: SourceDir[] = []
+  // agentId 来自服务端帧，必须先过包 id 字符集校验，否则可能拼出越界目录。
+  const id = agentIdPattern.test(agentId) ? agentId : ''
+  if (id) {
+    const bound = join(agentDir(id), 'tools')
+    if (existsSync(bound)) {
+      list.push({ dir: bound, source: 'user', packageId: '', packageDir: '' })
+    }
+  } else {
+    // 旧协议 / 定时任务没有智能体，才回落到能力中心总目录。
+    list.push({ dir: capabilityDir('tools'), source: 'user', packageId: '', packageDir: '' })
+  }
+  // 指定智能体时只加载它自己那个包；包没装（只有目录副本）就不再挂别的包，
+  // 避免「任一 agentId 都能用到全部已安装包的工具」。
+  const records = id ? (findRecord(id) ? [findRecord(id)!] : []) : listRecords()
+  for (const record of records) {
     const root = recordRoot(record)
     list.push({
       dir: join(root, 'tools'),

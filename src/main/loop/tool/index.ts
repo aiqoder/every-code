@@ -42,7 +42,8 @@ export async function runTool(
   meta?: { agentId?: string; workspace?: unknown }
 ): Promise<string> {
   const key = name.trim()
-  const tool = inspectJsTools().tools.find((item) => item.name === key)
+  // 按调用方智能体解析：它目录里的副本优先于能力中心原件与别的包。
+  const tool = inspectJsTools((meta?.agentId || '').trim()).tools.find((item) => item.name === key)
   if (!tool) throw new Error(`未知工具: ${name}`)
   return callJsTool(tool, args, {
     workspace: toolWorkspace(meta?.workspace),

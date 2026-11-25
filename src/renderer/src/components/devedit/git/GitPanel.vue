@@ -364,17 +364,30 @@ async function generateMessage(): Promise<void> {
       message.error(context.error || '没有可生成说明的改动')
       return
     }
-    // 智能体在后台配置，本地只记用哪个；没选过时默认找后台约定的 git-engineer。
+    // 智能体在本机安装，本地只记用哪个；没选过时默认找 git-engineer。
     const agents = await listAgents().catch(() => [])
     const agentId = resolveCommitAgentId(agents)
     if (!agentId) {
-      message.error('还没有可用的提交说明智能体，请先在后台新建智能体，再到「设置 - 通用」里选择')
+      message.error('还没有可用的提交说明智能体，请先在能力中心安装智能体，再到「设置 - 通用」里选择')
+      return
+    }
+    // 智能体的提示词在本机包里，服务端没有，生成时要一起带过去。
+    const pkg = (await window.api?.loop?.listAgentHome?.().catch(() => null))?.packages?.find(
+      (item) => item.id === agentId
+    )
+    if (!pkg?.systemPrompt) {
+      message.error('没有读到这个智能体的提示词，请在能力中心重新安装后再试')
       return
     }
     // 沿用聊天里选过的模型；没有时交给服务端取该账号第一个可用模型。
     const remembered = Number(localStorage.getItem('everycode.modelId'))
     const modelId = Number.isFinite(remembered) && remembered > 0 ? remembered : 0
-    const result = await generateCommitMessage(context, { agentId, modelId })
+    const result = await generateCommitMessage(context, {
+      agentId,
+      modelId,
+      localPrompt: pkg.systemPrompt,
+      localAgentName: pkg.name
+    })
     commitBox.value?.fill(result.message)
     const scope = context.staged ? '暂存区' : '未提交改动'
     message.success(

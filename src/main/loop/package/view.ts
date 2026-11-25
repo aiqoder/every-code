@@ -55,6 +55,7 @@ function toView(
     systemPrompt: existsSync(promptFile) ? readFileSync(promptFile, 'utf8') : '',
     maxSteps: manifest.maxSteps,
     remoteId: record.remoteId,
+    source: record.source,
     skills: skillsOf(root, manifest),
     // 选装哪些服务端预定义工具只由插件清单声明，用户在客户端不能改。
     predefinedTools: manifest.predefinedTools,

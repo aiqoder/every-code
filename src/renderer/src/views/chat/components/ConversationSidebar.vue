@@ -96,7 +96,7 @@ function acknowledge(id: number): void {
       <div
         v-for="item in items"
         :key="item.id"
-        class="conv-row group flex w-full items-center gap-2 rounded-md px-2 py-1.5"
+        class="conv-row group relative flex w-full items-center gap-2 rounded-md px-2 py-1.5"
         :class="item.id === activeId ? 'is-active' : ''"
       >
         <!-- 运行中：绿色圆点呼吸，跟着这一行一起显示，切走也还在 -->
@@ -124,40 +124,47 @@ function acknowledge(id: number): void {
         />
         <button
           type="button"
-          class="conv-hit min-w-0 flex-1 text-left"
+          class="conv-hit min-w-0 flex-1 pr-12 text-left"
           :title="item.title || '未命名对话'"
           @click="emit('select', item.id)"
         >
-          <span
-            class="block truncate text-sm"
-            :class="
-              item.id === activeId ? 'font-medium text-[var(--ec-fg)]' : 'text-[var(--ec-fg-muted)]'
-            "
+          <span class="flex min-w-0 items-baseline gap-1.5">
+            <span class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">
+              {{ relativeDayLabel(item.updatedAt || item.createdAt) || '最近' }}
+            </span>
+            <span
+              class="min-w-0 truncate text-sm"
+              :class="
+                item.id === activeId ? 'font-medium text-[var(--ec-fg)]' : 'text-[var(--ec-fg-muted)]'
+              "
+            >
+              {{ item.title || '未命名对话' }}
+            </span>
+          </span>
+        </button>
+        <!-- 操作按钮浮在行尾：悬停只显隐，不参与布局，标题不会被挤动 -->
+        <div
+          class="absolute top-1/2 right-1 hidden -translate-y-1/2 items-center gap-0.5 group-hover:flex"
+        >
+          <button
+            type="button"
+            title="重命名"
+            aria-label="重命名"
+            class="conv-hit grid h-6 w-6 place-items-center rounded-md bg-[var(--ec-list)] text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]"
+            @click="emit('rename', item.id)"
           >
-            {{ item.title || '未命名对话' }}
-          </span>
-          <span class="mt-0.5 block truncate text-[11px] text-[var(--ec-fg-muted)]">
-            {{ relativeDayLabel(item.updatedAt || item.createdAt) || '最近' }}
-          </span>
-        </button>
-        <button
-          type="button"
-          title="重命名"
-          aria-label="重命名"
-          class="conv-hit hidden h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--ec-fg-muted)] group-hover:grid hover:text-[var(--ec-fg)]"
-          @click="emit('rename', item.id)"
-        >
-          <EditIcon class="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          title="删除"
-          aria-label="删除"
-          class="conv-hit hidden h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--ec-fg-muted)] group-hover:grid hover:text-[var(--ec-danger)]"
-          @click="emit('remove', item.id)"
-        >
-          <TrashIcon class="h-3.5 w-3.5" />
-        </button>
+            <EditIcon class="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="删除"
+            aria-label="删除"
+            class="conv-hit grid h-6 w-6 place-items-center rounded-md bg-[var(--ec-list)] text-[var(--ec-fg-muted)] hover:text-[var(--ec-danger)]"
+            @click="emit('remove', item.id)"
+          >
+            <TrashIcon class="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
     </div>
 
@@ -181,6 +188,7 @@ function acknowledge(id: number): void {
 <style scoped>
 .conv-row:hover {
   background: color-mix(in srgb, var(--ec-fg) 8%, transparent);
+  transition: none;
 }
 
 .conv-row.is-active {
