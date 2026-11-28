@@ -43,7 +43,7 @@
 
 ## 工具
 
-软件自带一组内置工具（read / write / edit / find / grep / webfetch / shell_exec / write_stdin），用 TypeScript 写在 `src/main/loop/tool/builtin/`：`tools/*.ts` 只声明工具名、描述和参数，实现放在 `lib/`，随主进程一起编译进 `out/main`，不占资源目录、也不在运行期读脚本。客户端不再携带内置智能体包：提示词和技能正文都由服务端提供，客户端只执行工具调用。用户仍可以把 `.js` 直接放进 `~/.every-buddy/tools/`。
+软件自带一组内置工具（read / write / edit / rm / find / grep / webfetch / shell_exec / write_stdin / bash_output / kill_shell），用 TypeScript 写在 `src/main/loop/tool/builtin/`：`tools/*.ts` 只声明工具名、描述和参数，实现放在 `lib/`，随主进程一起编译进 `out/main`，不占资源目录、也不在运行期读脚本。客户端不再携带内置智能体包：提示词和技能正文都由服务端提供，客户端只执行工具调用。用户仍可以把 `.js` 直接放进 `~/.every-buddy/tools/`。
 
 ## 自定义工具
 
@@ -52,6 +52,7 @@
 ```js
 module.exports = {
   name: 'echo',
+  version: '1.0.0',
   description: '回显文本',
   parameters: [{ name: 'text', type: 'string', description: '要回显的内容', required: true }],
   async run(args, ctx) {
@@ -61,6 +62,7 @@ module.exports = {
 ```
 
 - `name` 以小写字母开头，只含小写字母、数字和下划线。
+- `version` 可选，工具定义版本，缺省 `1.0.0`；只支持 `1` / `1.0` / `1.0.0` 这类纯数字点分写法。改了参数或语义就升版本：服务端按 name + 版本匹配本机实现，版本对不上时工具调用直接报错，不会静默跑旧实现。
 - `parameters[].type` 只能是 `string`、`number`、`integer`、`boolean`。
 - `run` 返回字符串，超时 150 秒。`ctx.workspace` 是当前工作目录，`ctx.env` 是本插件的配置值，`ctx.agentId` 是本次调用的智能体编号，`ctx.packageDir` 是插件目录。
 - 可以 `require` Node 内置模块。不要依赖额外的 npm 包。
@@ -98,9 +100,11 @@ ui/…                   # 可选：界面用到的 css / js / 图片 / 字体
 
 ### 内置工具
 
-内置工具随软件发布，不占用户安装目录，也不能被安装包或用户工具覆盖：
+内置工具对应后台的「全局工具库」：定义与说明由服务端统一维护，实现随客户端发布，所有智能体固定全量可用：
 
 - 工具在 `src/main/loop/tool/builtin/tools/*.ts`，公共实现放在同级的 `lib/`，与主进程一起编译进 `out/main`，启动即注册，不读磁盘、不 `require` 外部文件。
+- 内置工具不占用户安装目录，也不能被安装包或用户工具覆盖；插件清单不再声明 `predefinedTools`（老包里的字段会被忽略），智能体配置页只读展示、不提供勾选，智能体目录里也不记录这份名单。
+- 每个内置工具带一个 `version`（单版本字段，不做语义比较）。上报清单时随 name 一起报给服务端，服务端调用帧里带 `toolVersion`；本机没有同版本实现就拒绝执行。
 - 客户端不携带内置智能体：提示词、技能清单和技能正文都由服务端（`chengzi-agent-server/internal/builtinagent`）提供。没有选择智能体时，聊天默认使用服务端的内置编程助手。
 - `eb_agent_` 前缀和旧版本同步出去的 `coding-agent` 都保留给内置智能体，用户不能创建同标识的智能体；服务器上已经存在的同名旧记录会在列表里隐藏。
 - 本机索引里旧的内置包记录不再合并展示；同名旧安装目录保留但不参与加载。

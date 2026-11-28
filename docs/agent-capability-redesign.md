@@ -2,7 +2,7 @@
 
 原型：`docs/prototype/agent-capability-center.html`（浏览器直接打开，可点标签、勾选、导入、看保存态）
 
-## 一、三条核心规则
+## 一、四条核心规则
 
 1. **导入 = 复制到能力中心总目录**
 
@@ -25,6 +25,10 @@ agents/<agent-id>/connectors/<id>.json
 3. **智能体没有「全局」概念，全部来自商店或本机导入**
 
    客户端不维护任何服务端全局智能体。服务端后台只做「智能体商店」：管理员上传 `.cpk`、发布版本；客户端安装后只关心有没有新版本，更新即可。本地导入 `.cpk` 仍然保留（作者自用 / 离线分发）；导入后的包可以在卡片上「上报」到服务器（`POST /api/packages/sync`，按 packageId 幂等），把系统提示、工具、技能登记成服务端智能体，卸载时先清服务端登记再删本机文件。
+
+4. **内置工具不在包里，也不在智能体配置里**
+
+   `read / write / edit / grep / shell_exec…` 对应后台「全局工具库」：定义由服务端统一维护，实现随客户端发布，所有智能体默认全量可用。`.cpk` 清单不再声明内置工具（老的 `predefinedTools` 字段直接忽略），能力中心与智能体配置页只读展示，`agents/<id>/capabilities.json` 也不记录这份名单——cpk、能力中心、智能体三层都不再拥有「选择内置工具」的能力。每个工具只带一个 `version`：服务端按 name + 版本调用本机实现，版本对不上就报错。
 
 ## 二、智能体商店与服务端
 
@@ -86,7 +90,7 @@ GET  /store/agents/:slug/:version/download    下载 .cpk（流式，返回 X-Co
 ### 交互要点
 
 1. **勾选只是意图**，保存时才发生复制；保存条会说明复制目标。
-2. **内置工具始终启用**：`read / write / edit / shell_exec…` 不可取消，不参与复制。
+2. **内置工具始终启用**：`read / write / edit / shell_exec…` 由后台全局工具库统一提供，所有智能体固定全量可用，配置页只读，不可取消，不参与复制。
 3. **插件自带能力只读**：已在包内，不复制，按 `pkg:` 名字直接引用。
 4. **连接器二级勾选**：勾 Server = 全选工具；只勾部分 → Server 半选；未连接的 Server 可先保存定义，工具暂不可勾选。副本里的连接定义带勾选的工具白名单。
 5. **导入抽屉**：读取文件 → 校验（工具 .js 格式、技能必须有 SKILL.md、连接器 JSON schema）→ 复制进能力中心 → 列表立刻出现、可勾选。
@@ -171,7 +175,7 @@ GET  /store/agents/:slug/:version/download    下载 .cpk（流式，返回 X-Co
 | `preload` + `index.d.ts` | 顶层 `api.capability.*`（library / state / save / resolve / import* / remove / open*Dir / installStore） |
 | 服务端 | `store_items / store_item_versions` 上架与发布（`notes` 非首版必填、发布后冻结）；`/store/agents*` 接口；管理端 `web/src/views/admin/store/` |
 
-运行时解析顺序（每个智能体独立）：内置工具 → 插件包工具 → 该智能体目录 `tools/`；技能同理。
+运行时解析顺序（每个智能体独立）：内置工具（全局工具库，固定全量）→ 插件包工具 → 该智能体目录 `tools/`；技能同理。
 
 **去掉的东西**：客户端 `/agents` 全局列表、`syncPackageAgent` 的服务端投影、`agents.user_id=0` 的读取逻辑、`agent_tool_bindings / agent_skill_bindings` 作为桌面真相。
 
@@ -181,7 +185,7 @@ GET  /store/agents/:slug/:version/download    下载 .cpk（流式，返回 X-Co
 2. 客户端升级后：已安装本机包继续可用；绑定与用户配置从旧 `packages/<id>/<version>/` 一次性迁到 `agents/<id>/`，旧目录读出来写过去。
 3. 服务端旧绑定（`agent_*_bindings`）在首次打开配置页时拉取作为默认勾选，保存后写本机；之后只读本机。
 4. `PackageUiDialog` 的 iframe / `ecpkg` 协议保留，宿主从弹窗换成页面内的面板。
-5. 包内 `manifest.skills / predefinedTools` 继续作为包默认能力，展示为「插件工具 / 插件技能（只读）」。
+5. 包内 `manifest.skills` 继续作为包默认技能，展示为「插件技能（只读）」；`manifest.predefinedTools` 不再支持，老包里的字段忽略。
 6. 旧全局技能库、MCP 页面下线；MCP Server 定义迁到 `capabilities/connectors/`，绑定即复制 JSON。
 7. 首次升级时，把旧 `~/.every-buddy/tools/*.js` 与已安装技能视为能力中心原件（不在原地删），由用户在各智能体里重新勾选。
 
@@ -191,4 +195,4 @@ GET  /store/agents/:slug/:version/download    下载 .cpk（流式，返回 X-Co
 2. 更新是默认自动下载、下次启动生效，还是必须用户点「更新」？原型按手动点。
 3. 连接器副本里的敏感值（Token、连接串）跟着复制，还是副本只存引用、密钥留在能力中心一处？
 4. 技能副本较大时是否接受重复占用磁盘（比如 32MB × N 个智能体）；不接受的话需要改成硬链接，但硬链接在跨盘 / Windows 上有约束。
-5. 内置工具是否允许按智能体关闭（如某智能体禁用 `shell_exec`）？原型按「始终启用」画。
+5. ~~内置工具是否允许按智能体关闭（如某智能体禁用 `shell_exec`）？~~ 已定：不允许。内置工具对应后台全局工具库，所有智能体固定全量可用，cpk 与配置页都不再提供开关。

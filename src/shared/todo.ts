@@ -245,6 +245,44 @@ export function formatDueAbsolute(dueAt: string | null): string {
   )
 }
 
+/**
+ * 截止时间的输入框值：`<input type="datetime-local">` 只认本地墙钟时间，
+ * 而落库是 UTC 的 ISO，中间这层换算放这里，界面和测试都走同一套口径。
+ */
+export function toTodoLocalInput(dueAt: string | null): string {
+  const due = toDate(dueAt)
+  if (!due) return ''
+  return (
+    `${due.getFullYear()}-${pad(due.getMonth() + 1)}-${pad(due.getDate())}` +
+    `T${pad(due.getHours())}:${pad(due.getMinutes())}`
+  )
+}
+
+/** 输入框里的本地墙钟时间 → ISO；空值、格式不对、以及 2 月 30 日这种非法日期都返回 null。 */
+export function fromTodoLocalInput(value: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim())
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6] ?? 0)
+  const date = new Date(year, month - 1, day, hour, minute, second, 0)
+  // Date 会把 2 月 30 日顺延成 3 月 2 日，回读校验一次再收下。
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day ||
+    date.getHours() !== hour ||
+    date.getMinutes() !== minute
+  ) {
+    return null
+  }
+  return date.toISOString()
+}
+
 function compareDue(a: TodoItem, b: TodoItem): number {
   const left = toDate(a.dueAt)
   const right = toDate(b.dueAt)

@@ -123,7 +123,7 @@ function readIndex(): IndexFile {
       updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : '',
       source: item.source === 'store' ? 'store' : 'local'
     }
-    // 老索引里的 predefinedTools 直接丢弃：选装名单只由 manifest 声明。
+    // 老索引里的 predefinedTools 直接丢弃：内置工具名单不再落到任何本地记录。
     packages.push(record)
   }
   if (migrated) {

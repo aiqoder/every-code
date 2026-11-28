@@ -39,6 +39,7 @@ function toView(
   tools: {
     name: string
     description: string
+    toolVersion: string
     parameters: LoopPackageTool['parameters']
   }[]
 ): LoopPackage {
@@ -57,11 +58,10 @@ function toView(
     remoteId: record.remoteId,
     source: record.source,
     skills: skillsOf(root, manifest),
-    // 选装哪些服务端预定义工具只由插件清单声明，用户在客户端不能改。
-    predefinedTools: manifest.predefinedTools,
     tools: tools.map((tool) => ({
       name: tool.name,
       description: tool.description,
+      version: tool.toolVersion,
       parameters: tool.parameters.map((param) => ({
         name: param.name,
         type: param.type,

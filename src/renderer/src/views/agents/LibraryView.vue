@@ -11,6 +11,7 @@ import type {
 } from '@shared/capability'
 import { formatBytes, shortDate } from './capabilityUi'
 import ExternalSkillPicker from './components/ExternalSkillPicker.vue'
+import ConnectorEditorDialog from './components/capability/ConnectorEditorDialog.vue'
 
 /**
  * 我的能力：能力中心总目录。这里只管原件——导入、打开位置、移除。
@@ -44,6 +45,9 @@ const busy = ref('')
 /** 「导入技能」下拉：本机 Claude Code / OpenCode、本地目录、zip 包。 */
 const skillMenuOpen = ref(false)
 const externalSource = ref<'claude' | 'opencode' | ''>('')
+const connectorEditorOpen = ref(false)
+const connectorEditorSlug = ref('')
+const connectorEditorCreate = ref(false)
 
 const usageOf = computed(() => {
   const map = new Map<string, string[]>()
@@ -186,8 +190,23 @@ function remove(
   })
 }
 
-async function openDir(kind: CapabilityKind): Promise<void> {
-  try {
+function openConnectorEditor(slug: string): void {
+  connectorEditorCreate.value = false
+  connectorEditorSlug.value = slug
+  connectorEditorOpen.value = true
+}
+
+function createConnector(): void {
+  connectorEditorCreate.value = true
+  connectorEditorSlug.value = ''
+  connectorEditorOpen.value = true
+}
+
+function onConnectorSaved(): void {
+  void load()
+}
+
+async function openDir(kind: CapabilityKind): Promise<void> {  try {
     await window.api?.capability?.openCapabilityDir(kind)
   } catch (err) {
     message.error(err instanceof Error ? err.message : '打开目录失败')
@@ -328,11 +347,10 @@ onBeforeUnmount(() => {
           <button
             v-else
             type="button"
-            class="h-7 rounded-md border border-[var(--ec-field-border)] px-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] disabled:opacity-50"
-            :disabled="busy === 'connectors'"
-            @click="importItem('connectors')"
+            class="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--ec-field-border)] px-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]"
+            @click="createConnector"
           >
-            导入连接器
+            新增连接器
           </button>
         </div>
 
@@ -400,6 +418,14 @@ onBeforeUnmount(() => {
             </div>
             <div class="flex shrink-0 items-center gap-1">
               <button
+                v-if="block.kind === 'connectors'"
+                type="button"
+                class="h-7 rounded-md px-2 text-[11px] text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
+                @click="openConnectorEditor(item.id)"
+              >
+                编辑
+              </button>
+              <button
                 type="button"
                 class="h-7 rounded-md px-2 text-[11px] text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
                 @click="openDir(block.kind)"
@@ -422,6 +448,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <ConnectorEditorDialog
+      v-model:show="connectorEditorOpen"
+      :slug="connectorEditorSlug"
+      :create="connectorEditorCreate"
+      @saved="onConnectorSaved"
+    />
 
     <ExternalSkillPicker
       v-if="externalSource"

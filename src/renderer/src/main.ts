@@ -4,6 +4,12 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
+import { hydrateSession } from './lib/sessionConfig'
+import { hydrateClientId } from './lib/clientId'
+import { migrateLegacyAgentChoice } from './lib/preferredAgent'
+
+// 旧版把「最近一次选择」记在全局键里，启动时并入默认智能体，避免两套口径互相覆盖。
+migrateLegacyAgentChoice()
 
 // 拖入文件时浏览器默认会导航到该文件，桌面端只允许页面自己处理文件拖放。
 // 只拦截文件，保留拖拽文字到输入框的默认行为。
@@ -17,10 +23,15 @@ window.addEventListener('drop', (event) => {
   if (isFileDrop(event)) event.preventDefault()
 })
 
-const app = createApp(App)
-app.use(createPinia())
-app.use(router)
-app.mount('#app')
+// 登录态在磁盘（<数据根>/session.json），先从主进程拉进内存再挂载：
+// 路由守卫与 axios 拦截器都同步读内存副本，晚一步就会误判成未登录。
+// clientId 同理：权威副本在 <数据根>/client-id，与包脚本共享同一个值。
+Promise.all([hydrateSession(), hydrateClientId()]).finally(() => {
+  const app = createApp(App)
+  app.use(createPinia())
+  app.use(router)
+  app.mount('#app')
+})
 
 // 开发期自检：全屏浮层必须声明 window-no-drag。盖在 window-drag 拖拽区上的
 // 浮层若不声明 no-drag，鼠标事件会被系统拿去拖窗口，表现为「界面点不动」。

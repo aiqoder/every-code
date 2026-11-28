@@ -14,7 +14,7 @@ import StoreView from './StoreView.vue'
 import VersionNotesDialog from './components/capability/VersionNotesDialog.vue'
 import { updateHint } from './capabilityUi'
 import { installStoreVersion } from './storeInstall'
-import { readPreferredAgent, setPreferredAgent } from '@/lib/preferredAgent'
+import { readPreferredAgentId, setPreferredAgentId } from '@/lib/preferredAgent'
 
 /**
  * 智能体列表：只有本机已安装的包，来源分「商店」和「本机导入」。
@@ -41,24 +41,24 @@ const installError = ref('')
 const installing = ref(false)
 
 /**
- * 本机的默认智能体。智能体列表和聊天用的是同一个标识——包 id，
- * 所以建包 id 直接存下来即可，不需要再绕服务器主键。
+ * 本机的默认智能体。智能体列表、聊天、提交说明用的是同一个标识——包 id，
+ * 存一份就够了，不再同时记服务端主键。
  */
-const preferred = ref(readPreferredAgent())
+const preferredId = ref(readPreferredAgentId())
 
 function isPreferred(pkg: LoopPackage): boolean {
-  return preferred.value.packageId === pkg.id
+  return preferredId.value === pkg.id
 }
 
 function togglePreferred(pkg: LoopPackage): void {
   if (isPreferred(pkg)) {
-    preferred.value = { agentId: '', packageId: '' }
-    setPreferredAgent(preferred.value)
+    preferredId.value = ''
+    setPreferredAgentId('')
     message.success(`已取消「${pkg.name}」的默认设置`)
     return
   }
-  preferred.value = { agentId: pkg.id, packageId: pkg.id }
-  setPreferredAgent(preferred.value)
+  preferredId.value = pkg.id
+  setPreferredAgentId(pkg.id)
   message.success(`已把「${pkg.name}」设为默认，新建会话默认用它`)
 }
 
@@ -369,8 +369,8 @@ onMounted(() => {
                 >
                   {{ pkg.source === 'store' ? '商店' : '本机导入' }}
                 </span>
+                <!-- 商店下载只是拿到一个安装包，落地后和本机导入没有区别：一样能上报、一样有上报状态。 -->
                 <span
-                  v-if="pkg.source === 'local'"
                   class="rounded-full px-1.5 text-[11px]"
                   :class="
                     pkg.remoteId
@@ -448,7 +448,6 @@ onMounted(() => {
               配置
             </button>
             <button
-              v-if="pkg.source === 'local'"
               type="button"
               class="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)] disabled:opacity-40"
               :disabled="busyId !== ''"

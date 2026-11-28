@@ -13,24 +13,20 @@ export function agentLabel(agents: AgentItem[], agentId: string): string {
   return hit?.name || DEFAULT_AGENT_LABEL
 }
 
-/** 服务端标记的默认智能体；没标记时取列表第一项（本机智能体没有「全局」概念）。 */
+/** 兜底智能体：没有用户偏好时取列表第一项（本机智能体没有服务端默认项）。 */
 export function defaultAgentId(agents: AgentItem[]): string {
-  const marked = agents.find((item) => item.isDefault && item.agentId)
-  return marked?.agentId || agents.find((item) => item.agentId)?.agentId || ''
+  return agents.find((item) => item.agentId)?.agentId || ''
 }
 
 export interface AgentItem {
+  /** 列表内的数字标识，只用于前端 key 与缓存：本机包是数组序号，服务端列表是记录主键，都不参与业务判断。 */
   id: number
-  /** 用户填写的标识，只含字母，多段用中划线连接。聊天请求用这个，不用数字主键。 */
+  /** 包 id，聊天请求、本机能力解析都用这个。 */
   agentId: string
   name: string
   description: string
-  /** 头像 URL 或 data URI，服务端没有头像时为空。 */
+  /** 头像 URL 或 data URI，包内没有头像时为空。 */
   avatar?: string
-  /** 未选择智能体时使用的默认项（管理员在后台设置）。 */
-  isDefault?: boolean
-  /** 管理员配置的全局智能体，普通用户只读。 */
-  isGlobal?: boolean
 }
 
 export interface ModelItem {
@@ -63,7 +59,8 @@ export async function listAgents(): Promise<AgentItem[]> {
 }
 
 /**
- * 服务端上的智能体（只剩给定时任务用的那部分）。普通用户看不到全局智能体，通常是空列表。
+ * 服务端上的智能体（只剩给定时任务用的那部分）。
+ * 智能体定义在本机包里，服务端只保留一份执行用的投影。
  */
 export function listServerAgents(): Promise<AgentItem[]> {
   return request.get('/agents').then((data) => {
@@ -77,9 +74,7 @@ export function listServerAgents(): Promise<AgentItem[]> {
           agentId: typeof item.agentId === 'string' ? item.agentId.trim() : '',
           name: item.name || '',
           description: item.description || '',
-          avatar: typeof item.avatar === 'string' ? item.avatar.trim() : '',
-          isDefault: item.isDefault === true,
-          isGlobal: item.isGlobal === true
+          avatar: typeof item.avatar === 'string' ? item.avatar.trim() : ''
         }
       ]
     })
@@ -87,8 +82,8 @@ export function listServerAgents(): Promise<AgentItem[]> {
 }
 
 /**
- * 本地记住的智能体仍可用就保留，否则退回服务端默认智能体。
- * 智能体全部由服务端配置，客户端不再有内置兜底标识。
+ * 本地记住的标识仍可用就保留，否则退回列表第一项。
+ * 智能体全部来自本机安装包，不再有服务端内置或全局兜底。
  */
 export function usableAgentId(stored: string, agents: AgentItem[]): string {
   const current = resolveAgentKey(stored, agents)
@@ -97,19 +92,13 @@ export function usableAgentId(stored: string, agents: AgentItem[]): string {
 }
 
 /**
- * 把本地缓存换成服务端标识。旧缓存可能是数字主键，也可能是旧版内置标识。
+ * 把本地缓存换算成包 id。旧缓存里的数字主键、旧版内置标识一律作废：
+ * 数字是服务端主键，和本机包序号没有对应关系，硬映射会选中不相干的智能体。
  */
 export function resolveAgentKey(stored: string, agents: AgentItem[]): string {
   const current = stored.trim()
-  if (!current || isLegacyBuiltinKey(current)) return ''
-  const bySlug = agents.find((item) => item.agentId && item.agentId === current)
-  if (bySlug) return bySlug.agentId
-  if (/^\d+$/.test(current)) {
-    const byId = agents.find((item) => String(item.id) === current && item.agentId)
-    if (byId) return byId.agentId
-    if (agents.length === 0) return current
-  }
-  return current
+  if (!current || isLegacyBuiltinKey(current) || /^\d+$/.test(current)) return ''
+  return agents.find((item) => item.agentId === current)?.agentId || current
 }
 
 export async function listModels(): Promise<ModelItem[]> {

@@ -67,10 +67,7 @@ export function readBindings(agentId: string): CapabilitiesFile {
           ? (bound.connectors.filter(isBound) as BoundConnectorFile[])
           : []
       },
-      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
-      predefinedTools: Array.isArray(parsed.predefinedTools)
-        ? parsed.predefinedTools.map((item) => String(item).trim()).filter(Boolean)
-        : undefined
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : ''
     }
   } catch {
     // 清单损坏时按「没绑定」处理：副本文件还在，重新保存一次就会按勾选结果整理好。
@@ -97,9 +94,6 @@ export function saveBindings(
     agent: { id, version },
     bound: { tools: [], skills: [], connectors: [] },
     updatedAt: now
-  }
-  if (Array.isArray(selection.predefinedTools)) {
-    next.predefinedTools = unique(selection.predefinedTools)
   }
 
   for (const name of unique(selection.tools)) {
@@ -251,7 +245,6 @@ export function agentCapabilityState(agentId: string): AgentCapabilityState {
     agentId: id,
     dir,
     exists: existsSync(dir),
-    predefinedTools: file.predefinedTools,
     tools: file.bound.tools.map((item) => entry('tools', item)),
     skills: file.bound.skills.map((item) => entry('skills', item)),
     connectors: file.bound.connectors.map((item) => entry('connectors', item))

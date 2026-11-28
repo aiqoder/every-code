@@ -2,9 +2,10 @@ import { createRequire } from 'module'
 import { existsSync, readdirSync, statSync } from 'fs'
 import { join } from 'path'
 import { agentDir, agentIdPattern, capabilityDir } from '../package/paths'
-import { withRuntimeEnv } from '../package/redact'
+import { sessionRuntimeEnv, withRuntimeEnv } from '../package/redact'
 import { findRecord, listRecords, packageEnv, recordRoot } from '../package/store'
 import { builtinTools } from './builtin'
+import { DEFAULT_TOOL_VERSION } from '../../../shared/loop'
 import type { JsToolParam, ToolRunContext, ToolSource } from './types'
 
 /**
@@ -41,6 +42,8 @@ const maxFileBytes = 1024 * 1024
 
 export interface JsTool {
   name: string
+  /** 工具定义版本；没写时按 DEFAULT_TOOL_VERSION 注册。 */
+  toolVersion: string
   description: string
   parameters: JsToolParam[]
   /** builtin 来自主进程内置注册表，用户和插件都不能用同名工具替换。 */
@@ -92,6 +95,7 @@ export function inspectJsTools(agentId = ''): JsToolScan {
   for (const def of builtinTools) {
     tools.push({
       name: def.name,
+      toolVersion: def.version,
       description: def.description,
       parameters: def.parameters,
       source: 'builtin',
@@ -157,13 +161,19 @@ export function findJsTool(name: string, agentId = ''): JsTool | undefined {
  */
 export function describeToolFile(file: string): {
   name: string
+  toolVersion: string
   description: string
   parameters: JsToolParam[]
 } {
   const tool = readToolModule(file, { source: 'user', packageId: '', packageDir: '' })
   if (!tool) throw new Error('缺少有效的 name / description')
   forget(file)
-  return { name: tool.name, description: tool.description, parameters: tool.parameters }
+  return {
+    name: tool.name,
+    toolVersion: tool.toolVersion,
+    description: tool.description,
+    parameters: tool.parameters
+  }
 }
 
 export async function callJsTool(
@@ -171,7 +181,10 @@ export async function callJsTool(
   args: Record<string, unknown>,
   ctx: ToolRunContext
 ): Promise<string> {
-  const env = tool.packageId ? packageEnv(tool.packageId) : {}
+  // 包工具另外拿到本机登录态（同样以 ctx.env 形式和进程环境注入），
+  // 以便配套工具直接调服务端，不必再要求用户手填接口地址与密钥。
+  const base = tool.packageId ? packageEnv(tool.packageId) : {}
+  const env = tool.packageId ? { ...base, ...sessionRuntimeEnv() } : {}
   const record = tool.packageId ? findRecord(tool.packageId) : undefined
   const settled = await withRuntimeEnv(env, () =>
     withTimeout(
@@ -268,10 +281,12 @@ function readToolModule(file: string, source: ToolOrigin): JsTool | null {
   const description = typeof record.description === 'string' ? record.description.trim() : ''
   if (!description) return null
   if ([...description].length > 2048) throw new Error(`${fileName(file)} 的 description 过长`)
+  const toolVersion = readVersion(file, record.version)
   const parameters = readParameters(file, record.parameters)
   if (typeof record.run !== 'function') throw new Error(`${fileName(file)} 必须提供 run 函数`)
   return {
     name,
+    toolVersion,
     description,
     parameters,
     source: source.source,
@@ -280,6 +295,18 @@ function readToolModule(file: string, source: ToolOrigin): JsTool | null {
     file,
     run: record.run as JsTool['run']
   }
+}
+
+const versionPattern = /^\d+(\.\d+){0,2}$/
+
+/** 工具版本：没写按默认版本；写了必须是 1 / 1.0 / 1.0.0 这类纯数字点分格式。 */
+function readVersion(file: string, value: unknown): string {
+  if (value == null || value === '') return DEFAULT_TOOL_VERSION
+  const version = typeof value === 'string' ? value.trim() : ''
+  if (!versionPattern.test(version)) {
+    throw new Error(`${fileName(file)} 的 version 无效，只支持 1 / 1.0 / 1.0.0 这类格式`)
+  }
+  return version
 }
 
 function readParameters(file: string, value: unknown): JsToolParam[] {

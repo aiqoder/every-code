@@ -31,9 +31,17 @@ import { registerEditorIpc } from './editor'
 import { registerGitIpc } from './git'
 import { builtinToolNames, toolNotes } from './tool'
 import { listExternalSkills, readExternalSkill } from './skill/external'
+import {
+  clearSessionKey,
+  needsSessionMigration,
+  readSession,
+  writeSession
+} from '../session'
+import { ensureClientId } from './package/redact'
 
 export function registerLoop(): void {
   ipcMain.handle('loop:dispatch', async (_event, message: LoopMessage) => dispatch(message))
+  registerSessionIpc()
   registerCapabilityIpc()
   registerHttpProxy()
   registerEditorIpc()
@@ -66,8 +74,8 @@ export function registerLoop(): void {
     async (event, filePath?: string, extraReserved?: string[]) => {
       const target = await pickPackage(event.sender, filePath)
       if (!target) return null
-      // 内置工具名 + 服务端预定义工具名都不让新装的包占用：
-      // 前者会换掉本机的读文件/执行命令，后者应当通过「选装」而不是自带同名工具。
+      // 内置工具名与服务端全局工具库里的预定义工具名都不让新装的包占用：
+      // 前者会换掉本机的读文件/执行命令，后者应当由全局工具库提供，而不是包自带同名工具。
       const reserved = new Set(builtinToolNames())
       for (const name of Array.isArray(extraReserved) ? extraReserved : []) {
         if (typeof name === 'string' && name.trim()) reserved.add(name.trim())
@@ -168,6 +176,19 @@ function downloadsPath(): string {
   } catch {
     return ''
   }
+}
+
+/** 登录态：以前在渲染层 localStorage，现在统一落 <数据根>/session.json。 */
+function registerSessionIpc(): void {
+  ipcMain.handle('session:read', () => ({ ...readSession(), legacy: needsSessionMigration() }))
+  ipcMain.handle('session:write', (_event, values: { apiBase?: unknown; apiKey?: unknown }) =>
+    writeSession(values || {})
+  )
+  ipcMain.handle('session:clear', () => clearSessionKey())
+  // 本机 clientId 的权威副本也在磁盘，渲染层启动时同步一次。
+  ipcMain.handle('session:client-id', (_event, legacy?: unknown) =>
+    ensureClientId(typeof legacy === 'string' ? legacy : '')
+  )
 }
 
 /** 输出目录里已有同名包时先问一句，避免悄悄覆盖用户上一份产物。 */

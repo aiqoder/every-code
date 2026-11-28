@@ -20,6 +20,8 @@ const props = defineProps<{
   agentId: string
   modelId: number | null
   sending: boolean
+  /** 已点停止、等服务端确认的这一小段：按钮切成「正在停止会话…」并禁止再点 */
+  stopping?: boolean
   seed?: string
   seedKey?: number
   /** 当前智能体绑定的技能，输入「/」时供选择 */
@@ -54,16 +56,16 @@ watch(
   }
 )
 
-// 智能体全部由管理员在服务端配置，这里只列服务端返回的可见项。
-const agentOptions = computed<SelectOption[]>(() =>
-  props.agents
-    .filter((agent) => agent.agentId)
-    .map((agent) => ({
-      label: agent.isDefault ? `${agent.name}（默认）` : agent.name,
-      value: agent.agentId,
-      avatar: agent.avatar || ''
-    }))
-)
+// 智能体全部来自本机安装包；「默认」是用户设的偏好，没设时第一个可用包就是默认项。
+const agentOptions = computed<SelectOption[]>(() => {
+  const usable = props.agents.filter((agent) => agent.agentId)
+  const preferred = resolvePreferredAgent(usable) || usable[0]?.agentId || ''
+  return usable.map((agent) => ({
+    label: agent.agentId === preferred ? `${agent.name}（默认）` : agent.name,
+    value: agent.agentId,
+    avatar: agent.avatar || ''
+  }))
+})
 
 /**
  * 当前真正生效的智能体：没选或选中的已不存在时，服务端会退回默认项，
@@ -233,10 +235,14 @@ onClickOutside(
   { ignore: [quickPanelHostRef] }
 )
 
-/** 点一条话术：直接作为消息发出，输入框里的草稿保持不动。 */
+/** 点一条话术：填进输入框由用户自己确认发送，输入框里的草稿保留。 */
 function onQuickPick(text: string): void {
   quickOpen.value = false
-  emit('send', text, [])
+  // 已有草稿时补一个换行，避免和最后一行粘在一起。
+  const needsBreak = draft.value.length > 0 && !/\s$/.test(draft.value)
+  insertText((needsBreak ? '\n' : '') + text)
+  // 插入后把焦点交给输入框，光标停在话术末尾，方便接着改。
+  areaRef.value?.focusAt()
 }
 
 // ---- 「/」选技能 ----
@@ -477,8 +483,22 @@ defineExpose({ insertText, focus })
               @update:model-value="onModelChange"
             />
           </div>
+          <!-- 点了停止先把按钮切成「正在停止会话…」：看得见反馈，也不会被连点重复触发 -->
           <button
-            v-if="sending && !canSend"
+            v-if="stopping"
+            type="button"
+            class="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--ec-fg)] px-3 text-[11px] text-[var(--ec-canvas)]"
+            disabled
+            aria-label="正在停止会话"
+            title="正在停止会话…"
+          >
+            <span
+              class="h-3 w-3 shrink-0 animate-spin rounded-full border border-current border-t-transparent"
+            />
+            正在停止会话…
+          </button>
+          <button
+            v-else-if="sending && !canSend"
             type="button"
             class="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--ec-fg)] text-[var(--ec-canvas)] hover:brightness-110"
             aria-label="停止生成"

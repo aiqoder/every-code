@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import UiSelect from '@/components/ui/UiSelect.vue'
-import TodoTimePicker from './TodoTimePicker.vue'
+import UiField from '@/components/ui/UiField.vue'
 import TodoRepeatPicker from './TodoRepeatPicker.vue'
 import TodoMarkdownEditor from './TodoMarkdownEditor.vue'
-import { EMPTY_REPEAT, TODO_DEFAULT_REMIND, type RepeatRule, type TodoPriority } from '@shared/todo'
+import {
+  EMPTY_REPEAT,
+  TODO_DEFAULT_REMIND,
+  fromTodoLocalInput,
+  toTodoLocalInput,
+  type RepeatRule,
+  type TodoPriority
+} from '@shared/todo'
 
 /**
  * 新建待办弹窗：Markdown 正文 + 截止/提醒/重复/优先级。
@@ -53,6 +60,15 @@ const priorities: Array<{ value: TodoPriority; label: string }> = [
 ]
 
 const canSubmit = computed(() => note.value.trim().length > 0 && !props.submitting)
+
+/** 截止时间：原生 datetime-local 只认本地墙钟串，这里跟 ISO 互转。 */
+const dueInput = computed(() => toTodoLocalInput(dueAt.value))
+
+/** 只在提交（change）时写回：选到一半的日期值是空的，逐帧写回会把它清掉。 */
+function onDueChange(event: Event): void {
+  const value = event.target instanceof HTMLInputElement ? event.target.value : ''
+  dueAt.value = fromTodoLocalInput(value)
+}
 
 function reset(): void {
   note.value = ''
@@ -154,8 +170,23 @@ watch(
 
         <div class="mt-3 grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 text-xs">
           <span class="text-[11px] text-[var(--ec-fg-muted)]">截止</span>
-          <div class="min-w-0">
-            <TodoTimePicker v-model="dueAt" placeholder="无截止" />
+          <div class="flex min-w-0 items-center gap-1.5">
+            <UiField
+              class="min-w-0 flex-1"
+              type="datetime-local"
+              step="60"
+              :model-value="dueInput"
+              @change="onDueChange"
+            />
+            <button
+              v-if="dueAt"
+              type="button"
+              class="shrink-0 rounded-md px-1.5 py-1 text-[11px] text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-danger)]"
+              title="清除截止时间"
+              @click="dueAt = null"
+            >
+              清除
+            </button>
           </div>
 
           <span class="text-[11px] text-[var(--ec-fg-muted)]">提醒</span>

@@ -1,5 +1,8 @@
-import { resolve, sep } from 'path'
-import { packagesRoot } from './paths'
+import { randomUUID } from 'crypto'
+import { mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { join, resolve, sep } from 'path'
+import { dataRoot, packagesRoot } from './paths'
+import { readSession } from '../../session'
 import { findRecord, listRecords, packageEnv } from './store'
 
 /**
@@ -51,6 +54,10 @@ export function envRedactSet(): RedactSet {
       }
     }
   }
+  // 登录态现在会注入到包的运行环境，所以也必须进脱敏表：
+  // 否则包脚本把 process.env 打出来就会把账号密钥交给模型。
+  const session = readSession()
+  if (session.apiKey) pushNeedle(set, session.apiKey, true)
   return set
 }
 
@@ -96,11 +103,50 @@ export function withRuntimeEnv<T>(env: Record<string, string>, task: () => Promi
   return run
 }
 
-/** 技能目录落在某个已安装插件下时，返回该插件的配置值，供本机脚本使用。 */
+/** 技能目录落在某个已安装插件下时，返回该插件的配置值，供本机脚本使用。
+ *
+ * 另外注入本机登录态（EVERY_API_BASE / EVERY_API_KEY）与稳定的 clientId，
+ * 让配套工具（比如把包上报成服务端智能体）不需要再让用户手填一遍接口地址和密钥。
+ * 登录态属于客户端本身，不属于任何插件，所以对每个包都可见；插件自己的配置仍然
+ * 只有它自己那一份。
+ */
 export function envForSkillFolder(folder: string): Record<string, string> {
   const id = packageIdFromFolder(folder)
   if (!id) return {}
-  return packageEnv(id)
+  return { ...packageEnv(id), ...sessionRuntimeEnv() }
+}
+
+/** 登录态注入给包脚本 / 包工具的环境变量。未登录时不注入，让调用方看到缺失。 */
+export function sessionRuntimeEnv(): Record<string, string> {
+  const session = readSession()
+  const env: Record<string, string> = {}
+  if (session.apiBase) env.EVERY_API_BASE = session.apiBase
+  if (session.apiKey) env.EVERY_API_KEY = session.apiKey
+  const clientId = ensureClientId()
+  if (clientId) env.EVERY_CLIENT_ID = clientId
+  return env
+}
+
+/** 本机 clientId：渲染层与服务端 WS 用同一个值，以前只存在 localStorage。
+ *  这里落在 <数据根>/client-id，缺失时生成一份，保证包脚本也能拿到。
+ *  legacy 是升级前 localStorage 里的值，由渲染层传下来，优先沿用以免被视为新设备。 */
+export function ensureClientId(legacy = ''): string {
+  const file = join(dataRoot(), 'client-id')
+  try {
+    const saved = readFileSync(file, 'utf8').trim()
+    if (saved) return saved
+  } catch {
+    // 没读过就继续往下
+  }
+  const inherited = legacy.trim()
+  const created = inherited || randomUUID()
+  try {
+    mkdirSync(dataRoot(), { recursive: true })
+    writeFileSync(file, created, 'utf8')
+  } catch {
+    // 写不进去也先返回，本次调用仍可用
+  }
+  return created
 }
 
 function packageIdFromFolder(folder: string): string {

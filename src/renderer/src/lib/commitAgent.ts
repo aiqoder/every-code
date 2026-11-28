@@ -1,13 +1,13 @@
 import type { AgentItem } from '@/api/catalog'
+import { resolvePreferredAgent } from '@/lib/preferredAgent'
 
 /**
  * 提交说明智能体的本地选择。
  *
- * 智能体本身（名称、系统提示词）全部在服务端后台配置；客户端只记「用哪一个」。
- * 没有手动选过时优先命中后台约定的 git-engineer，其次留空由用户去设置里选。
+ * 智能体定义（名称、系统提示词）都在本机安装包里，客户端只记「用哪一个」。
+ * 没有手动选过时跟随「默认智能体」，再没有就取列表第一项。
  */
 const storageKey = 'everycode.commitAgentId'
-const defaultAgentId = 'git-engineer'
 
 export function readCommitAgentId(): string {
   return localStorage.getItem(storageKey) || ''
@@ -23,6 +23,5 @@ export function saveCommitAgentId(agentId: string): void {
 export function resolveCommitAgentId(agents: AgentItem[]): string {
   const stored = readCommitAgentId()
   if (stored && agents.some((item) => item.agentId === stored)) return stored
-  const fallback = agents.find((item) => item.agentId === defaultAgentId)
-  return fallback?.agentId || ''
+  return resolvePreferredAgent(agents) || agents.find((item) => item.agentId)?.agentId || ''
 }

@@ -4,13 +4,13 @@ import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from '@/components/ui/feedback'
 import UiAvatar from '@/components/ui/UiAvatar.vue'
 import UiDialog from '@/components/ui/UiDialog.vue'
-import type { LoopPackage } from '@shared/loop'
-import { DEFAULT_PREDEFINED_TOOLS } from '@shared/loop'
+import type { LoopPackage, LoopToolInfo } from '@shared/loop'
 import type {
   AgentCapabilityState,
   BoundEntry,
   CapabilityConnectorItem,
   CapabilityLibrary,
+  CapabilitySelection,
   CapabilitySkillItem,
   CapabilityToolItem,
   CapabilityKind,
@@ -45,21 +45,29 @@ const structureOpen = ref(false)
 const tools = ref<string[]>([])
 const skills = ref<string[]>([])
 const connectors = ref<Record<string, string[]>>({})
-/** 内置工具的勾选结果；加载后默认等于这个智能体能用的内置工具。 */
-const predefined = ref<string[]>([])
+/** 已经勾选的连接器，工具清单默认收起；只有这里置 true 的才展开。 */
+const expandedConnectors = ref<Record<string, boolean>>({})
+/**
+ * 内置工具（后台「全局工具库」在客户端的实现）：随客户端发布，所有智能体固定可用。
+ * 这里只读展示，不做勾选——配置页不保存任何内置工具名单。
+ */
+const builtinTools = ref<LoopToolInfo[]>([])
+/** 内置工具是固定全量，列表默认收起；想看明细再展开。 */
+const builtinOpen = ref(false)
 
-/** 这个智能体可用的内置工具：包清单没声明时用全局默认名单（与运行时一致）。 */
-const builtinTools = computed(() => {
-  const declared = pkg.value?.predefinedTools
-  return declared ? [...declared] : [...DEFAULT_PREDEFINED_TOOLS]
-})
-
-const tabs: { key: Tab; label: string }[] = [
+const allTabs: { key: Tab; label: string }[] = [
   { key: 'settings', label: '用户设置' },
   { key: 'tools', label: '工具' },
   { key: 'skills', label: '技能配置' },
   { key: 'connectors', label: '连接器配置' }
 ]
+
+/** 包没有提供配置界面（hasUi=false）时，「用户设置」这一项直接不显示。 */
+const tabs = computed(() => {
+  const current = pkg.value
+  if (current && !current.hasUi) return allTabs.filter((item) => item.key !== 'settings')
+  return allTabs
+})
 
 const boundMap = computed(() => {
   const map = new Map<string, BoundEntry['state']>()
@@ -98,6 +106,15 @@ function scheduleSave(): void {
   }, 300)
 }
 
+/** 勾选结果拍平成普通对象/数组再走 IPC：响应式代理直接传会报「An object could not be cloned.」。 */
+function selectionSnapshot(): CapabilitySelection {
+  return {
+    tools: [...tools.value],
+    skills: [...skills.value],
+    connectors: Object.entries(connectors.value).map(([id, names]) => ({ id, tools: [...names] }))
+  }
+}
+
 async function persist(): Promise<void> {
   const current = pkg.value
   if (!current) return
@@ -107,16 +124,7 @@ async function persist(): Promise<void> {
   }
   saving.value = true
   try {
-    await window.api?.capability?.save(
-      agentId.value,
-      {
-        tools: [...tools.value],
-        skills: [...skills.value],
-        connectors: Object.entries(connectors.value).map(([id, names]) => ({ id, tools: names })),
-        predefinedTools: [...predefined.value]
-      },
-      current.version
-    )
+    await window.api?.capability?.save(agentId.value, selectionSnapshot(), current.version)
     // 只刷新绑定状态，不重载整页：勾选结果就是刚保存的这一份。
     const st = await window.api?.capability?.state?.(agentId.value)
     if (st) state.value = st
@@ -130,13 +138,6 @@ async function persist(): Promise<void> {
       void persist()
     }
   }
-}
-
-function togglePredefined(name: string): void {
-  predefined.value = predefined.value.includes(name)
-    ? predefined.value.filter((item) => item !== name)
-    : [...predefined.value, name]
-  scheduleSave()
 }
 
 function toggleTool(id: string): void {
@@ -158,12 +159,22 @@ function toggleConnector(slug: string): void {
     const next = { ...connectors.value }
     delete next[slug]
     connectors.value = next
+    const nextExpanded = { ...expandedConnectors.value }
+    delete nextExpanded[slug]
+    expandedConnectors.value = nextExpanded
     scheduleSave()
     return
   }
   const catalog = library.value?.catalogs?.[slug]
   connectors.value = { ...connectors.value, [slug]: catalog?.tools.map((tool) => tool.name) || [] }
   scheduleSave()
+}
+
+function toggleConnectorTools(slug: string): void {
+  expandedConnectors.value = {
+    ...expandedConnectors.value,
+    [slug]: !expandedConnectors.value[slug]
+  }
 }
 
 function toggleConnectorTool(slug: string, tool: string): void {
@@ -197,12 +208,19 @@ async function load(): Promise<void> {
     const found = (home?.packages || []).find((item) => item.id === agentId.value)
     if (!found) throw new Error(`智能体未安装: ${agentId.value}`)
     pkg.value = found
+    if (!found.hasUi && tab.value === 'settings') tab.value = 'tools'
 
     const api = window.api?.capability
     if (!api?.state || !api.library) throw new Error('能力中心只能在桌面端使用')
-    const [lib, st] = await Promise.all([api.library(), api.state(agentId.value)])
+    const [lib, st, inventory] = await Promise.all([
+      api.library(),
+      api.state(agentId.value),
+      window.api?.loop?.listInventory?.()
+    ])
     library.value = lib.library
     state.value = st
+    // 内置工具只跟客户端走：从本机工具清单里筛出 source=builtin 的那一组。
+    builtinTools.value = (inventory?.tools || []).filter((item) => item.source === 'builtin')
     tools.value = st.tools.filter((item) => item.state !== 'orphan').map((item) => item.id)
     skills.value = st.skills.filter((item) => item.state !== 'orphan').map((item) => item.id)
     const connectorSelection: Record<string, string[]> = {}
@@ -211,7 +229,6 @@ async function load(): Promise<void> {
       connectorSelection[item.id] = [...(item.tools || [])]
     }
     connectors.value = connectorSelection
-    predefined.value = st.predefinedTools ? [...st.predefinedTools] : [...builtinTools.value]
   } catch (err) {
     errorText.value = err instanceof Error ? err.message : '读取配置失败'
   } finally {
@@ -242,7 +259,8 @@ function skillHint(item: CapabilitySkillItem): string {
 }
 
 function toolHint(item: CapabilityToolItem): string {
-  return `${formatBytes(item.size)} · ${shortDate(item.modifiedAt)}`
+  const version = item.toolVersion ? `v${item.toolVersion} · ` : ''
+  return `${version}${formatBytes(item.size)} · ${shortDate(item.modifiedAt)}`
 }
 
 function connectorTarget(item: CapabilityConnectorItem): string {
@@ -259,26 +277,6 @@ function catalogTools(slug: string): ConnectorCatalog['tools'] {
 
 function connectorTools(slug: string): string[] {
   return connectors.value[slug] || []
-}
-
-/** 连接器配置的编辑弹窗，表单 / JSON 双模式。 */
-const connectorEditorOpen = ref(false)
-const connectorEditorSlug = ref('')
-
-function openConnectorEditor(slug: string): void {
-  connectorEditorSlug.value = slug
-  connectorEditorOpen.value = true
-}
-
-/** 保存后：配置中心重新读一遍，已勾选的连接器再同步一次副本（把新配置带进智能体目录）。 */
-async function onConnectorSaved(): Promise<void> {
-  try {
-    const result = await window.api?.capability?.library(true)
-    if (result) library.value = result.library
-    if (connectors.value[connectorEditorSlug.value]) scheduleSave()
-  } catch (err) {
-    message.error(err instanceof Error ? err.message : '刷新连接器失败')
-  }
 }
 
 function onPkgChanged(value: LoopPackage): void {
@@ -406,22 +404,54 @@ onBeforeUnmount(() => {
           <div v-if="tab !== 'settings'" class="min-h-0 flex-1 overflow-auto pr-1">
             <section v-if="tab === 'tools'" class="space-y-4">
               <div v-if="builtinTools.length">
-                <h2 class="mb-2 text-sm font-medium">内置工具</h2>
-                <div class="overflow-hidden rounded-xl border border-[var(--ec-border)]">
-                  <div class="divide-y divide-[var(--ec-border)]">
-                    <label
-                      v-for="name in builtinTools"
-                      :key="name"
-                      class="flex cursor-pointer items-center gap-3 px-3.5 py-2 text-sm"
-                    >
-                      <input
-                        type="checkbox"
-                        class="h-4 w-4 shrink-0 accent-[var(--ec-accent)]"
-                        :checked="predefined.includes(name)"
-                        @change="togglePredefined(name)"
-                      />
-                      <span class="font-mono text-xs">{{ name }}</span>
-                    </label>
+                <button
+                  type="button"
+                  class="flex w-full flex-wrap items-baseline gap-2 text-left"
+                  :aria-expanded="builtinOpen"
+                  @click="builtinOpen = !builtinOpen"
+                >
+                  <span class="shrink-0 text-xs text-[var(--ec-fg-muted)]">{{
+                    builtinOpen ? '▾' : '▸'
+                  }}</span>
+                  <h2 class="text-sm font-medium">内置工具</h2>
+                  <span
+                    class="rounded-full bg-[color-mix(in_srgb,var(--ec-accent)_12%,transparent)] px-1.5 text-[11px] text-[var(--ec-accent)]"
+                    >全局工具库</span
+                  >
+                  <span class="text-[11px] text-[var(--ec-fg-muted)]"
+                    >{{ builtinTools.length }} 个 · 始终启用</span
+                  >
+                  <span class="flex-1" />
+                  <span class="text-[11px] text-[var(--ec-accent)]">{{
+                    builtinOpen ? '收起' : '展开'
+                  }}</span>
+                </button>
+                <div v-show="builtinOpen" class="mt-2 space-y-2">
+                  <p class="text-[11px] text-[var(--ec-fg-muted)]">
+                    随客户端发布，所有智能体默认可用，不可取消；包和用户都不能增删。
+                  </p>
+                  <div class="overflow-hidden rounded-xl border border-[var(--ec-border)]">
+                    <div class="divide-y divide-[var(--ec-border)]">
+                      <div
+                        v-for="tool in builtinTools"
+                        :key="tool.name"
+                        class="flex items-start gap-3 px-3.5 py-2 text-sm"
+                      >
+                        <span class="mt-0.5 w-4 shrink-0 text-[var(--ec-fg-muted)]">·</span>
+                        <div class="min-w-0 flex-1">
+                          <div class="flex flex-wrap items-baseline gap-1.5">
+                            <span class="font-mono text-xs">{{ tool.name }}</span>
+                            <span class="font-mono text-[11px] text-[var(--ec-fg-muted)]"
+                              >v{{ tool.toolVersion }}</span
+                            >
+                          </div>
+                          <p class="mt-0.5 line-clamp-1 text-xs text-[var(--ec-fg-muted)]">
+                            {{ tool.description }}
+                          </p>
+                        </div>
+                        <span class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">始终启用</span>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -439,6 +469,9 @@ onBeforeUnmount(() => {
                       <div class="min-w-0 flex-1">
                         <div class="flex flex-wrap items-baseline gap-1.5">
                           <span class="font-mono text-xs">{{ tool.name }}</span>
+                          <span class="font-mono text-[11px] text-[var(--ec-fg-muted)]"
+                            >v{{ tool.version }}</span
+                          >
                           <span
                             class="rounded-full bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] px-1.5 text-[11px] text-[var(--ec-fg-muted)]"
                             >来自包</span
@@ -659,26 +692,27 @@ onBeforeUnmount(() => {
                     </div>
                     <div class="flex shrink-0 flex-col items-end gap-1">
                       <button
+                        v-if="connectors[item.id]"
                         type="button"
-                        class="rounded-md px-2 py-0.5 text-[11px] text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
-                        @click="openConnectorEditor(item.id)"
+                        class="flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
+                        @click="toggleConnectorTools(item.id)"
                       >
-                        编辑
-                      </button>
-                      <span class="text-[11px] text-[var(--ec-fg-muted)]">
                         {{
-                          connectors[item.id]
-                            ? connectorTools(item.id).length
-                              ? `${connectorTools(item.id).length} 个工具`
-                              : '全部工具'
-                            : ''
+                          connectorTools(item.id).length
+                            ? `${connectorTools(item.id).length} 个工具`
+                            : '全部工具'
                         }}
-                      </span>
+                        <span
+                          class="transition-transform"
+                          :class="expandedConnectors[item.id] ? 'rotate-180' : ''"
+                          >▾</span
+                        >
+                      </button>
                     </div>
                   </div>
 
                   <div
-                    v-if="connectors[item.id]"
+                    v-if="connectors[item.id] && expandedConnectors[item.id]"
                     class="border-t border-[var(--ec-border)] px-3.5 py-2 pl-10"
                   >
                     <template v-if="catalogTools(item.id).length">
@@ -719,12 +753,6 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
-
-    <ConnectorEditorDialog
-      v-model:show="connectorEditorOpen"
-      :slug="connectorEditorSlug"
-      @saved="onConnectorSaved"
-    />
 
     <UiDialog v-model:show="structureOpen" title="磁盘结构" width="640px">
       <pre

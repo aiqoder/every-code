@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiDialog from '@/components/ui/UiDialog.vue'
+import MarkdownBody from '@/views/chat/components/MarkdownBody.vue'
 import {
   failureHint,
   formatDateTime,
@@ -68,11 +69,12 @@ function openConversation(): void {
 
     <div v-if="run?.summary" class="mt-4">
       <p class="text-xs tracking-wide text-[var(--ec-fg-muted)]">结果摘要</p>
-      <p
-        class="mt-1 rounded-md border border-[var(--ec-border)] px-3 py-2 text-sm leading-6 whitespace-pre-wrap"
+      <!-- 摘要是助手正文，带标题、列表、代码块，按 Markdown 渲染；超长时窗口内滚动 -->
+      <div
+        class="mt-1 max-h-72 overflow-auto rounded-md border border-[var(--ec-border)] px-3 py-2"
       >
-        {{ run.summary }}
-      </p>
+        <MarkdownBody :content="run.summary" />
+      </div>
     </div>
 
     <div v-if="run?.error" class="mt-4">

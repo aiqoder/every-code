@@ -427,15 +427,20 @@ async function main() {
       dirTextA
     )
 
-    // 默认智能体由管理员在服务端配置；会话内也可以换智能体，这里先开一个新对话。
+    // 智能体全部来自本机安装包；会话内的选择只记在会话上，不再写全局「最近一次选择」。
     await page.getByRole('button', { name: '新对话' }).click()
+    const agentMemory = await page.evaluate(() => ({
+      legacy: localStorage.getItem('everycode.agentId'),
+      preferred: localStorage.getItem('everycode.defaultAgent')
+    }))
     check(
       '新对话不沿用上一个会话的智能体',
-      (await page.evaluate(() => localStorage.getItem('everycode.agentId'))) === null
+      agentMemory.legacy === null && agentMemory.preferred === null,
+      JSON.stringify(agentMemory)
     )
     check(
-      '未选择智能体时输入框展示默认项',
-      (await page.locator('form').first().innerText()).includes('服务器智能体'),
+      '未选择智能体时输入框展示第一个本机包',
+      (await page.locator('form').first().innerText()).includes('编程助手'),
       await page.locator('form').first().innerText()
     )
     const agentSelect = page.locator('form [aria-haspopup="listbox"]').first()
@@ -444,24 +449,35 @@ async function main() {
     await agentOptions.first().waitFor({ timeout: 10000 })
     const optionTexts = await agentOptions.allTextContents()
     check(
-      '对话页智能体下拉不含内置「编程助手」',
-      !optionTexts.some((text) => text.includes('编程助手')),
+      '对话页智能体下拉只列本机包，不再出现服务端智能体',
+      optionTexts.some((text) => text.includes('用户插件')) &&
+        !optionTexts.some((text) => text.includes('服务器智能体')),
       JSON.stringify(optionTexts)
     )
-    const agentOption = agentOptions.filter({ hasText: '服务器智能体' }).first()
+    // 会话选择的落盘形态：everycode.conversationAgentId:<apiBase>:<clientId> → { 会话 id: 包 id }。
+    const storedConversationAgent = () =>
+      page.evaluate(() => {
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const key = localStorage.key(i) || ''
+          if (!key.startsWith('everycode.conversationAgentId')) continue
+          try {
+            const map = JSON.parse(localStorage.getItem(key) || '{}')
+            const hit = Object.values(map).find((value) => typeof value === 'string')
+            if (hit) return hit
+          } catch {
+            /* 坏数据跳过 */
+          }
+        }
+        return ''
+      })
+    const agentOption = agentOptions.filter({ hasText: '用户插件' }).first()
     await agentOption.click()
     await page.waitForTimeout(200)
-    check(
-      '选择服务器智能体后写回 localStorage',
-      (await page.evaluate(() => localStorage.getItem('everycode.agentId'))) === 'server-agent'
-    )
+    check('选择本机包后写回会话记录', (await storedConversationAgent()) === 'user-agent')
     await agentSelect.click()
     await agentOptions.filter({ hasText: '（默认）' }).first().click()
     await page.waitForTimeout(200)
-    check(
-      '可以切回默认智能体',
-      (await page.evaluate(() => localStorage.getItem('everycode.agentId'))) === 'server-agent'
-    )
+    check('可以切回默认智能体', (await storedConversationAgent()) === 'coding-agent')
     const callsA = await readCalls()
     check(
       '空间 A 使用自己的目录',

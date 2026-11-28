@@ -3,6 +3,7 @@ import { runEdit } from '../lib/edit'
 
 export const editTool: BuiltinToolDefinition = {
   name: 'edit',
+  version: '1.0.0',
   description:
     '按原文精确替换。oldText 必须唯一；多段替换把 JSON 数组放在 edits，元素为 {oldText,newText}。模糊匹配只放宽引号、空白和 Unicode 归一化',
   parameters: [

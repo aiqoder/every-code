@@ -1,9 +1,12 @@
 /**
- * 内置工具（predefinedTools）勾选结果的落盘与读取。
+ * 内置工具不再按智能体记录。
  *
  * 运行：node --experimental-strip-types tests/capability-predefined.test.mjs
+ *
+ * 规则：内置工具对应后台「全局工具库」，所有智能体固定全量可用；
+ * 智能体目录里的 capabilities.json 不写、不读这份名单，老清单里的残留字段直接忽略。
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { withMainModules } from './support/load-main.mjs'
@@ -33,32 +36,24 @@ const { bindings } = await withMainModules(
   (mods) => mods
 )
 
-check('勾选结果写进 capabilities.json', () => {
-  bindings.saveBindings(
-    'demo',
-    { tools: [], skills: [], connectors: [], predefinedTools: ['read', 'write'] },
-    '1.0.0'
-  )
+check('保存绑定不再写入内置工具名单', () => {
+  // 模拟老调用方仍带着该字段：也不能落盘。
+  bindings.saveBindings('demo', {
+    tools: [],
+    skills: [],
+    connectors: [],
+    predefinedTools: ['read', 'write']
+  })
   const raw = JSON.parse(readFileSync(fileOf('demo'), 'utf8'))
-  const list = JSON.stringify(raw.predefinedTools)
-  if (list !== '["read","write"]') throw new Error(`实际 ${list}`)
+  if ('predefinedTools' in raw) throw new Error('capabilities.json 不应再写内置工具名单')
 })
 
-check('读回状态里带着勾选结果', () => {
+check('状态里不返回内置工具名单', () => {
   const state = bindings.agentCapabilityState('demo')
-  const list = JSON.stringify(state.predefinedTools)
-  if (list !== '["read","write"]') throw new Error(`实际 ${list}`)
+  if ('predefinedTools' in state) throw new Error('状态不应再带内置工具名单')
 })
 
-check('全部取消也保留为空数组', () => {
-  bindings.saveBindings('demo', { tools: [], skills: [], connectors: [], predefinedTools: [] })
-  const raw = JSON.parse(readFileSync(fileOf('demo'), 'utf8'))
-  if (!Array.isArray(raw.predefinedTools) || raw.predefinedTools.length !== 0) {
-    throw new Error(`实际 ${JSON.stringify(raw.predefinedTools)}`)
-  }
-})
-
-check('老清单没有该字段时读成 undefined', () => {
+check('老清单里的残留字段被忽略', () => {
   const dir = join(home, 'agents', 'legacy')
   mkdirSync(dir, { recursive: true })
   writeFileSync(
@@ -67,11 +62,12 @@ check('老清单没有该字段时读成 undefined', () => {
       version: 1,
       agent: { id: 'legacy', version: '1.0.0' },
       bound: { tools: [], skills: [], connectors: [] },
+      predefinedTools: ['read'],
       updatedAt: ''
     })
   )
   const state = bindings.agentCapabilityState('legacy')
-  if (state.predefinedTools !== undefined) throw new Error('老清单不该有默认值')
+  if ('predefinedTools' in state) throw new Error('老字段应被忽略')
 })
 
 rmSync(home, { recursive: true, force: true })

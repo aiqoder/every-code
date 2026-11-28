@@ -4,8 +4,8 @@
  * 运行：node --experimental-strip-types tests/package-sync.test.mjs
  *
  * 重点盯三件事：
- * 1. predefinedTools 的「省略」与「显式空数组」语义不同，不能互相替代；
- * 2. manifest 的 predefinedTools 校验（重复、非法名）；
+ * 1. 包清单不再解析内置工具名单（老包里的 predefinedTools 直接忽略）；
+ * 2. 同步体只登记包自带工具与技能，不携带任何内置工具名单；
  * 3. 包自带工具参数按服务端 ParamInput 字段名映射，不再发旧的内联协议。
  *
  * manifest 在主进程侧、含无后缀相对导入，用 tests/support/load-main.mjs 的 Vite 管线加载。
@@ -48,6 +48,7 @@ function basePackage(overrides = {}) {
       {
         name: 'demo_lookup',
         description: '查演示数据',
+        version: '1.0.0',
         parameters: [{ name: 'key', type: 'string', description: '键', required: true }]
       }
     ],
@@ -61,59 +62,45 @@ function basePackage(overrides = {}) {
 await withMainModules({ manifest: '/src/main/loop/package/manifest.ts' }, ({ manifest }) => {
   const parseManifest = manifest.parseManifest
 
-  check('manifest 未声明 predefinedTools 时保持 undefined', () => {
-    const m = parseManifest('id: demo-pkg\nname: 演示\nversion: 1.0.0\n')
-    assert(m.predefinedTools === undefined, '应为 undefined，交服务端用默认名单')
-  })
-
-  check('manifest 显式空数组表示一个都不装', () => {
-    const m = parseManifest('id: demo-pkg\nname: 演示\nversion: 1.0.0\npredefinedTools: []\n')
-    assert(Array.isArray(m.predefinedTools) && m.predefinedTools.length === 0, '应为空数组')
-  })
-
-  check('manifest 解析选装名单', () => {
+  check('老包里的 predefinedTools 被忽略，不再解析', () => {
     const m = parseManifest(
       'id: demo-pkg\nname: 演示\nversion: 1.0.0\npredefinedTools:\n  - read\n  - edit\n'
     )
-    assert(m.predefinedTools.join(',') === 'read,edit', `实际 ${m.predefinedTools}`)
+    assert(!('predefinedTools' in m), '清单不应再带内置工具名单')
   })
 
-  check('manifest 拒绝重复的选装名（大小写无关）', () => {
-    let threw = false
-    try {
-      parseManifest(
-        'id: demo-pkg\nname: 演示\nversion: 1.0.0\npredefinedTools:\n  - read\n  - READ\n'
-      )
-    } catch {
-      threw = true
-    }
-    assert(threw, '重复名应报错')
-  })
-
-  check('manifest 拒绝非法选装名', () => {
-    let threw = false
-    try {
-      parseManifest('id: demo-pkg\nname: 演示\nversion: 1.0.0\npredefinedTools:\n  - ../etc\n')
-    } catch {
-      threw = true
-    }
-    assert(threw, '非法名应报错')
+  check('predefinedTools 写了非法值也不影响安装', () => {
+    const m = parseManifest(
+      'id: demo-pkg\nname: 演示\nversion: 1.0.0\npredefinedTools:\n  - ../etc\n'
+    )
+    assert(m.id === 'demo-pkg', '老字段应整体忽略，不参与校验')
   })
 })
 
-check('同步体省略 predefinedTools 时不带该字段', () => {
+check('同步体不携带内置工具名单', () => {
   const body = packageSyncBody(basePackage())
-  assert(!('predefinedTools' in body), '省略时不能出现该字段，否则服务端默认名单失效')
+  assert(!('predefinedTools' in body), '同步体不能出现内置工具名单')
 })
 
-check('同步体保留显式空的选装名单', () => {
-  const body = packageSyncBody(basePackage({ predefinedTools: [] }))
-  assert(Array.isArray(body.predefinedTools) && body.predefinedTools.length === 0, '应保留空数组')
-})
-
-check('同步体带上选装名单', () => {
+check('包上残留的老字段不会漏进同步体', () => {
   const body = packageSyncBody(basePackage({ predefinedTools: ['read', 'edit'] }))
-  assert(body.predefinedTools.join(',') === 'read,edit', `实际 ${body.predefinedTools}`)
+  assert(!('predefinedTools' in body), '即使输入里带着老字段，同步体也不能发出去')
+})
+
+check('同步体带上工具定义版本', () => {
+  const body = packageSyncBody(
+    basePackage({
+      tools: [{ name: 'demo_lookup', description: '查数据', version: '2.0.0', parameters: [] }]
+    })
+  )
+  assert(body.tools[0].version === '2.0.0', `实际 ${body.tools[0].version}`)
+})
+
+check('工具没写版本时按 1.0.0 上报', () => {
+  const body = packageSyncBody(
+    basePackage({ tools: [{ name: 'demo_lookup', description: '查数据', parameters: [] }] })
+  )
+  assert(body.tools[0].version === '1.0.0', `实际 ${body.tools[0].version}`)
 })
 
 check('包自带工具参数映射成服务端 ParamInput 字段名', () => {
@@ -138,7 +125,7 @@ check('缺目录的技能被剔除，避免服务端校验失败', () => {
   assert(body.skills.length === 0, '空目录技能应被过滤')
 })
 
-// 安装记录只保存安装事实；选装名单只由 manifest 声明，客户端不再落盘用户选择。
+// 安装记录只保存安装事实；内置工具名单不再出现在任何本地记录里。
 const tmpRoot = await mkdtemp(join(tmpdir(), 'everycode-pkg-sync-'))
 const savedHome = process.env.EVERYCODE_HOME
 process.env.EVERYCODE_HOME = join(tmpRoot, 'data')
@@ -153,9 +140,9 @@ try {
     }
     store.upsertRecord(record)
 
-    check('安装记录里没有选装名单字段', () => {
+    check('安装记录里没有内置工具名单字段', () => {
       const found = store.findRecord('demo-pkg')
-      assert(found.predefinedTools === undefined, '选装名单不应落盘')
+      assert(found.predefinedTools === undefined, '内置工具名单不应落盘')
     })
 
     check('保存 remoteId 不影响其他字段', () => {

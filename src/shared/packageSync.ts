@@ -1,6 +1,9 @@
 /**
  * 插件包同步请求体的纯映射。与 chengzi-agent-server agent.PackageSyncReq 对齐。
  *
+ * 只登记包自带的工具与技能；内置工具由服务端「全局工具库」统一提供给所有智能体，
+ * 同步体不再携带任何内置工具名单。
+ *
  * 放在 shared 里是为了能脱离 axios / 渲染进程环境做回归测试。
  */
 import type { LoopPackage } from './loop'
@@ -25,13 +28,8 @@ export interface PackageSyncBody {
   systemPrompt: string
   avatar: string
   maxSteps: number
-  tools: { name: string; description: string; parameters: PackageSyncParam[] }[]
+  tools: { name: string; description: string; version: string; parameters: PackageSyncParam[] }[]
   skills: { name: string; description: string; folder: string }[]
-  /**
-   * 选装的服务端预定义工具名。
-   * 省略 = 交服务端用默认名单；空数组 = 一个都不装。两者语义不同，不能互相替代。
-   */
-  predefinedTools?: string[]
 }
 
 /** 把本机插件视图转成同步请求体。 */
@@ -48,6 +46,10 @@ export function packageSyncBody(pkg: LoopPackage): PackageSyncBody {
     tools: pkg.tools.map((tool) => ({
       name: tool.name,
       description: tool.description,
+      // 工具定义版本；服务端落库后，调用时按 name + version 找到本机这份实现。
+      // 缺省值与 shared/loop 的 DEFAULT_TOOL_VERSION 一致：这里不跨模块取值，
+      // 保证本文件能被 node 直接加载做回归。
+      version: tool.version || '1.0.0',
       parameters: (tool.parameters ?? []).map((param) => ({
         name: param.name,
         paramType: param.type,
@@ -66,9 +68,6 @@ export function packageSyncBody(pkg: LoopPackage): PackageSyncBody {
         description: skill.description,
         folder: skill.folder
       }))
-  }
-  if (pkg.predefinedTools !== undefined) {
-    body.predefinedTools = pkg.predefinedTools
   }
   return body
 }

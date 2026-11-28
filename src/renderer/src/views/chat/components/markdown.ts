@@ -92,3 +92,31 @@ export function renderMarkdown(src: string, streaming = false): string {
     )
   }
 }
+
+/**
+ * 已完成的正文解析结果缓存：切换会话时时间轴整段重建，不缓存的话
+ * 每条历史消息都要重新走一遍 marked + highlight.js，长会话切回来会明显卡一下。
+ * 只缓存非流式内容（流式每帧都在变），并限制条数与单条长度，别把内存堆起来。
+ */
+const CACHE_MAX_ENTRIES = 120
+const CACHE_MAX_CHARS = 40000
+const htmlCache = new Map<string, string>()
+
+export function renderMarkdownCached(src: string): string {
+  const raw = src || ''
+  if (!raw || raw.length > CACHE_MAX_CHARS) return renderMarkdown(raw, false)
+  const hit = htmlCache.get(raw)
+  if (hit !== undefined) {
+    // 命中后挪到队尾：简单 LRU，常用的历史消息不容易被挤掉
+    htmlCache.delete(raw)
+    htmlCache.set(raw, hit)
+    return hit
+  }
+  const html = renderMarkdown(raw, false)
+  htmlCache.set(raw, html)
+  if (htmlCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = htmlCache.keys().next().value
+    if (oldest !== undefined) htmlCache.delete(oldest)
+  }
+  return html
+}

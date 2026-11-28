@@ -7,6 +7,7 @@ import { runRemove } from '../lib/remove'
  */
 export const rmTool: BuiltinToolDefinition = {
   name: 'rm',
+  version: '1.0.0',
   description:
     '删除文件或目录。删除目录必须显式 recursive=true；软链接只删链接本身。系统目录、用户主目录及其敏感子目录、当前工作目录本身会被拒绝。删除文件优先用它，不要用 shell 里的 rm',
   parameters: [

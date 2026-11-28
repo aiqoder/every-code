@@ -31,8 +31,10 @@ import { routeWorkspaceId } from '@/api/workspaces'
 import { useDialog, useMessage } from '@/components/ui/feedback'
 import WorkspaceDialog from '@/components/WorkspaceDialog.vue'
 import { finishScheduledRun, takePendingRun } from '@/views/schedules/runner'
+import { submitChatErrorFeedback } from '@/api/feedback'
 import { messagesToTimeline } from './applyEvent'
 import ChatComposer from './components/ChatComposer.vue'
+import RunErrorBanner from './components/RunErrorBanner.vue'
 import ChatTimeline from './components/ChatTimeline.vue'
 import ConversationSidebar from './components/ConversationSidebar.vue'
 import DirectorySidebar from './components/DirectorySidebar.vue'
@@ -67,7 +69,7 @@ const skillsCache = new Map<number, SkillOption[]>()
 const conversations = ref<Conversation[]>([])
 const activeId = ref<number | null>(null)
 /**
- * 当前会话使用的智能体。留空表示交给服务端默认项：
+ * 当前会话使用的智能体（本机包 id）。为空时按默认口径取偏好或第一个可用包：
  * 新会话不再继承上一个会话的选择，避免所有会话共用一个值。
  */
 const agentId = ref('')
@@ -98,7 +100,7 @@ function readConversationAgentIds(): Record<string, string> {
 
 const conversationAgentIds = ref<Record<string, string>>(readConversationAgentIds())
 
-/** 记下某个会话选用的智能体；空值表示回到服务端默认项。 */
+/** 记下某个会话选用的智能体；空值表示回到默认口径（用户偏好或第一个本机包）。 */
 function rememberConversationAgent(id: number | null, value: string): void {
   if (!id) return
   const key = String(id)
@@ -109,10 +111,24 @@ function rememberConversationAgent(id: number | null, value: string): void {
   localStorage.setItem(conversationAgentStorageKey(), JSON.stringify(next))
 }
 
-/** 会话应使用的智能体：本会话记录过就用（已失效则回落默认），没记录时交给服务端默认项。 */
+/** 会话应使用的智能体：本会话记录过就用（已失效则回落默认），没记录时交给默认口径。 */
 function agentForConversation(id: number | null): string {
   const stored = id ? conversationAgentIds.value[String(id)] || '' : ''
   return stored ? usableAgentId(stored, agents.value) : ''
+}
+
+/** 默认智能体的本机口径：用户设的偏好，没设时取第一个可用包。 */
+function defaultAgentChoice(): string {
+  return (
+    resolvePreferredAgent(agents.value) || agents.value.find((item) => item.agentId)?.agentId || ''
+  )
+}
+
+/** 真正要发给服务端的智能体：选中的仍在本机包里就用它，否则回落默认口径。 */
+function effectiveAgentId(): string {
+  const current = agentId.value.trim()
+  if (current && agents.value.some((item) => item.agentId === current)) return current
+  return defaultAgentChoice()
 }
 
 /** 输入框里选了智能体：记住到当前会话（新会话等落库后在发送时再记）。 */
@@ -150,6 +166,11 @@ const timeline = computed(() => (activeId.value ? chatRuns.itemsOf(activeId.valu
  * 新建会话期间再由 creating 兜住（这时还没有 id 可查）。
  */
 const sending = computed(() => creating.value || runStore.statusOf(activeId.value) === 'running')
+/**
+ * 点了停止、但服务端还没回 idle 的这一小段由运行中心记着：
+ * 本机 abort 会让 sending 当场变 false，可服务端还要一会儿才真正停下。
+ */
+const stopping = computed(() => (activeId.value ? chatRuns.isStopping(activeId.value) : false))
 /** 当前会话最近一次运行的失败提示，点掉侧栏提示后一起消失 */
 const runError = computed(() => {
   const record = runStore.recordOf(activeId.value)
@@ -167,16 +188,110 @@ watch(errorText, (value) => {
   errorText.value = ''
 })
 
+/** 发送失败浮窗：错误原文 + 触发它的用户原文 + 反馈状态。 */
+interface SendErrorState {
+  text: string
+  prompt: string
+  conversationId: number | null
+  agentId: string
+  modelName: string
+  workspace: string
+  runId: string
+}
+const sendError = ref<SendErrorState | null>(null)
+const sendErrorFeedback = ref<'idle' | 'sending' | 'sent' | 'failed'>('idle')
+const sendErrorFeedbackText = ref('')
+/** 每个会话最近一次发出的原文：运行在后台失败时也要能把原文回填。 */
+const lastSendText = ref<Record<number, string>>({})
+/** 输入框当前内容：回填前判断用户是不是已经在改别的消息。 */
+const composerDraft = ref('')
+
+function modelLabel(id: number | null): string {
+  const item = models.value.find((model) => model.id === id)
+  if (!item) return ''
+  return item.providerName ? `${item.providerName} / ${item.name}` : item.name
+}
+
+/**
+ * 服务端报错走浮窗，而不是 3 秒就消失的轻提示：
+ * 用户要能看清、能复制、能一键反馈；同时把发送前的原文放回输入框。
+ */
+function reportSendError(
+  text: string,
+  prompt: string,
+  conversationId: number | null = activeId.value,
+  runId = ''
+): void {
+  const cleaned = (text || '').trim()
+  if (!cleaned || cleaned === '已停止') return
+  const previous = sendError.value
+  if (previous && previous.text === cleaned && previous.prompt === prompt) {
+    if (runId) previous.runId = runId
+    return
+  }
+  sendError.value = {
+    text: cleaned,
+    prompt,
+    conversationId,
+    agentId: agentId.value,
+    modelName: modelLabel(modelId.value),
+    workspace: workspace.value,
+    runId
+  }
+  sendErrorFeedback.value = 'idle'
+  sendErrorFeedbackText.value = ''
+  // 输入框为空才回填：用户已经在写别的消息时不要抢走他的字。
+  if (prompt && !composerDraft.value.trim()) restoreComposer(prompt)
+}
+
+function closeSendError(): void {
+  sendError.value = null
+  sendErrorFeedback.value = 'idle'
+  sendErrorFeedbackText.value = ''
+}
+
+async function feedbackSendError(): Promise<void> {
+  const current = sendError.value
+  if (!current || sendErrorFeedback.value === 'sending' || sendErrorFeedback.value === 'sent')
+    return
+  sendErrorFeedback.value = 'sending'
+  sendErrorFeedbackText.value = ''
+  try {
+    await submitChatErrorFeedback({
+      content: current.text,
+      prompt: current.prompt,
+      conversationId: current.conversationId ?? undefined,
+      runId: current.runId,
+      agentId: current.agentId,
+      modelName: current.modelName,
+      workspace: current.workspace,
+      page: 'chat'
+    })
+    sendErrorFeedback.value = 'sent'
+    message.success('反馈已提交，谢谢')
+  } catch (err) {
+    sendErrorFeedback.value = 'failed'
+    sendErrorFeedbackText.value = err instanceof Error ? err.message : '提交失败'
+  }
+}
+
+// 切到别的会话时，旧会话的浮窗不该跟过来；切回来的失败记录由下面的 watcher 重新补齐。
+watch(activeId, (id) => {
+  if (sendError.value && sendError.value.conversationId !== id) closeSendError()
+})
+
 let lastRunError = ''
-watch(
-  runError,
-  (value) => {
-    if (!value || value === lastRunError) return
-    lastRunError = value
-    message.error(value)
-  },
-  { immediate: true }
-)
+watch(runError, (value) => {
+  // 本轮恢复正常后清掉去重标记：同一句错误再次出现时还能弹浮窗。
+  if (!value) {
+    lastRunError = ''
+    return
+  }
+  if (value === lastRunError) return
+  lastRunError = value
+  const id = activeId.value
+  reportSendError(value, id ? lastSendText.value[id] || '' : '', id)
+})
 const socketStatus = ref<SocketStatus>('idle')
 const scroller = ref<HTMLElement | null>(null)
 const composerSeed = ref('')
@@ -216,6 +331,7 @@ function restoreDraft(dir: string): void {
 }
 
 function onDraftChange(text: string): void {
+  composerDraft.value = text
   writeDraft(workspace.value, text)
 }
 
@@ -480,11 +596,6 @@ const currentConversations = computed(() => {
   return spaceConversations.value.filter((item) => directoryKey(item.workspace) === target)
 })
 
-// 全局键只记录「最近一次选择」，给智能体页、定时任务、新会话当默认值；会话自己的选择存在服务端。
-watch(agentId, (value) => {
-  if (value) localStorage.setItem('everycode.agentId', value)
-})
-
 /**
  * 会话 → 模型 ID。服务端不保存「会话用了哪个模型」，选择只记在本机磁盘上；
  * 发消息时随请求带上去，切会话按各自的记录恢复，A 会话换模型不会改到 B。
@@ -543,13 +654,10 @@ watch(modelId, (value) => {
   rememberConversationModel(activeId.value, value)
 })
 
-/** 当前选中的智能体（未选时服务端用默认项，这里同样回落到默认）。 */
+/** 当前实际生效的本机包：优先当前选择，没有时按默认口径（偏好或第一个可用包）。 */
 const currentAgentDbId = computed(() => {
-  const hit =
-    agents.value.find((item) => item.agentId === agentId.value) ||
-    agents.value.find((item) => item.isDefault) ||
-    agents.value[0]
-  return hit?.id ?? null
+  const wanted = effectiveAgentId()
+  return agents.value.find((item) => item.agentId === wanted)?.id ?? null
 })
 
 watch(
@@ -696,6 +804,14 @@ async function initialize(): Promise<void> {
 onUnmounted(() => {
   disposed = true
   bootGeneration += 1
+  if (stickFrame) {
+    cancelAnimationFrame(stickFrame)
+    stickFrame = 0
+  }
+  if (scrollFrame) {
+    cancelAnimationFrame(scrollFrame)
+    scrollFrame = 0
+  }
   releaseSocket?.()
   releaseSocket = null
   window.removeEventListener('everycode:open-todo', onExternalTodoOpen)
@@ -753,8 +869,8 @@ async function boot(generation: number): Promise<void> {
   models.value = modelList
   conversations.value = conversationList.filter((item) => item.workspaceId === workspaceId.value)
   if (disposed || generation !== bootGeneration) return
-  // 进页面时按当前会话恢复；此时还没打开会话，就保持在默认项上。
-  agentId.value = agentForConversation(activeId.value)
+  // 进页面时按当前会话恢复；此时还没打开会话，就保持在默认口径上。
+  agentId.value = agentForConversation(activeId.value) || defaultAgentChoice()
   if (!modelId.value && modelList[0]) modelId.value = modelList[0].id
   if (typeof route.query.conversation !== 'string' && route.query.new !== '1') {
     const first = currentConversations.value[0]
@@ -865,8 +981,8 @@ async function openConversation(id: number): Promise<void> {
       throw new Error('此对话不属于当前工作空间，请从对应空间打开')
     }
     activeId.value = id
-    // 恢复这条会话自己的智能体；没记录过的回落到服务端默认项。
-    agentId.value = agentForConversation(id)
+    // 恢复这条会话自己的智能体；没记录过的按默认口径。
+    agentId.value = agentForConversation(id) || defaultAgentChoice()
     // 恢复这条会话自己的模型：选择记在本机，不同会话互不影响。
     // 本机没记过就用建会话时的模型；都已失效时回落到可用模型。
     const restoredModel = modelForConversation(id, detail.modelId)
@@ -883,7 +999,8 @@ async function openConversation(id: number): Promise<void> {
       if (disposed || generation !== bootGeneration) return
       directoryTouched(path, detail.workspace)
     }
-    await stickToBottom()
+    // 打开会话必须回到底部：这里不受「用户是否在翻历史」的限制。
+    stickToBottom(true)
   } catch (err) {
     if (disposed || generation !== bootGeneration) return
     errorText.value = err instanceof Error ? err.message : '打开对话失败'
@@ -1034,8 +1151,8 @@ async function onDropDirectory(path: string): Promise<void> {
 
 function startNew(): void {
   activeId.value = null
-  // 新对话优先用本机设置的默认智能体，没设或已失效时交给服务端默认项。
-  agentId.value = resolvePreferredAgent(agents.value)
+  // 新对话用默认口径：用户设的偏好，没设时第一个可用包。
+  agentId.value = defaultAgentChoice()
   errorText.value = ''
 }
 
@@ -1202,18 +1319,19 @@ async function send(text: string, attachments: ChatAttachmentInput[] = []): Prom
     const running = runStore.statusOf(conversationId) === 'running'
     const queued = chatRuns.queueOf(conversationId).length > 0
     if (running || queued) {
+      lastSendText.value[conversationId] = text
       chatRuns.enqueue(conversationId, {
         content,
         title,
         workspace: workspace.value,
-        agentId: agentId.value,
+        agentId: effectiveAgentId(),
         modelId: modelId.value ?? undefined,
         attachments
       })
       composerContexts.value = []
       // 队列有积压但当前没在跑（上一轮失败/停止留下的）：先把队首发出去。
       if (!running) chatRuns.drainQueue(conversationId)
-      await stickToBottom()
+      stickToBottom(true)
       return
     }
   }
@@ -1233,18 +1351,19 @@ async function send(text: string, attachments: ChatAttachmentInput[] = []): Prom
       if (disposed || generation !== bootGeneration) return
       conversations.value = [created, ...conversations.value]
       activeId.value = created.id
-      // 新会话落库后把刚才选的（或默认的）智能体记到这条会话名下。
-      rememberConversationAgent(created.id, agentId.value)
+      // 新会话落库后把实际生效的智能体记到这条会话名下。
+      rememberConversationAgent(created.id, effectiveAgentId())
     }
   } catch (err) {
     if (disposed || generation !== bootGeneration) return
-    errorText.value = err instanceof Error ? err.message : '发送失败'
+    reportSendError(err instanceof Error ? err.message : '发送失败', text)
     return
   } finally {
     creating.value = false
   }
 
   const conversationId = activeId.value
+  lastSendText.value[conversationId] = text
   composerContexts.value = []
   try {
     // 流交给运行中心：切会话、切空间都不打断，侧栏按 runStore 显示 loading / 绿点。
@@ -1254,22 +1373,26 @@ async function send(text: string, attachments: ChatAttachmentInput[] = []): Prom
       workspace: workspace.value,
       prompt: content,
       content,
-      agentId: agentId.value,
+      agentId: effectiveAgentId(),
       modelId: modelId.value ?? undefined,
       attachments
     })
-    if (outcome.error && outcome.error !== '已停止') errorText.value = outcome.error
+    if (outcome.error && outcome.error !== '已停止') {
+      reportSendError(outcome.error, text, conversationId)
+    } else {
+      closeSendError()
+    }
     const current = conversations.value.find((item) => item.id === conversationId)
     if (current && outcome.title) current.title = outcome.title
   } catch (err) {
     if (disposed || generation !== bootGeneration) return
-    errorText.value = err instanceof Error ? err.message : '发送失败'
+    reportSendError(err instanceof Error ? err.message : '发送失败', text)
   } finally {
-    if (!disposed && generation === bootGeneration) await stickToBottom()
+    if (!disposed && generation === bootGeneration) stickToBottom(true)
   }
 }
 
-/** 停止当前会话的运行；后台别的会话不受影响。 */
+/** 停止当前会话的运行；后台别的会话不受影响。重复点击由运行中心忽略。 */
 function stop(): void {
   if (activeId.value) chatRuns.stop(activeId.value)
 }
@@ -1284,7 +1407,7 @@ async function resumeWithAnswer(payload: QuestionAnswerPayload): Promise<void> {
     conversationId,
     workspace: workspace.value,
     content: '',
-    agentId: agentId.value,
+    agentId: effectiveAgentId(),
     modelId: modelId.value ?? undefined,
     toolResults: [
       {
@@ -1357,13 +1480,55 @@ async function onAnswerQuestion(payload: QuestionAnswerPayload): Promise<void> {
 
 /** 时间轴有新内容（新消息 / 流式增量）就贴底，和原来跟着流滚的行为一致。 */
 watch(timeline, () => {
-  if (!disposed) void stickToBottom()
+  if (!disposed) stickToBottom()
 })
 
-async function stickToBottom(): Promise<void> {
-  await nextTick()
+/**
+ * 是否贴着底部：离开底部一小段就说明用户在往回翻历史，流式内容不该把他拽回底部。
+ * 只有本来就跟着底部的滚动才自动贴底。
+ */
+const atBottom = ref(true)
+let stickFrame = 0
+let scrollFrame = 0
+
+/** 滚动事件只做「下一帧量一次」，别在滚动回调里直接读 scrollHeight 触发同步布局。 */
+function onScrollerScroll(): void {
+  if (scrollFrame) return
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0
+    const pane = scroller.value
+    if (!pane) return
+    atBottom.value = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80
+  })
+}
+
+/**
+ * 贴底：合并到一帧里只做一次。
+ * 以前每个流式增量都 nextTick 后读一次 scrollHeight，长会话里等于每来一小段就强制一次同步布局；
+ * 现在一帧最多一次，滚动明显更稳。
+ * force 用于打开会话、发送完这类必须回到底部的场景。
+ */
+function stickToBottom(force = false): void {
+  if (!force && !atBottom.value) return
+  if (stickFrame) return
+  stickFrame = requestAnimationFrame(() => {
+    stickFrame = 0
+    const pane = scroller.value
+    if (!pane) return
+    pane.scrollTop = pane.scrollHeight
+    atBottom.value = true
+  })
+}
+
+/** 往上展开更早的记录：把新增的高度补进 scrollTop，视口停在原处而不是跳到顶部。 */
+async function onLoadEarlier(): Promise<void> {
   const pane = scroller.value
-  if (pane) pane.scrollTop = pane.scrollHeight
+  if (!pane) return
+  const beforeHeight = pane.scrollHeight
+  const beforeTop = pane.scrollTop
+  await nextTick()
+  pane.scrollTop = beforeTop + (pane.scrollHeight - beforeHeight)
+  onScrollerScroll()
 }
 
 function numberOrNull(value: string | null): number | null {
@@ -1505,7 +1670,7 @@ function numberOrNull(value: string | null): number | null {
         :dir-label="devDirLabel"
         :open-session-id="terminalOpenSessionId"
       />
-      <div ref="scroller" class="min-h-0 flex-1 overflow-auto">
+      <div ref="scroller" class="min-h-0 flex-1 overflow-auto" @scroll.passive="onScrollerScroll">
         <ChatTimeline
           :items="timeline"
           :sending="sending"
@@ -1516,8 +1681,20 @@ function numberOrNull(value: string | null): number | null {
           @answer="onAnswerQuestion"
           @edit-send="editAndSend"
           @open-ref="openEditorAt"
+          @load-earlier="onLoadEarlier"
         />
       </div>
+      <!-- 发送失败浮窗：压在输入框上方，可复制、可反馈；原文已回填到输入框 -->
+      <RunErrorBanner
+        v-if="sendError"
+        :text="sendError.text"
+        :prompt="sendError.prompt"
+        :restored="!!sendError.prompt && composerDraft.trim() === sendError.prompt.trim()"
+        :feedback-state="sendErrorFeedback"
+        :feedback-error="sendErrorFeedbackText"
+        @close="closeSendError"
+        @feedback="feedbackSendError"
+      />
       <!-- 排队中的消息：当前这一轮没结束时先排着，跑完自动发 -->
       <div v-if="queuedMessages.length" class="px-4 pt-2">
         <div class="mx-auto flex max-w-3xl flex-col gap-1">
@@ -1561,6 +1738,7 @@ function numberOrNull(value: string | null): number | null {
         :agents="agents"
         :models="models"
         :sending="sending"
+        :stopping="stopping"
         :skills="agentSkills"
         :seed="composerSeed"
         :seed-key="composerSeedKey"

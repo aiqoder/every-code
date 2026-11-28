@@ -115,9 +115,15 @@ async function reportInventory(ws: WebSocket): Promise<void> {
       tools: (inventory.tools ?? []).map((tool) => ({
         name: tool.name,
         source: tool.source,
+        // 工具定义版本：服务端全局工具库据此判断本机实现是否与定义对齐。
+        toolVersion: tool.toolVersion,
         packageId: tool.packageId,
         version: tool.version
-      }))
+      })),
+      // 运行环境随清单一起同步；服务端用它写系统提示词首行。
+      os: inventory.system?.os,
+      osVersion: inventory.system?.osVersion,
+      arch: inventory.system?.arch
     }
     send(ws, { type: LoopType.clientInventory, payload })
   } catch {

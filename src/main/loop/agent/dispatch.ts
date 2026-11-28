@@ -26,7 +26,9 @@ export async function dispatch(message: LoopMessage): Promise<LoopMessage> {
             agentId: (message.metadata?.agentId || '').trim(),
             // 目录随帧传入，只作用于这一次调用；不改全局工作目录，
             // 后台任务交错执行时不会串到别的目录。
-            workspace: message.metadata?.workspace
+            workspace: message.metadata?.workspace,
+            // 服务端按全局工具库里的定义版本调用；版本对不上就报错，不静默跑旧实现。
+            toolVersion: message.metadata?.toolVersion
           })
         )
       }

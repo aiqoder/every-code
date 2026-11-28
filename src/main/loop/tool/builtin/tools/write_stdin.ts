@@ -3,6 +3,7 @@ import { runWriteStdin } from '../lib/shell'
 
 export const writeStdinTool: BuiltinToolDefinition = {
   name: 'write_stdin',
+  version: '1.0.0',
   description: '向仍在运行的 shell_exec 会话写入标准输入，或在不写入时轮询输出',
   parameters: [
     {

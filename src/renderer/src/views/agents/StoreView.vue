@@ -6,6 +6,7 @@ import UiDialog from '@/components/ui/UiDialog.vue'
 import type { LoopPackage } from '@shared/loop'
 import type { StoreItem, StoreVersion } from '@shared/capability'
 import { listStoreAgents } from '@/api/store'
+import { readApiBase, readApiKey } from '@/lib/sessionConfig'
 import InstallPackagePanel from './components/InstallPackagePanel.vue'
 import VersionNotesDialog from './components/capability/VersionNotesDialog.vue'
 import { formatBytes, shortDate, versionGreater } from './capabilityUi'
@@ -63,6 +64,28 @@ function installedOf(item: StoreItem): LoopPackage | undefined {
 function hasUpdate(item: StoreItem): boolean {
   const pkg = installedOf(item)
   return !!pkg && !!item.latest && versionGreater(item.latest.version, pkg.version)
+}
+
+/**
+ * 商店卡片图标：优先用服务端从最新版本包里解出来的那张，和安装后看到的是同一张；
+ * 服务端没图（老版本服务端或包里没头像）时退回本机已装包的头像，最后才是首字母占位。
+ * 服务端下发的是相对接口路径（/store/agents/xxx/icon），拼上 API 地址和 api_key，
+ * 换版本时带上版本号，避免浏览器拿旧图缓存。
+ */
+function iconOf(item: StoreItem): string {
+  const icon = (item.icon || '').trim()
+  if (icon.startsWith('data:') || /^https?:\/\//i.test(icon)) return icon
+  if (icon.startsWith('/')) {
+    const base = readApiBase().replace(/\/+$/, '')
+    const params = new URLSearchParams()
+    const key = readApiKey()
+    if (key) params.set('api_key', key)
+    if (item.latest?.version) params.set('v', item.latest.version)
+    const query = params.toString()
+    return `${base}${icon}${query ? `?${query}` : ''}`
+  }
+  if (icon) return icon
+  return installedOf(item)?.avatar || ''
 }
 
 const counts = computed(() => ({
@@ -188,7 +211,8 @@ watch(
   (show) => {
     if (show) void boot()
   }
-)</script>
+)
+</script>
 
 <template>
   <UiDialog
@@ -253,7 +277,7 @@ watch(
             class="flex flex-col rounded-xl border border-[var(--ec-border)] ec-skin-raised px-3.5 py-3"
           >
             <div class="flex items-start gap-2.5">
-              <UiAvatar :name="item.name" :image="item.icon" :size="36" />
+              <UiAvatar :name="item.name" :image="iconOf(item)" :size="36" />
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-baseline gap-1.5">
                   <span class="truncate text-sm font-medium">{{ item.name }}</span>

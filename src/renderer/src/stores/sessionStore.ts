@@ -23,7 +23,7 @@ export const useSessionStore = defineStore('session', () => {
     if (!secret) throw new Error('请填写密钥')
     const normalized = normalizeApiBase(base)
     rememberApiBase(normalized)
-    saveSession(normalized, secret)
+    await saveSession(normalized, secret)
     user.value = null
     apiBase.value = normalized
     try {
@@ -32,7 +32,7 @@ export const useSessionStore = defineStore('session', () => {
       apiKey.value = secret
       user.value = me
     } catch (err) {
-      clearApiKey()
+      await clearApiKey()
       apiKey.value = ''
       user.value = null
       throw err
@@ -40,7 +40,7 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   function logout(): void {
-    clearApiKey()
+    void clearApiKey()
     apiKey.value = ''
     user.value = null
   }

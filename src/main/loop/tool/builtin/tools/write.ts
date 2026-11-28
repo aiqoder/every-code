@@ -3,6 +3,7 @@ import { runWrite } from '../lib/write'
 
 export const writeTool: BuiltinToolDefinition = {
   name: 'write',
+  version: '1.0.0',
   description: '写入或覆盖文件，必要时创建父目录',
   parameters: [
     {

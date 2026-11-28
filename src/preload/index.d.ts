@@ -64,6 +64,16 @@ import type {
 } from '../shared/git'
 
 export interface DesktopApi {
+  /** 本机登录态（<数据根>/session.json）与 clientId。 */
+  session: {
+    read: () => Promise<{ apiBase: string; apiKey: string; legacy: boolean }>
+    write: (values: { apiBase?: string; apiKey?: string }) => Promise<{
+      apiBase: string
+      apiKey: string
+    }>
+    clear: () => Promise<{ apiBase: string; apiKey: string }>
+    clientId: (legacy?: string) => Promise<string>
+  }
   loop: {
     dispatch: (message: LoopMessage) => Promise<LoopMessage>
     startHttpProxy: (

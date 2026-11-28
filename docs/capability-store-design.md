@@ -8,11 +8,24 @@
 | --- | --- | --- |
 | 全局智能体 | `POST/GET/PUT /admin/agents`，`UserID=0`，只读；导出是 `.agent.json`（纯配置，工具技能只写名字） | 不能直接把 `.agent.json` 给桌面安装（桌面装的是 `.cpk` zip）。需要服务端把全局智能体**打包成 `.cpk`** 作为版本资产 |
 | 全局技能 | `/admin/library/skills`，`UserID=0`，`protocol=server`，文件在服务端 `data/skills/<folder>`；有 `/admin/library/skills/:id/export` 出 zip | 可复用其 zip 作为安装资产；但用户侧没有下载全局技能的正规入口，需走 store 下载接口 |
-| 智能体绑定 | `agent_tool_bindings` / `agent_skill_bindings`，预定义工具只建绑定 | 打包时据此决定包内技能与 `predefinedTools` |
+| 全局工具库 | `tool_library` 的 `user_id=0` 条目 + 服务端预定义工具，`executor=client` 的由客户端同名工具执行；条目带 `tool_version` | 内置工具的唯一来源：不进 `.cpk`、不进智能体配置，所有智能体固定可用；客户端只负责同名同版本的实现与上报 |
+| 智能体绑定 | `agent_tool_bindings` / `agent_skill_bindings`，预定义工具只建绑定 | 打包时据此决定包内技能；内置工具不进包，由全局工具库给所有智能体 |
 | MCP | `mcp_servers` 按 `user_id + client_id` 私有；定义存服务端、连接在本机 | 目录侧要新增**全局 MCP 模板**；安装 = 用模板生成用户自己的 server 记录 |
 | 桌面能力中心 | 智能体 / 技能库 / MCP 服务三块，已有本机包安装（`.cpk`）、技能导入、MCP 连接 | 新增「能力拓展」只做发现与安装，管理仍回原分区 |
 
 结论：**目录只存“上架配置 + 版本资产”，资源本体仍在现有表里**。这样后台改动小，桌面安装器也能全部复用现有链路。
+
+### 1.1 工具版本（tool version）
+
+每个工具只有一个版本字段，不做语义比较、不做区间判断：
+
+- 定义侧：全局工具库条目存 `tool_version`；包/用户工具的定义里写 `version`（缺省 `1.0.0`）。
+- 上报侧：`client_inventory` 的每个工具带 `toolVersion`；包同步与对话清单里的工具定义也带 `version`。
+- 调用侧：`tool_call` 帧的 metadata 带 `toolVersion`；客户端只认本机同版本的工具，对不上直接报错，不退化成旧实现。
+- 升级约定：参数或语义变了就升版本；服务端先更新全局库版本，再要求客户端同步升级，错配会在第一次调用时暴露而不是静默跑错。
+
+
+商店安装 = 从服务端下载一个安装包：装到本机后与本地导入的包完全等价（同样可配置、可导出、可上报到服务器），`source: store` 只作为来源标记展示，不参与功能开关。
 
 ## 二、服务端后台「能力拓展设置」页面
 
@@ -38,7 +51,7 @@
   - `prompt.md` ← 智能体 `systemPrompt`
   - `manifest.yaml` ← id=`slug`、name、description、version（智能体 `version` 或上架时手填）、author、minClientVersion
   - `manifest.skills` ← 绑定的全局技能，逐个把服务端 `data/skills/<folder>` 导出到包内 `skills/<name>/`
-  - `manifest.predefinedTools` ← 绑定里 `origin=predefined` 的工具名
+  - 不写内置工具：`read / shell_exec…` 由后台「全局工具库」统一提供给所有智能体，`manifest.yaml` 不再声明 `predefinedTools`（老包忽略），包也不应自带同名工具。
 - **可打包性检查（必须做）**：
   - 绑定了非预定义工具（`origin=custom` 的 http/websocket 工具）→ 包里无法表达执行体，标「不可完整离线安装」。两种处理：阻止上架，或允许上架但标记 `requiresOnline`（安装后仅提示“该智能体依赖服务端工具，需联网使用”）。
   - 绑定的包私有技能（`origin=package`）→ 只能随原包走，检查时提示并剔除。
@@ -123,7 +136,7 @@ GET  /store/config                                  目录开关、匿名浏览�
 
 ### 4.1 智能体
 
-- 下载 `.cpk` → 复用 `installPackageFile`（内置工具名 + 服务端预定义名单作为 reserved）→ 写入 `packages/<id>/<version>`。
+- 下载 `.cpk` → 复用 `installPackageFile`（内置工具名与全局工具库预定义名作为 reserved）→ 写入 `packages/<id>/<version>`。
 - 装完走现有 `syncPackageAgent` 投影成**我自己的智能体副本**（`UserID=我`，可编辑可删），不引用发布者的全局智能体记录。
 - 命名冲突：包 `id` 已被本机占用且来源不同 → 提示改名或覆盖；不允许静默覆盖。
 - `requires_online` 的条目安装后提示“依赖服务端工具，离线不可用”。
@@ -210,6 +223,7 @@ capability/
 
 - 顶部：搜索、状态筛选（全部/未安装/已安装/可更新）、排序、刷新。
 - 卡片：图标、标题、发布者（后台配置的发布者名或“官方”）、版本、体积、标签（含脚本/需密钥/需本机命令/需联网/推荐）、状态徽标。
+  - 图标口径：以 `.cpk` 包内的头像为准（`manifest.yaml` 的 `avatar`，未声明退回包根 `icon.png`），服务端上传/发布时解出来存成 `GET /store/agents/:slug/icon`；客户端本机已装时直接读包内头像，保证商店卡片与能力中心是同一张图。管理端不单独配图标，编辑展示信息也不会清空它。
 - 详情抽屉：简介 + Markdown 长描述、**安装前须知**（文件清单、是否执行本机命令、需填哪些配置、依赖客户端版本）、版本列表与更新说明、体积、底部操作栏（安装/更新/卸载/打开目录/绑定到当前智能体）。
 - 安装进度：分步进度条 + 重试 + 失败原因（阶段化文案）。
 - 已安装条目 → 「管理」跳回对应分区，不复制管理界面。

@@ -52,7 +52,7 @@ export interface QueuedChat {
   title: string
   /** 入队时所在目录 */
   workspace: string
-  /** 入队时选中的智能体，留空交给服务端默认项 */
+  /** 入队时选中的本机智能体包 id；留空表示没有可用包 */
   agentId: string
   /** 入队时选中的模型 */
   modelId?: number
@@ -123,6 +123,13 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   const timelines = ref<Record<number, TimelineItem[]>>({})
   /** 按会话的待发送队列：一轮没跑完时后续消息先排着，跑完自动接着发。 */
   const queues = ref<Record<number, QueuedChat[]>>({})
+  /**
+   * 已经点了停止、但服务端还没回 idle 的会话。
+   * 本机的 abort 会让运行状态当场变 false，可服务端可能还要一两秒才真正停下，
+   * 所以这里单独记一份，输入框据此显示「正在停止会话…」，直到真正结束才复位。
+   */
+  const stoppingIds = ref<number[]>([])
+  const stopTimers = new Map<number, ReturnType<typeof setTimeout>>()
   let queueSeq = 0
   const controllers = new Map<number, AbortController>()
   /** 本机发起的运行期间占一份 socket 连接，页面卸载后工具帧仍能回写。 */
@@ -209,6 +216,9 @@ export const useChatRunStore = defineStore('chatRuns', () => {
 
   /** 停止走服务端：本机和其他终端的订阅都会收到 run_stopped。 */
   function stop(id: number): void {
+    // 已经在停：忽略重复点击，免得每点一下都再发一次停请求，看着像卡住。
+    if (stoppingIds.value.includes(id)) return
+    markStopping(id)
     // 点停止是要把这一串都停下：队列一起清掉，避免停完又自动冒出新的一轮。
     clearQueue(id)
     const controller = controllers.get(id)
@@ -219,6 +229,32 @@ export const useChatRunStore = defineStore('chatRuns', () => {
       // 远端发起的运行也允许在本机停止。
       void stopRun(id).catch(() => undefined)
     }
+  }
+
+  function markStopping(id: number): void {
+    stoppingIds.value = [...stoppingIds.value, id]
+    const prev = stopTimers.get(id)
+    if (prev) clearTimeout(prev)
+    // 兜底：服务端迟迟不回 idle（运行卡死、连接断了）也不能一直显示「正在停止」。
+    stopTimers.set(
+      id,
+      setTimeout(() => clearStopping(id), 15000)
+    )
+  }
+
+  function clearStopping(id: number): void {
+    const timer = stopTimers.get(id)
+    if (timer) {
+      clearTimeout(timer)
+      stopTimers.delete(id)
+    }
+    if (!stoppingIds.value.includes(id)) return
+    stoppingIds.value = stoppingIds.value.filter((item) => item !== id)
+  }
+
+  /** 某个会话是不是正处于「点了停止、还没停下来」的那一段。 */
+  function isStopping(id: number): boolean {
+    return stoppingIds.value.includes(id)
   }
 
   /* ---------- 常驻订阅 ---------- */
@@ -260,6 +296,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
       waiter.resolve({ ok: false, stopped: true, error: '已停止', title: '', summary: '' })
     }
     ch.waiters.clear()
+    clearStopping(ch.id)
   }
 
   /** 订阅循环：断开后带游标重连，服务端只补游标之后的事件。 */
@@ -276,7 +313,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
           }
         })
         ch.delay = 1000
-      } catch (err) {
+      } catch {
         // 连接失败/中断：退避后带游标重连
       }
       if (ch.closed) return
@@ -323,6 +360,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     ch.remoteHydratePending = false
     ch.stopped = false
     ch.error = ''
+    clearStopping(id)
     const detail = await getConversation(id).catch(() => null)
     if (detail) setItems(id, messagesToTimeline(detail.messages))
     if (stopped) pushNote(id, '已停止')
@@ -447,6 +485,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     for (const release of releases.values()) release()
     releases.clear()
     for (const ch of [...channels.values()]) closeChannel(ch)
+    for (const id of [...stoppingIds.value]) clearStopping(id)
     timelines.value = {}
     queues.value = {}
   }
@@ -482,6 +521,8 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     }
     const controller = input.controller ?? new AbortController()
     controllers.set(id, controller)
+    // 新一轮开跑：上一轮的「正在停止」标记到此为止。
+    clearStopping(id)
     runStore.begin(id, input.workspace, controller)
     releases.set(
       id,
@@ -583,6 +624,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     hydrate,
     watch,
     queueOf,
+    isStopping,
     enqueue,
     dropQueued,
     clearQueue,

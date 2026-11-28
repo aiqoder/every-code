@@ -24,13 +24,13 @@ const emit = defineEmits<{
 
 const completedOpen = ref(false)
 
-/** 空分组不占位置；已完成默认折叠。 */
+/**
+ * 空分组不占位置；「已完成」永远不进这组。
+ * 它是列表末尾一个可折叠的入口，展开的内容必须挂在入口下面，
+ * 以前把它混进 visibleGroups 里，展开后条目跑到了入口按钮上方。
+ */
 const visibleGroups = computed(() =>
-  props.groups.filter((group) => {
-    if (group.items.length === 0) return false
-    if (group.key === 'completed') return completedOpen.value
-    return true
-  })
+  props.groups.filter((group) => group.key !== 'completed' && group.items.length > 0)
 )
 const completedGroup = computed(
   () => props.groups.find((group) => group.key === 'completed') || null
@@ -93,6 +93,7 @@ const openCount = computed(() =>
         v-if="completedGroup && completedGroup.items.length > 0"
         type="button"
         class="mt-3 flex w-full items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
+        :aria-expanded="completedOpen"
         @click="completedOpen = !completedOpen"
       >
         <svg
@@ -109,6 +110,18 @@ const openCount = computed(() =>
         </svg>
         已完成 {{ completedGroup.items.length }}
       </button>
+      <section v-if="completedOpen && completedGroup" class="mt-1" aria-label="已完成">
+        <TodoRow
+          v-for="item in completedGroup.items"
+          :key="item.id"
+          :item="item"
+          :selected="item.id === selectedId"
+          @select="emit('select', $event)"
+          @toggle="emit('toggle', $event)"
+          @remove="emit('remove', $event)"
+          @handle="emit('handle', $event)"
+        />
+      </section>
     </div>
   </aside>
 </template>

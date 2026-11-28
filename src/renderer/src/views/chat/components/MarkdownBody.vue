@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue'
-import { renderMarkdown } from './markdown'
+import { renderMarkdown, renderMarkdownCached } from './markdown'
 
 const props = defineProps<{
   content: string
@@ -20,10 +20,14 @@ let paintTimer: ReturnType<typeof setTimeout> | null = null
 const STREAM_DEBOUNCE_MS = 150
 
 function paint(): void {
-  html.value =
-    props.renderedHtml !== undefined
-      ? props.renderedHtml
-      : renderMarkdown(props.content || '', props.streaming)
+  if (props.renderedHtml !== undefined) {
+    html.value = props.renderedHtml
+    return
+  }
+  // 已定稿的正文走缓存：切会话重建时间轴时不必重跑一遍解析和高亮。
+  html.value = props.streaming
+    ? renderMarkdown(props.content || '', true)
+    : renderMarkdownCached(props.content || '')
 }
 
 function schedulePaint(): void {

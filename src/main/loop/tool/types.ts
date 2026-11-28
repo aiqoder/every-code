@@ -25,6 +25,8 @@ export type ToolSource = 'builtin' | 'user' | 'package'
  */
 export interface BuiltinToolDefinition {
   name: string
+  /** 工具定义版本。改了参数/语义就升版本，服务端全局工具库按 name + version 匹配实现。 */
+  version: string
   description: string
   parameters: JsToolParam[]
   run(args: Record<string, unknown>, ctx: ToolRunContext): Promise<unknown> | unknown

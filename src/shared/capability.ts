@@ -22,6 +22,8 @@ export interface CapabilityToolItem {
   id: string
   /** 工具注册名（module.exports.name）；文件无效时为空。 */
   name: string
+  /** 工具定义版本（module.exports.version，缺省为 1.0.0）；文件无效时为空。 */
+  toolVersion: string
   description: string
   parameters: CapabilityToolParam[]
   path: string
@@ -136,8 +138,6 @@ export interface CapabilitiesFile {
   version: 1
   agent: { id: string; version: string }
   bound: { tools: BoundEntryFile[]; skills: BoundEntryFile[]; connectors: BoundConnectorFile[] }
-  /** 这个智能体启用的内置工具；不写表示按包清单（或全局默认名单）。 */
-  predefinedTools?: string[]
   updatedAt: string
 }
 
@@ -150,8 +150,6 @@ export interface AgentCapabilityState {
   tools: BoundEntry[]
   skills: BoundEntry[]
   connectors: BoundEntry[]
-  /** 用户勾选过的内置工具；undefined 表示还没改过，按包清单全启用。 */
-  predefinedTools?: string[]
 }
 
 /** 一次保存提交的勾选结果。数组为空表示这一类全部不绑定。 */
@@ -159,8 +157,6 @@ export interface CapabilitySelection {
   tools: string[]
   skills: string[]
   connectors: { id: string; tools: string[] }[]
-  /** 内置工具的勾选结果；不传表示不改动。 */
-  predefinedTools?: string[]
 }
 
 export interface SaveBindingsResult {
@@ -187,7 +183,8 @@ export interface LocalAgentManifest {
   version: string
   systemPrompt: string
   maxSteps: number
-  tools: { name: string; description: string; parameters: CapabilityToolParam[] }[]
+  tools: { name: string; description: string; version: string; parameters: CapabilityToolParam[] }[]
+  /** 本机内置工具全集，对应后台「全局工具库」；所有智能体一致，不随包或用户勾选变化。 */
   predefinedTools: string[]
   skills: { name: string; description: string; folder: string }[]
   mcp: {

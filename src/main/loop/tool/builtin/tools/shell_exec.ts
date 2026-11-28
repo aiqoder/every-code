@@ -3,6 +3,7 @@ import { runShellExec } from '../lib/shell'
 
 export const shellExecTool: BuiltinToolDefinition = {
   name: 'shell_exec',
+  version: '1.0.0',
   description:
     '在工作目录执行命令。默认就是真实终端（node-pty），会话会显示在终端面板里，用户看得见也能关；输出里的 ANSI 控制符会被剥掉。\n\n' +
     '执行模型：前台跑，超过 timeout（毫秒，默认 120000，最大 600000）还没结束就自动转成后台任务——进程不会被杀、输出和状态都保留，返回 task_id/shell_id，用 bash_output 读、kill_shell 停。显式传 run_in_background: true 则立即返回后台任务。\n\n' +

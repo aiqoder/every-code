@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import UiDialog from '@/components/ui/UiDialog.vue'
 import { useMessage } from '@/components/ui/feedback'
 import type { ConnectorConfig } from '@shared/capability'
@@ -8,6 +8,8 @@ const props = defineProps<{
   show: boolean
   /** 连接器标识，就是 connectors/<slug>.json 的文件名 */
   slug: string
+  /** 新增模式：slug 由弹窗里的「标识」输入框决定 */
+  create?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -16,6 +18,12 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+
+/** 新增模式下用户填写的标识（文件名，不含 .json）。 */
+const slugEntry = ref('')
+const dialogTitle = computed(() =>
+  props.create ? '新增连接器' : `编辑连接器 · ${props.slug}.json`
+)
 
 /** 表单 / JSON 双模式：和连接器管理页一样，两种都能编辑、切换时互相同步。 */
 type EditorMode = 'form' | 'json'
@@ -78,6 +86,11 @@ function applyConfig(config: ConnectorConfig): void {
 }
 
 async function load(): Promise<void> {
+  if (props.create) {
+    applyConfig(emptyConfig())
+    loading.value = false
+    return
+  }
   if (!props.slug) return
   loading.value = true
   jsonError.value = ''
@@ -96,6 +109,7 @@ watch(
   (show) => {
     if (!show) return
     mode.value = 'form'
+    slugEntry.value = props.create ? '' : props.slug
     void load()
   },
   { immediate: true }
@@ -150,10 +164,21 @@ async function save(): Promise<void> {
     message.warning('stdio 填 command，http/sse 填 url')
     return
   }
+  const target = props.create ? slugEntry.value.trim() : props.slug
+  if (props.create) {
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(target)) {
+      message.warning('标识只能用小写字母、数字和 - _ .，最长 64 位')
+      return
+    }
+    config.name = target
+  }
   saving.value = true
   jsonError.value = ''
   try {
-    const saved = await window.api.capability.saveConnector(props.slug, config)
+    // IPC 只能传结构化克隆得动的纯对象；表单里的 ref/数组是响应式代理，直接传会报
+    // 「An object could not be cloned.」，所以保存前先深拷贝成普通对象。
+    const payload = JSON.parse(JSON.stringify(config)) as ConnectorConfig
+    const saved = await window.api.capability.saveConnector(target, payload)
     message.success('已保存连接器配置')
     emit('saved', saved)
     emit('update:show', false)
@@ -174,7 +199,7 @@ const labelClass = 'mb-1 block text-[11px] text-[var(--ec-fg-muted)]'
 <template>
   <UiDialog
     :show="show"
-    :title="`编辑连接器 · ${slug}.json`"
+    :title="dialogTitle"
     width="640px"
     @update:show="(value) => emit('update:show', value)"
   >
@@ -211,23 +236,24 @@ const labelClass = 'mb-1 block text-[11px] text-[var(--ec-fg-muted)]'
         </label>
       </div>
 
+      <div v-if="create && !loading">
+        <label class="block">
+          <span :class="labelClass">标识（文件名，不含 .json）</span>
+          <input v-model="slugEntry" :class="fieldClass" placeholder="filesystem" spellcheck="false" />
+        </label>
+      </div>
+
       <p v-if="loading" class="py-6 text-center text-xs text-[var(--ec-fg-muted)]">读取中…</p>
 
       <div v-else-if="mode === 'form'" class="space-y-3">
-        <div class="grid grid-cols-2 gap-3">
-          <label>
-            <span :class="labelClass">名称</span>
-            <input v-model="form.name" :class="fieldClass" placeholder="filesystem" />
-          </label>
-          <label>
-            <span :class="labelClass">传输方式</span>
-            <select v-model="form.transport" :class="fieldClass">
-              <option value="stdio">stdio</option>
-              <option value="http">http</option>
-              <option value="sse">sse</option>
-            </select>
-          </label>
-        </div>
+        <label class="block">
+          <span :class="labelClass">传输方式</span>
+          <select v-model="form.transport" :class="fieldClass">
+            <option value="stdio">stdio</option>
+            <option value="http">http</option>
+            <option value="sse">sse</option>
+          </select>
+        </label>
         <label class="block">
           <span :class="labelClass">简介</span>
           <input v-model="form.description" :class="fieldClass" placeholder="读写本机文件" />

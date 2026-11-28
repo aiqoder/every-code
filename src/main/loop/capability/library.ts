@@ -206,6 +206,7 @@ function toolItem(file: string): CapabilityToolItem {
     kind: 'tools',
     id: file.replace(/\.js$/i, '').split(/[/\\]/).pop() || '',
     name: '',
+    toolVersion: '',
     description: '',
     parameters: [],
     path: file,
@@ -216,6 +217,7 @@ function toolItem(file: string): CapabilityToolItem {
   try {
     const def = describeToolFile(file)
     item.name = def.name
+    item.toolVersion = def.toolVersion
     item.description = def.description
     item.parameters = def.parameters
   } catch (err) {

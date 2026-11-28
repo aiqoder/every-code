@@ -3,6 +3,7 @@ import { runRead } from '../lib/read'
 
 export const readTool: BuiltinToolDefinition = {
   name: 'read',
+  version: '1.0.0',
   description: '读取工作目录里的文件。默认最多返回 2000 行或 50KB，可用 offset 继续读',
   parameters: [
     {

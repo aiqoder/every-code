@@ -6,13 +6,14 @@ import {
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { McpCatalogResult, McpServerConfig } from '../../../shared/loop'
+import { buildStdioEnv } from './env'
 
 /**
  * MCP 连接管理。配置由渲染层从服务端拉取后经 IPC 传入；
  * 这里只负责连接、tools/list 缓存与 tools/call 路由，不落盘、不读服务端。
  *
- * stdio 子进程 env 用 SDK 的安全默认环境 + 用户配置的键值；
- * GUI 应用 PATH 与终端不同，command 建议写绝对路径。
+ * stdio 子进程 env 用 SDK 的安全默认环境 + 用户配置的键值，PATH 按用户终端补齐
+ * （打包后的 GUI 应用只继承系统 PATH，npx/node 装在用户目录里就会 ENOENT）。
  */
 
 const CALL_TIMEOUT_MS = 150_000
@@ -51,10 +52,12 @@ async function connect(config: McpServerConfig): Promise<Entry> {
   try {
     if (config.transport === 'stdio') {
       if (!config.command) throw new Error('缺少启动命令')
+      // PATH 由 buildStdioEnv 按登录终端补齐：SDK 默认环境里带的 GUI PATH 里没有 npx。
+      const env = await buildStdioEnv(getDefaultEnvironment(), config.env)
       const transport = new StdioClientTransport({
         command: config.command,
         args: config.args || [],
-        env: { ...getDefaultEnvironment(), ...(config.env || {}) },
+        env,
         stderr: 'pipe'
       })
       await withTimeout(client.connect(transport), CONNECT_TIMEOUT_MS, `连接 ${config.slug} 超时`)
@@ -83,10 +86,23 @@ async function connect(config: McpServerConfig): Promise<Entry> {
       inputSchema: tool.inputSchema || { type: 'object', properties: {} }
     }))
   } catch (err) {
-    entry.catalog.error = err instanceof Error ? err.message : String(err)
+    entry.catalog.error = describeError(err, config)
     await client.close().catch(() => {})
   }
   return entry
+}
+
+/**
+ * spawn ENOENT 多半是 PATH 里没有这个命令（nvm/Homebrew 装 npx），
+ * 直接抛 errno 用户看不懂，换成能动手的说法。
+ */
+function describeError(err: unknown, config: McpServerConfig): string {
+  const message = err instanceof Error ? err.message : String(err)
+  if (config.transport === 'stdio' && /ENOENT/i.test(message)) {
+    const command = (config.command || '').trim() || 'npx'
+    return `找不到命令「${command}」：已按终端 PATH 补过仍未找到。请在连接器里把 command 写成绝对路径（终端执行 which ${command} 可查看），或者把启动命令装到系统目录。`
+  }
+  return message
 }
 
 /**

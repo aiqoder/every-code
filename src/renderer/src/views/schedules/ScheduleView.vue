@@ -4,7 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import UiMenu from '@/components/ui/UiMenu.vue'
 import { useDialog, useMessage } from '@/components/ui/feedback'
 import WorkspaceNav from '@/components/WorkspaceNav.vue'
-import { DEFAULT_AGENT_LABEL, usableAgentId, type AgentItem, type ModelItem } from '@/api/catalog'
+import { DEFAULT_AGENT_LABEL, type AgentItem, type ModelItem } from '@/api/catalog'
+import { resolvePreferredAgent } from '@/lib/preferredAgent'
 import {
   deleteScheduleRuns,
   deleteScheduleTasks,
@@ -304,11 +305,12 @@ async function reload(): Promise<void> {
 }
 
 function rememberedAgent(): { agentId: string; agentName: string } {
-  // 记住的标识失效时退回管理员配置的默认智能体。
-  const agentId = usableAgentId(localStorage.getItem('everycode.agentId') || '', agents.value)
-  const agent = agents.value.find((item) => item.agentId === agentId)
+  // 跟随本机默认智能体；它没设或已卸载时退回服务端列表第一项。
+  const wanted =
+    resolvePreferredAgent(agents.value) || agents.value.find((item) => item.agentId)?.agentId || ''
+  const agent = agents.value.find((item) => item.agentId === wanted)
   if (agent) return { agentId: agent.agentId, agentName: agent.name }
-  return { agentId, agentName: DEFAULT_AGENT_LABEL }
+  return { agentId: wanted, agentName: DEFAULT_AGENT_LABEL }
 }
 
 function rememberedModel(): number | null {

@@ -3,7 +3,7 @@
  *
  * 话术完全是用户自己的东西，不上传服务端：读取、规范化、写回都在这里，
  * 组件只负责展示。存储用 localStorage，和主题、工作区列表保持同一套口径；
- * 读写失败时退回内存里的种子数据，保证面板不会打不开。
+ * 读写失败时退回一份空状态，保证面板不会打不开。
  */
 
 export const QUICK_SEND_STORAGE_KEY = 'everybuddy.quickSend.v1'
@@ -31,26 +31,12 @@ export interface QuickSendState {
   items: QuickSendItem[]
 }
 
-/** 首次打开时给几条通用话术，避免面板空着让人以为没功能。 */
-function createSeed(): QuickSendState {
-  const now = Date.now()
-  const seeded: Array<[string, string]> = [
-    ['继续执行下一步', '继续执行下一步'],
-    ['scope', '先别改代码，把影响面和风险点列出来'],
-    ['simpler', '用更简单的方案重做一次'],
-    ['commit', '根据当前 diff 生成一条符合 conventional commits 的提交信息']
-  ]
+/** 空状态：只保留默认分类，话术完全由用户自己添加。 */
+function createEmptyState(): QuickSendState {
   return {
     version: 1,
     categories: [{ id: DEFAULT_QUICK_SEND_CATEGORY_ID, name: '默认分类', isDefault: true }],
-    items: seeded.map(([key, text], index) => ({
-      id: `i-seed-${key}`,
-      categoryId: DEFAULT_QUICK_SEND_CATEGORY_ID,
-      text,
-      // 越靠后的种子排在列表后面；新建条目会插到最前面。
-      createdAt: now + index,
-      updatedAt: now + index
-    }))
+    items: []
   }
 }
 
@@ -74,9 +60,9 @@ function clampText(value: string, max: number): string {
  * 分类去重、默认分类必须存在且排第一；话术必须落在有效分类里。
  */
 export function normalizeQuickSend(raw: unknown): QuickSendState {
-  if (!raw || typeof raw !== 'object') return createSeed()
+  if (!raw || typeof raw !== 'object') return createEmptyState()
   const source = raw as { categories?: unknown; items?: unknown }
-  if (!Array.isArray(source.categories) || !Array.isArray(source.items)) return createSeed()
+  if (!Array.isArray(source.categories) || !Array.isArray(source.items)) return createEmptyState()
 
   const seen = new Set<string>()
   const categories: QuickSendCategory[] = []
@@ -124,11 +110,11 @@ export function normalizeQuickSend(raw: unknown): QuickSendState {
 export function loadQuickSend(): QuickSendState {
   try {
     const raw = localStorage.getItem(QUICK_SEND_STORAGE_KEY)
-    if (!raw) return createSeed()
+    if (!raw) return createEmptyState()
     return normalizeQuickSend(JSON.parse(raw))
   } catch {
     // 文件缺失、JSON 损坏或 localStorage 不可用：按首次使用处理。
-    return createSeed()
+    return createEmptyState()
   }
 }
 

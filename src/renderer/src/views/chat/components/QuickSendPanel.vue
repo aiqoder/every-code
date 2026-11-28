@@ -70,7 +70,7 @@ const emptyCopy = computed(() => {
   }
   return {
     title: `「${activeCategory.value?.name || '默认分类'}」还没有快捷语`,
-    hint: '把常说的话存下来，下次一键发送',
+    hint: '把常说的话存下来，下次一键填进输入框',
     action: '在该分类下新建'
   }
 })
@@ -309,7 +309,7 @@ onBeforeUnmount(() => {
                 class="qs-item"
                 role="button"
                 tabindex="0"
-                title="点击直接发送"
+                title="点击填入输入框"
                 @click="pick(item)"
                 @keydown.enter.prevent="pick(item)"
                 @keydown.space.prevent="pick(item)"
@@ -368,7 +368,7 @@ onBeforeUnmount(() => {
         <PlusIcon />
         新建快捷语
       </button>
-      <span class="qp-foot-hint">仅存本地 · 点击即发送</span>
+      <span class="qp-foot-hint">仅存本地 · 点击即填入输入框</span>
     </footer>
 
     <QuickSendItemDialog

@@ -54,6 +54,8 @@ const emit = defineEmits<{
   'open-ref': [ref: EditorLineRef]
   /** 编辑时「/」菜单刚打开：让上层刷新一次技能绑定 */
   'refresh-skills': []
+  /** 往上展开更早的记录：上层据此保持视口不跳 */
+  'load-earlier': []
 }>()
 
 /** 用户消息按「文本 / 代码引用 / 技能」切片，发出去之后保持和输入框一样的胶囊形态；围栏代码块只在气泡里回显胶囊，不回显原始代码。 */
@@ -305,6 +307,44 @@ function assistantStreaming(index: number): boolean {
   }
   return true
 }
+
+/**
+ * 首屏只渲染最近的一段：长会话一次挂上千个节点，滚动和切会话都会卡。
+ * 更早的记录折成顶部一个「加载更早的消息」，点一次往前展开一批。
+ */
+const WINDOW_SIZE = 40
+/** 手动展开后固定下来的起点（行下标）。null = 只显示最近 WINDOW_SIZE 行。 */
+const pinnedStart = ref<number | null>(null)
+
+// 换会话时间轴整段换掉，窗口也跟着回到首屏；切回来不会还停在上一段的展开量。
+watch(
+  () => props.conversationId,
+  () => {
+    pinnedStart.value = null
+  }
+)
+
+/**
+ * 展示区间的起点。钉住起点后新内容只会追加在末尾，
+ * 已经翻出来的旧记录不会因为又发了一轮消息而被挤回折叠状态。
+ */
+const windowStart = computed(() => {
+  const total = rows.value.length
+  const tail = Math.max(0, total - WINDOW_SIZE)
+  if (pinnedStart.value === null) return tail
+  return Math.min(pinnedStart.value, tail)
+})
+
+const shownRows = computed(() => rows.value.slice(windowStart.value))
+
+/** 折叠在前面、还没渲染的行数；按钮靠它决定显不显示。 */
+const hiddenRows = computed(() => windowStart.value)
+
+function loadEarlier(): void {
+  if (hiddenRows.value <= 0) return
+  pinnedStart.value = Math.max(0, windowStart.value - WINDOW_SIZE)
+  emit('load-earlier')
+}
 </script>
 
 <template>
@@ -319,7 +359,15 @@ function assistantStreaming(index: number): boolean {
       </p>
     </div>
     <div v-else class="mx-auto flex max-w-3xl flex-col gap-4" @mouseleave="hoveredSeg = ''">
-      <template v-for="row in rows" :key="row.key">
+      <button
+        v-if="hiddenRows > 0"
+        type="button"
+        class="mx-auto rounded-full border border-[var(--ec-border)] px-3 py-1 text-xs text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
+        @click="loadEarlier"
+      >
+        加载更早的消息
+      </button>
+      <template v-for="row in shownRows" :key="row.key">
         <article v-if="row.type === 'capsule'" class="min-w-0" @mouseenter="hoveredSeg = row.seg">
           <button
             type="button"

@@ -1,7 +1,8 @@
 import { existsSync, readdirSync } from 'fs'
 import { join } from 'path'
 import type { ConnectorCatalog, LocalAgentManifest } from '../../../shared/capability'
-import { DEFAULT_PREDEFINED_TOOLS, type McpServerConfig } from '../../../shared/loop'
+import type { McpServerConfig } from '../../../shared/loop'
+import { builtinToolNames } from '../tool/builtin'
 import { agentDir, agentsRoot, assertAgentId, capabilityDir } from '../package/paths'
 import { packageView } from '../package/view'
 import { readSkillMeta } from '../skill/meta'
@@ -29,6 +30,7 @@ export function resolveAgentRuntime(
     ...pkg.tools.map((tool) => ({
       name: tool.name,
       description: tool.description,
+      version: tool.version,
       parameters: tool.parameters
     }))
   ]
@@ -46,7 +48,12 @@ export function resolveAgentRuntime(
       const def = describeToolFile(join(toolsDir, name))
       // 包自带的同名工具优先；被占用的副本只是文件在那里，不重复暴露。
       if (tools.some((tool) => tool.name === def.name)) continue
-      tools.push({ name: def.name, description: def.description, parameters: def.parameters })
+      tools.push({
+        name: def.name,
+        description: def.description,
+        version: def.toolVersion,
+        parameters: def.parameters
+      })
     } catch {
       // 副本损坏：跳过，配置页会标出原因。
     }
@@ -97,8 +104,9 @@ export function resolveAgentRuntime(
     systemPrompt: pkg.systemPrompt,
     maxSteps: pkg.maxSteps,
     tools,
-    // 优先级：用户在配置页勾选的内置工具 > 包清单声明 > 全局默认名单。
-    predefinedTools: bound.predefinedTools ?? pkg.predefinedTools ?? [...DEFAULT_PREDEFINED_TOOLS],
+    // 内置工具是后台「全局工具库」在客户端的实现：随客户端发布、所有智能体固定全量可用，
+    // 不再由包清单声明，也不记用户勾选。
+    predefinedTools: builtinToolNames(),
     skills,
     mcp
   }

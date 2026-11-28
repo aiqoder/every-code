@@ -47,6 +47,8 @@ model_name = `mcp__<slug>__<tool>`，只保留 [a-z0-9_]，超长截断加短哈
 - 自建工具创建时写入请求 clientId；包同步的工具写入包的 clientId。
 - 查询（列表 / 智能体绑定选择器 / bundle 加载）过滤 `client_id IN ('', :clientId)`；
   clientId 为空（旧调用方）时不过滤，保持兼容。
+- 条目带 `tool_version`（单字段，不做语义比较）：客户端 `client_inventory` 上报同名工具的 `toolVersion`，
+  `tool_call` 帧再带 `toolVersion`；本机没有同版本实现时客户端拒绝执行，避免定义升级后静默跑旧实现。
 - 唯一性校验从 (user_id, name) 变为 (user_id, client_id, name)。
 - 接口：GET /library/tools?clientId=、POST/PUT 请求体带 clientId；桌面 api/library.ts 全部带上。
 

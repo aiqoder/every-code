@@ -8,6 +8,7 @@ import FileIcon from '../FileIcon.vue'
  *
  * 行内动作只在悬停时露出；目录行可折叠，折叠状态按 rel 记录，
  * 列表刷新时只新增新目录、不打断用户已折叠的目录。
+ * 只有一个子目录且自身不含文件的目录链会压成 `a.b` 一行，少占纵向空间。
  */
 const props = defineProps<{
   staged: GitFileStatus[]
@@ -110,20 +111,40 @@ function sorted(nodes: TriNode[]): TriNode[] {
   })
 }
 
+/**
+ * 目录链压缩：`a/b` 中 a 只挂着 b 这一个子目录、自己又没有文件时，
+ * 合成一行显示 `a.b`，省掉每层目录各占一行的纵向空间。
+ * 返回实际承载文件与子节点的那个节点，以及合并后的显示名。
+ */
+function compact(node: TriNode): { node: TriNode; name: string } {
+  let shown = node
+  let name = node.name
+  while (!shown.file && shown.dir && shown.children.size === 1) {
+    const only = Array.from(shown.children.values())[0]
+    // 只有「纯中间目录」才合并：子节点是文件（含未跟踪目录那种 file+dir 节点）就停在这。
+    if (!only.dir || only.file) break
+    name = `${name}.${only.name}`
+    shown = only
+  }
+  return { node: shown, name }
+}
+
 function flatten(nodes: TriNode[], depth: number, expanded: Set<string>): Row[] {
   const rows: Row[] = []
   for (const node of sorted(nodes)) {
+    const shown = compact(node)
+    const children = Array.from(shown.node.children.values())
     rows.push({
-      key: node.rel,
-      name: node.name,
-      rel: node.rel,
+      key: shown.node.rel,
+      name: shown.name,
+      rel: shown.node.rel,
       depth,
-      dir: node.dir,
-      file: node.file,
-      files: node.file ? [node.file] : collectFiles(node)
+      dir: shown.node.dir,
+      file: shown.node.file,
+      files: shown.node.file ? [shown.node.file] : collectFiles(shown.node)
     })
-    if (node.dir && node.children.size && expanded.has(node.rel)) {
-      rows.push(...flatten(Array.from(node.children.values()), depth + 1, expanded))
+    if (shown.node.dir && children.length && expanded.has(shown.node.rel)) {
+      rows.push(...flatten(children, depth + 1, expanded))
     }
   }
   return rows
@@ -147,22 +168,46 @@ const trees = computed(() => ({
 }))
 
 const expanded = ref(new Set<string>())
+/**
+ * 已经被自动展开过一次的目录。
+ *
+ * 只靠 expanded 判断「这个目录是不是新的」是错的：用户折叠后它同样不在
+ * expanded 里，列表一刷新（面板每 5 秒轮询 status）就会被当成新目录重新塞回去，
+ * 于是折叠立刻失效。这里单独记住见过的目录，只有真正第一次出现才自动展开。
+ */
+const autoExpanded = new Set<string>()
 
-/** 新出现的目录默认展开，用户折叠过的保持折叠。 */
-function syncExpanded(): void {
+function collectDirs(): Set<string> {
   const dirs = new Set<string>()
   for (const tree of [trees.value.conflicted, trees.value.staged, trees.value.unstaged]) {
     const walk = (nodes: TriNode[]): void => {
       for (const node of nodes) {
-        if (node.dir && node.children.size) dirs.add(node.rel)
-        walk(Array.from(node.children.values()))
+        // 按压缩后的节点登记：只有真正被渲染成可折叠行的目录才需要展开状态。
+        const shown = compact(node).node
+        if (shown.dir && shown.children.size) dirs.add(shown.rel)
+        walk(Array.from(shown.children.values()))
       }
     }
     walk(Array.from(tree.children.values()))
   }
+  return dirs
+}
+
+/** 新出现的目录默认展开，用户折叠过的保持折叠。 */
+function syncExpanded(): void {
+  const dirs = collectDirs()
   const next = new Set(expanded.value)
-  for (const rel of dirs) if (!next.has(rel)) next.add(rel)
-  expanded.value = next
+  for (const rel of dirs) {
+    if (autoExpanded.has(rel)) continue
+    autoExpanded.add(rel)
+    next.add(rel)
+  }
+  // 目录彻底消失（例如改动已提交）时忘掉记录，它下次出现再自动展开。
+  for (const rel of autoExpanded) if (!dirs.has(rel)) autoExpanded.delete(rel)
+  for (const rel of next) if (!dirs.has(rel)) next.delete(rel)
+  const changed =
+    next.size !== expanded.value.size || [...next].some((rel) => !expanded.value.has(rel))
+  if (changed) expanded.value = next
 }
 
 watch(() => [props.conflicted, props.staged, props.unstaged], syncExpanded, { immediate: true })

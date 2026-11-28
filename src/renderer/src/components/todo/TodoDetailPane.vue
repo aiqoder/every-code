@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import UiSelect from '@/components/ui/UiSelect.vue'
-import TodoTimePicker from './TodoTimePicker.vue'
+import UiField from '@/components/ui/UiField.vue'
 import TodoRepeatPicker from './TodoRepeatPicker.vue'
 import TodoMarkdownEditor from './TodoMarkdownEditor.vue'
 import {
   formatDue,
   formatDueAbsolute,
+  fromTodoLocalInput,
   isRepeat,
   nextOccurrence,
   repeatLabel,
+  toTodoLocalInput,
   todoTitleFromNote,
   type TodoItem,
   type TodoPriority,
@@ -98,6 +100,18 @@ function patchDue(value: string | null): void {
   emit('patch', { dueAt: value })
 }
 
+/**
+ * 截止时间用系统原生的 datetime-local（UiField 封装的通用时间选择），
+ * 交互（月历、时分、键盘输入）全交给系统，这里只负责 ISO ↔ 本地墙钟的换算。
+ */
+const dueInput = computed(() => toTodoLocalInput(props.item?.dueAt ?? null))
+
+/** 只在值提交（change）时写回：输入中途不完整会返回空串，逐帧写回会把用户选到一半的日期清掉。 */
+function onDueChange(event: Event): void {
+  const value = event.target instanceof HTMLInputElement ? event.target.value : ''
+  patchDue(fromTodoLocalInput(value))
+}
+
 function patchRemind(value: number | string): void {
   emit('patch', { remindBefore: Number(value) })
 }
@@ -176,7 +190,25 @@ function refLabel(ref: TodoRef): string {
 
         <div class="mt-3 grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 text-xs">
           <span class="text-[11px] text-[var(--ec-fg-muted)]">截止</span>
-          <TodoTimePicker :model-value="item.dueAt" @update:model-value="patchDue" />
+          <div class="flex min-w-0 items-center gap-1.5">
+            <UiField
+              class="min-w-0 flex-1"
+              type="datetime-local"
+              step="60"
+              :model-value="dueInput"
+              :title="item.dueAt ? formatDue(item.dueAt) : '无截止'"
+              @change="onDueChange"
+            />
+            <button
+              v-if="item.dueAt"
+              type="button"
+              class="shrink-0 rounded-md px-1.5 py-1 text-[11px] text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-danger)]"
+              title="清除截止时间"
+              @click="patchDue(null)"
+            >
+              清除
+            </button>
+          </div>
 
           <span class="text-[11px] text-[var(--ec-fg-muted)]">提醒</span>
           <div class="w-[160px]">

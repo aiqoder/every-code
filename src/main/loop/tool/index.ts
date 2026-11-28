@@ -14,6 +14,7 @@ export function listToolCatalog(): LoopToolInfo[] {
     name: tool.name,
     description: tool.description,
     source: tool.source,
+    toolVersion: tool.toolVersion,
     packageId: tool.packageId || undefined,
     version: tool.packageId ? packageVersionOf(tool.packageId) : undefined
   }))
@@ -39,12 +40,20 @@ export function builtinToolNames(): string[] {
 export async function runTool(
   name: string,
   args: Record<string, unknown>,
-  meta?: { agentId?: string; workspace?: unknown }
+  meta?: { agentId?: string; workspace?: unknown; toolVersion?: string }
 ): Promise<string> {
   const key = name.trim()
   // 按调用方智能体解析：它目录里的副本优先于能力中心原件与别的包。
   const tool = inspectJsTools((meta?.agentId || '').trim()).tools.find((item) => item.name === key)
   if (!tool) throw new Error(`未知工具: ${name}`)
+  // 服务端按全局工具库里的定义版本调用；本机实现必须同版本，否则宁可报错也不跑错语义。
+  // 旧服务端帧上没有 toolVersion，按兼容处理，不做校验。
+  const want = (meta?.toolVersion || '').trim()
+  if (want && want !== tool.toolVersion) {
+    throw new Error(
+      `工具版本不匹配：服务端调用 ${key}@${want}，本机为 ${key}@${tool.toolVersion}。请升级客户端或服务端工具定义`
+    )
+  }
   return callJsTool(tool, args, {
     workspace: toolWorkspace(meta?.workspace),
     env: {},

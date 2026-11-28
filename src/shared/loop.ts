@@ -1,25 +1,22 @@
-/**
- * 包清单没有写 predefinedTools 时默认可用的内置工具，与服务端
- * agentdef.DefaultPackagePredefinedTools 一致：全部内置编码工具，只排除 write_stdin。
- */
-export const DEFAULT_PREDEFINED_TOOLS = [
-  'read',
-  'write',
-  'edit',
-  'rm',
-  'grep',
-  'find',
-  'shell_exec',
-  'webfetch'
-] as const
-
 /** 与 chengzi-agent-server pkg/clienthub/protocol 对齐的 WebSocket 帧。 */
+
+/**
+ * 工具定义的默认版本。用户/插件工具没有在模块里写 version 时按这个版本注册；
+ * 版本只用于「服务端定义 ↔ 客户端实现」的匹配，不参与排序，不做语义比较。
+ */
+export const DEFAULT_TOOL_VERSION = '1.0.0'
 
 export interface CallMetadata {
   id?: string
   agentId?: string
   name?: string
   description?: string
+  /**
+   * 服务端要调用的工具版本。非空时必须与本机该工具的版本完全一致，
+   * 否则拒绝执行——避免服务端定义已升级、客户端实现还是旧版时静默跑错。
+   */
+  toolVersion?: string
+
   /** 技能目录。只用于 skill_call / skill_runner，不是工具的工作目录。 */
   folder?: string
   /**
@@ -77,6 +74,8 @@ export interface LoopToolInfo {
   name: string
   description: string
   source: LoopToolSource
+  /** 工具定义版本；服务端全局工具库按 name + 这个版本匹配。 */
+  toolVersion: string
   /** source=package 时所属插件 id。 */
   packageId?: string
   /** source=package 时插件版本。 */
@@ -107,6 +106,8 @@ export interface LoopPackageToolParam {
 export interface LoopPackageTool {
   name: string
   description: string
+  /** 工具定义版本；包升级后工具参数变了就应当一起改。 */
+  version: string
   parameters: LoopPackageToolParam[]
 }
 
@@ -124,12 +125,6 @@ export interface LoopPackage {
   source: 'store' | 'local'
   skills: LoopPackageSkill[]
   tools: LoopPackageTool[]
-  /**
-   * 包声明选装的服务端预定义工具名（read/edit 这类）。
-   * 这些工具的实现随软件发布，不属于包，同步时只建立绑定。
-   * undefined 表示 manifest 没声明，交服务端用默认名单。
-   */
-  predefinedTools?: string[]
   /** 包内带 ui/index.html：有自定义配置界面。 */
   hasUi: boolean
   /** 本机已保存过配置值。是否填全由插件界面自己判断。 */
@@ -143,11 +138,19 @@ export interface LoopAgentHome {
   toolNotes: string[]
 }
 
+/** 本机运行环境。同步给服务端，用于系统提示词首行，避免服务端猜平台。 */
+export interface LoopSystemInfo {
+  os: string
+  osVersion: string
+  arch: string
+}
+
 export interface LoopInventory {
   toolsDir: string
   tools: LoopToolInfo[]
   skills: LoopSkillInfo[]
   toolNotes: string[]
+  system: LoopSystemInfo
 }
 
 export const LoopType = {
@@ -174,7 +177,18 @@ export const LoopType = {
 
 /** 本机工具清单上报载荷。与 protocol.ClientInventoryPayload 对齐。 */
 export interface ClientInventoryPayload {
-  tools: { name: string; source?: string; packageId?: string; version?: string }[]
+  tools: {
+    name: string
+    source?: string
+    /** 工具定义版本；服务端全局工具库据此判断本机实现是否与定义对齐。 */
+    toolVersion: string
+    packageId?: string
+    version?: string
+  }[]
+  /** 运行环境；旧客户端不带这三个字段。 */
+  os?: string
+  osVersion?: string
+  arch?: string
 }
 
 /** 服务端下发的隧道请求；body 为 base64 编码。 */

@@ -364,7 +364,7 @@ async function generateMessage(): Promise<void> {
       message.error(context.error || '没有可生成说明的改动')
       return
     }
-    // 智能体在本机安装，本地只记用哪个；没选过时默认找 git-engineer。
+    // 智能体装在本机，本地只记用哪个；没选过时跟随默认智能体。
     const agents = await listAgents().catch(() => [])
     const agentId = resolveCommitAgentId(agents)
     if (!agentId) {

@@ -76,8 +76,8 @@ try {
   assert.equal(scan.notes.length, 0, scan.notes.join(' / '))
   console.log(`PASS inspectJsTools 首轮即返回 ${builtinTools.length} 个内置工具`)
 
-  // 用户目录里的 .js 照旧加载；同名时内置工具优先，用户那份被忽略。
-  const userDir = path.join(temporaryHome, 'tools')
+  // 能力中心总目录里的 .js 照旧加载；同名时内置工具优先，用户那份被忽略。
+  const userDir = path.join(temporaryHome, 'capabilities', 'tools')
   fs.mkdirSync(userDir, { recursive: true })
   fs.writeFileSync(
     path.join(userDir, 'echo.js'),

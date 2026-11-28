@@ -71,6 +71,19 @@ import {
 } from '../shared/git'
 
 const api = {
+  /** 本机登录态（<数据根>/session.json）。密钥只在主进程与渲染层内存里流转。 */
+  session: {
+    read: (): Promise<{ apiBase: string; apiKey: string; legacy: boolean }> =>
+      ipcRenderer.invoke('session:read'),
+    write: (values: {
+      apiBase?: string
+      apiKey?: string
+    }): Promise<{ apiBase: string; apiKey: string }> => ipcRenderer.invoke('session:write', values),
+    clear: (): Promise<{ apiBase: string; apiKey: string }> => ipcRenderer.invoke('session:clear'),
+    /** 本机 clientId，落在 <数据根>/client-id；legacy 是升级前的 localStorage 值。 */
+    clientId: (legacy?: string): Promise<string> =>
+      ipcRenderer.invoke('session:client-id', legacy)
+  },
   loop: {
     dispatch: (message: LoopMessage): Promise<LoopMessage> =>
       ipcRenderer.invoke('loop:dispatch', message),
