@@ -6,6 +6,7 @@ import { buildShellEnv, killPtyTree, resolveShell, taskkillTree } from './shellS
 import { createPaths, type WorkspacePaths } from './paths'
 import { guardShellCommand } from './guard'
 import { readTerminalGroups, type TerminalGroupInfo } from './processSources'
+import { systemPath } from '../../../mcp/env'
 import type {
   ProcessInfo,
   ProcessKillRequest,
@@ -202,8 +203,13 @@ export async function runShellExec(
 
   // 默认走 pty：真终端能跑 isatty 相关命令，进程也带 AI_TAG，方便「进程管理器」面板认领。
   // 原生模块在个别平台加载不到时自动退回管道，别让命令直接跑不了。
+  // 启动前先拿到补齐后的 PATH：GUI 启动的应用只有 launchd 那份，
+  // 命令里的 node / npm / npx 会变成 "command not found"。
+  const shellPath = await systemPath()
   const useTty = loadPty() !== null
-  const session = useTty ? spawnTty(command, cwdAbs, description) : spawnPipe(command, cwdAbs)
+  const session = useTty
+    ? spawnTty(command, cwdAbs, description, shellPath)
+    : spawnPipe(command, cwdAbs, shellPath)
 
   if (useBackground) {
     const bg = registerBackground(session, command, description, cwdAbs, 'explicit', started)
@@ -476,13 +482,19 @@ function startBackgroundCleanup(): void {
   cleanupTimer.unref?.()
 }
 
-/** 管道模式：pty 不可用时的兜底，输出是纯文本。 */
-function spawnPipe(command: string, cwd: string): ShellSession {
+/**
+ * 管道模式：pty 不可用时的兜底，输出是纯文本。
+ *
+ * 这条路径原本直接继承 process.env，等于把 GUI 那份残缺 PATH 带下去，
+ * 又因为是 `sh -c` 不读任何 profile，命令里的 node / npm 必然找不到。
+ * 所以和 tty 路径一样用 buildShellEnv 清掉 Electron 变量，再显式塞入补齐后的 PATH。
+ */
+function spawnPipe(command: string, cwd: string, shellPath: string): ShellSession {
   const tag = newAiTag()
-  const child: ChildProcess = spawnShell(command, cwd, {
-    ...process.env,
-    [AI_TAG_ENV]: tag
-  })
+  const env = buildShellEnv('dumb', false)
+  env.PATH = shellPath
+  env[AI_TAG_ENV] = tag
+  const child: ChildProcess = spawnShell(command, cwd, env)
   const session = newSession(
     cwd,
     false,
@@ -517,13 +529,23 @@ function spawnPipe(command: string, cwd: string): ShellSession {
  * 命令通过 argv 传给 shell，所以不会有命令回显、也没有提示符混进结果；
  * shell 跟着命令一起退出，onExit 给的退出码就是这条命令的真实退出码，
  * 不需要用 sentinel（打印 $?）那套解析。
+ *
+ * `-l` 只会读 .zprofile / .bash_profile，把这些装在 .zshrc / .bashrc 里的
+ * nvm、fnm 用户拿不到；所以父进程还得把补齐后的 PATH 放进环境里，
+ * 让登录 shell 在这份基础上再往下加，而不是从 launchd 的空壳开始。
  */
-function spawnTty(command: string, cwd: string, description: string): ShellSession {
+function spawnTty(
+  command: string,
+  cwd: string,
+  description: string,
+  shellPath: string
+): ShellSession {
   const pty = loadPty()
   if (!pty) throw new Error(ptyFailureReason())
   const shell = resolveShell()
   const tag = newAiTag()
   const env = buildShellEnv('xterm-256color', false)
+  env.PATH = shellPath
   env[AI_TAG_ENV] = tag
   const term: IPty = pty.spawn(shell.file, commandArgs(shell, command), {
     name: 'xterm-256color',
