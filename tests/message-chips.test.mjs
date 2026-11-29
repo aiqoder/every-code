@@ -122,6 +122,22 @@ check('代码块里的路径样式不当胶囊', () => {
   )
 })
 
+check('用户自己敲的围栏代码原样留在气泡里', () => {
+  const raw = ['这段代码报错了', '```js', 'const a = 1', '```'].join('\n')
+  eq(stripFencedCode(raw), raw, '整段文本')
+  const segs = splitMessageSegments(stripFencedCode(raw))
+  eq(
+    segs.map((seg) => seg.kind),
+    ['text'],
+    '分段'
+  )
+})
+
+check('整条消息只有代码块时气泡不为空', () => {
+  const raw = ['```', 'hello', '```'].join('\n')
+  eq(stripFencedCode(raw), raw, '整段文本')
+})
+
 if (failed) {
   console.log(`\n${failed} 项失败`)
   process.exit(1)

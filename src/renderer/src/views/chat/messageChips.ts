@@ -88,8 +88,8 @@ function fencedRanges(text: string): Array<[number, number]> {
 }
 
 /**
- * 去掉所有围栏代码块（``` 包裹的内容），用于用户消息的展示层：
- * 发送时引用头被 inlineContexts 展开成「引用头 + 代码块」，气泡里只保留胶囊，不回显原始代码。
+ * 只摘掉「引用头 + 代码块」里由 inlineContexts 展开出来的代码块，用于用户消息的展示层：
+ * 气泡里保留胶囊、不回显原始代码；用户自己敲的围栏代码（前面没有引用头）原样保留。
  */
 export function stripFencedCode(text: string): string {
   const ranges = fencedRanges(text)
@@ -97,7 +97,12 @@ export function stripFencedCode(text: string): string {
   let out = ''
   let cursor = 0
   for (const [from, to] of ranges) {
-    out += text.slice(cursor, from)
+    const head = out + text.slice(cursor, from)
+    // 只有紧跟在引用头后面的围栏才是 inlineContexts 展开的代码块；
+    // 用户自己敲进来的围栏代码没有引用头，必须原样留在气泡里，否则内容会凭空消失。
+    const trimmedHead = head.replace(/[ \t]*\n+$/, '')
+    if (!REF_HEADER_AT_END.test(trimmedHead)) continue
+    out = head
     cursor = to
     // 展开后的消息是「引用头 + 代码块 + 空行 + 提问」，代码块拿掉后引用头和提问会各占一行。
     // 气泡里要跟输入框一致：引用头后面直接接同一行的文字，所以这里把空行收成一个空格。
@@ -122,7 +127,8 @@ export function stripFencedCode(text: string): string {
  * 气泡文本末尾是否刚好停在一个引用头（代码块前面那一行）。
  * 允许带上「有未保存修改」的尾巴，和 `compileContextBlock` 的输出对齐。
  */
-const REF_HEADER_AT_END = /(?:^|\n)([A-Za-z0-9_@.~\-/]+:\d+(?:-\d+)?)(?:（编辑器内有未保存修改）)?[ \t]*$/
+const REF_HEADER_AT_END =
+  /(?:^|\n)([A-Za-z0-9_@.~\-/]+:\d+(?:-\d+)?)(?:（编辑器内有未保存修改）)?[ \t]*$/
 
 export function splitMessageSegments(text: string, skillNames: string[] = []): MessageSegment[] {
   if (!text) return []
