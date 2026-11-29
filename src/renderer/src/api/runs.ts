@@ -11,17 +11,22 @@ export interface RunFrame extends ChatEvent {
 /**
  * 发起一轮挂在会话上的运行，立即返回 runId。
  * 事件不跟这个请求走，统一由 subscribeRunEvents 订阅接收。
+ *
+ * 重试放在服务端：一轮没有任何产出就中断时，服务端会自己整轮重跑并推
+ * run_retrying，客户端不需要也不应该重发这个写请求——同一会话只允许一轮
+ * 运行，客户端重发只会撞上「会话正在生成」。
  */
 export function startRun(
   conversationId: number,
   body: ChatBody
 ): Promise<{ runId: string; conversationId: number }> {
-  return request.post(`/conversations/${conversationId}/runs`, body)
+  return request.post(`/conversations/${conversationId}/runs`, body, { retry: false })
 }
 
 /** 停止会话当前运行；所有订阅端（包括手机）都会收到 run_stopped。 */
 export function stopRun(conversationId: number): Promise<{ ok: boolean }> {
-  return request.post(`/conversations/${conversationId}/runs/stop`)
+  // 重复停止只会回「当前没有正在进行的运行」，不影响结果，但没必要在客户端重发。
+  return request.post(`/conversations/${conversationId}/runs/stop`, undefined, { retry: false })
 }
 
 export interface RunSubscribeOptions {

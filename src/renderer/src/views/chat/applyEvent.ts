@@ -129,6 +129,7 @@ export function applyChatEvent(items: TimelineItem[], event: ChatEvent): Timelin
       return next
     case 'run_warning':
     case 'llm_retrying':
+    case 'run_retrying':
     case 'subagent_started':
     case 'subagent_finished':
       next.push({ kind: 'note', id: nextId('note'), text: noteText(event), tone: 'info' })
@@ -292,6 +293,14 @@ function noteText(event: ChatEvent): string {
   if (event.type === 'llm_retrying') {
     const attempt = event.data?.attempt
     return event.error || event.text || `模型暂时失败，正在重试${attempt ? `（${attempt}）` : ''}`
+  }
+  // 服务端整轮重试：这一轮没有产出就断了，不需要用户重发原文。
+  // 原始错误写进 data 即可，时间轴上面向用户只给一句人话。
+  if (event.type === 'run_retrying') {
+    const attempt = event.data?.attempt
+    const max = event.data?.max_attempts
+    const count = attempt ? `（第 ${attempt}${max ? `/${max}` : ''} 次重试）` : ''
+    return `本轮没有产出就中断了，服务端正在重新跑${count}`
   }
   if (event.type === 'subagent_started') return `子任务开始：${event.goal || event.text || ''}`
   if (event.type === 'subagent_finished') return `子任务结束：${event.goal || event.text || ''}`

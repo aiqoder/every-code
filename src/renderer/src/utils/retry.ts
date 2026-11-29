@@ -13,6 +13,10 @@ import type { AxiosRequestConfig } from 'axios'
  *
  * 写操作（POST/PUT/PATCH/DELETE）只有 network 与 ratelimit 自动重试一次；
  * timeout / server 不重试，避免服务端已落库又被重复发起一轮。
+ *
+ * 例外：发起一轮对话（POST /conversations/:id/runs）不走这里的重试，
+ * 显式 retry:false。一轮失败的重跑由服务端负责（零产出时整轮重跑并推
+ * run_retrying 事件），客户端重发同一个写请求只会撞上「会话正在生成」。
  */
 
 /** 可自动重试的瞬时故障类别。 */
