@@ -63,6 +63,11 @@ jobs:
         shell: bash
         run: npm run build
 
+      # 各平台目标都往同一个 dist 写，打之前先清空，免得旧产物跟着 upload 到 artifact。
+      - name: Clean output directory
+        shell: bash
+        run: npm run clean
+
       - name: Package macOS
         if: matrix.os == 'macos-latest'
         shell: bash

@@ -147,3 +147,20 @@ ecpkg.onSave(fn)             // 用户点宿主的「保存」时回调 fn
 - **全屏浮层、弹窗、抽屉的根节点，只要可能盖到拖拽区，必须加 `window-no-drag` 工具类**（`-webkit-app-region: no-drag`）。否则界面渲染正常、按钮位置正常，但整层点不动——`UiDialog` 与开发浮窗都按这条处理。
 - 新增遮罩层直接用 `window-no-drag`，不要各自写 scoped 样式；开发版启动后会自动巡视新增的全屏 `fixed` 节点，缺少该类的会在控制台打 `[drag-region]` 警告。
 - 不要把 `window-drag` 铺在大块可交互区域上：拖窗口交给顶部导航条或细条（参考 `ScheduleView` 顶部 `h-1` 拖拽条），交互越多的地方越不该标 drag。
+
+## 打包
+
+安装包都由 `electron-builder` 输出到 `dist/`，配置在 `electron-builder.yml`。
+
+| 命令                   | 产物                                                               |
+| ---------------------- | ------------------------------------------------------------------ |
+| `npm run build:all`    | macOS（dmg + zip，x64 / arm64）与 Windows（nsis setup，x64）一次出 |
+| `npm run build:mac`    | 只出 macOS                                                         |
+| `npm run build:win`    | 只出 Windows                                                       |
+| `npm run build:unpack` | 只解包成 `dist/<platform>-unpacked`，不压缩成安装包                |
+| `npm run clean`        | 手动清空 `dist/`                                                   |
+
+- 每个打包命令都是「编译 → 清空 `dist/` → 打包」。清空放在编译之后：编译失败时上一次的产物还在，不会白清；真正开始打包时目录已经空了，`dist/` 里只有本次产物。
+- 不清理会越积越乱：上一版的 dmg / exe 和这一版混在同一个 `dist/` 里，上传 artifact 或发给别人时容易拿错。
+- 在 macOS 上可以直接交叉打 Windows 包（nsis），不需要 wine，也不用另开 Windows 机器；CI 仍按平台分矩阵跑（见 `.github/workflows/release.yml`）。
+- Linux 目标（AppImage / deb）只在 Linux 上打：`npm run build:linux`。
