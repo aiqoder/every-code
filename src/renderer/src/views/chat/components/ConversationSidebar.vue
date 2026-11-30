@@ -4,10 +4,10 @@ import type { Conversation } from '@/api/conversations'
 import type { SocketStatus } from '@/lib/clientSocket'
 import type { RunRecord, RunStatus } from '@/stores/runStore'
 import { relativeDayLabel } from '@/lib/workspaceLabel'
-import PlusIcon from './icons/PlusIcon.vue'
-import FolderIcon from './icons/FolderIcon.vue'
-import TrashIcon from './icons/TrashIcon.vue'
-import EditIcon from './icons/EditIcon.vue'
+import PlusIcon from '@/components/icons/PlusIcon.vue'
+import FolderIcon from '@/components/icons/FolderIcon.vue'
+import TrashIcon from '@/components/icons/TrashIcon.vue'
+import EditIcon from '@/components/icons/EditIcon.vue'
 
 const props = defineProps<{
   conversations: Conversation[]
@@ -135,7 +135,9 @@ function acknowledge(id: number): void {
             <span
               class="min-w-0 truncate text-sm"
               :class="
-                item.id === activeId ? 'font-medium text-[var(--ec-fg)]' : 'text-[var(--ec-fg-muted)]'
+                item.id === activeId
+                  ? 'font-medium text-[var(--ec-fg)]'
+                  : 'text-[var(--ec-fg-muted)]'
               "
             >
               {{ item.title || '未命名对话' }}

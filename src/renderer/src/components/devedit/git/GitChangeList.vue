@@ -1,5 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import CheckLineIcon from '@/components/icons/CheckLineIcon.vue'
+import ChevronRightLineIcon from '@/components/icons/ChevronRightLineIcon.vue'
+import EyeIcon from '@/components/icons/EyeIcon.vue'
+import EyeOffIcon from '@/components/icons/EyeOffIcon.vue'
+import MinusIcon from '@/components/icons/MinusIcon.vue'
+import PlusLineIcon from '@/components/icons/PlusLineIcon.vue'
+import UndoIcon from '@/components/icons/UndoIcon.vue'
 import type { GitFileStatus } from '@shared/git'
 import FileIcon from '../FileIcon.vue'
 
@@ -337,20 +344,14 @@ function hiddenIsDir(entry: string): boolean {
           :title="row.rel"
           @click="onRowClick(row)"
         >
-          <svg
+          <ChevronRightLineIcon
             v-if="row.dir"
             width="11"
             height="11"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
             class="shrink-0 text-[var(--ec-fg-muted)]"
             :class="expanded.has(row.rel) ? 'rotate-90' : ''"
             @click="toggle(row.rel, $event)"
-          >
-            <path d="M9 6l6 6-6 6" />
-          </svg>
+          />
           <FileIcon :name="row.name" :dir="row.dir" :size="13" class="shrink-0" />
           <span class="min-w-0 flex-1 truncate">{{ row.name }}</span>
           <span v-if="row.file" class="font-mono text-[11px]" :class="kindClass(row.file)">U</span>
@@ -362,16 +363,7 @@ function hiddenIsDir(entry: string): boolean {
             aria-label="标记为已解决"
             @click="stageOne(row.file, $event)"
           >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path d="M20 6L9 17l-5-5" />
-            </svg>
+            <CheckLineIcon width="13" height="13" />
           </button>
         </li>
       </ul>
@@ -400,20 +392,14 @@ function hiddenIsDir(entry: string): boolean {
           :title="row.rel"
           @click="onRowClick(row)"
         >
-          <svg
+          <ChevronRightLineIcon
             v-if="row.dir"
             width="11"
             height="11"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
             class="shrink-0 text-[var(--ec-fg-muted)]"
             :class="expanded.has(row.rel) ? 'rotate-90' : ''"
             @click="toggle(row.rel, $event)"
-          >
-            <path d="M9 6l6 6-6 6" />
-          </svg>
+          />
           <FileIcon :name="row.name" :dir="row.dir" :size="13" class="shrink-0" />
           <span class="min-w-0 flex-1 truncate">{{ row.name }}</span>
           <span v-if="row.file" class="font-mono text-[11px]" :class="kindClass(row.file)">{{
@@ -427,16 +413,7 @@ function hiddenIsDir(entry: string): boolean {
             aria-label="取消暂存"
             @click="unstageRow(row, $event)"
           >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path d="M5 12h14" />
-            </svg>
+            <MinusIcon width="13" height="13" />
           </button>
         </li>
       </ul>
@@ -465,20 +442,14 @@ function hiddenIsDir(entry: string): boolean {
           :title="row.rel"
           @click="onRowClick(row)"
         >
-          <svg
+          <ChevronRightLineIcon
             v-if="row.dir"
             width="11"
             height="11"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
             class="shrink-0 text-[var(--ec-fg-muted)]"
             :class="expanded.has(row.rel) ? 'rotate-90' : ''"
             @click="toggle(row.rel, $event)"
-          >
-            <path d="M9 6l6 6-6 6" />
-          </svg>
+          />
           <span v-else class="w-[11px] shrink-0" />
           <FileIcon :name="row.name" :dir="row.dir" :size="13" class="shrink-0" />
           <span class="min-w-0 flex-1 truncate">{{ row.name }}</span>
@@ -497,16 +468,7 @@ function hiddenIsDir(entry: string): boolean {
               :aria-label="row.dir ? '暂存目录' : '暂存'"
               @click="stageRow(row, $event)"
             >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-              >
-                <path d="M12 5v14M5 12h14" />
-              </svg>
+              <PlusLineIcon width="13" height="13" />
             </button>
             <button
               v-if="row.file && !row.dir"
@@ -516,17 +478,7 @@ function hiddenIsDir(entry: string): boolean {
               aria-label="丢弃改动"
               @click="discardOne(row.file, $event)"
             >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-              >
-                <path d="M9 14L4 9l5-5" />
-                <path d="M4 9h10a6 6 0 016 6v5" />
-              </svg>
+              <UndoIcon width="13" height="13" />
             </button>
             <button
               type="button"
@@ -539,18 +491,7 @@ function hiddenIsDir(entry: string): boolean {
               aria-label="忽略"
               @click="hideRow(row, $event)"
             >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-              >
-                <path d="M3 3l18 18" />
-                <path d="M10.6 6.2A9.9 9.9 0 0112 6c4 0 7.4 2.6 9 6-1.2 2.5-3 4.3-5.3 5.2" />
-                <path d="M6.3 8.1C4.6 9.2 3.3 10.7 3 12c1.6 3.4 5 6 9 6 1.4 0 2.7-.3 3.8-.9" />
-              </svg>
+              <EyeOffIcon width="13" height="13" />
             </button>
           </span>
         </li>
@@ -594,19 +535,7 @@ function hiddenIsDir(entry: string): boolean {
             aria-label="恢复显示"
             @click="emit('unhide', entry)"
           >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path
-                d="M2.5 12c1.6-3.4 5-6 9.5-6s7.9 2.6 9.5 6c-1.6 3.4-5 6-9.5 6S4.1 15.4 2.5 12z"
-              />
-              <circle cx="12" cy="12" r="2.6" />
-            </svg>
+            <EyeIcon width="13" height="13" />
           </button>
         </li>
       </ul>

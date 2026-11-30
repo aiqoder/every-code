@@ -20,7 +20,7 @@
 每个工具只有一个版本字段，不做语义比较、不做区间判断：
 
 - 定义侧：全局工具库条目存 `tool_version`；包/用户工具的定义里写 `version`（缺省 `1.0.0`）。
-- 上报侧：`client_inventory` 的每个工具带 `toolVersion`；包同步与对话清单里的工具定义也带 `version`。
+- 上报侧：`client_inventory` 只上报「服务端要求客户端实现的内置工具名」（`read`/`write`/`edit`/`rm`/`grep`/`find`/`shell_exec`/`bash_output`/`kill_shell`/`write_stdin`/`webfetch`），条目只带 `name`；包同步与对话清单里的工具定义另带 `version`。
 - 调用侧：`tool_call` 帧的 metadata 带 `toolVersion`；客户端只认本机同版本的工具，对不上直接报错，不退化成旧实现。
 - 升级约定：参数或语义变了就升版本；服务端先更新全局库版本，再要求客户端同步升级，错配会在第一次调用时暴露而不是静默跑错。
 

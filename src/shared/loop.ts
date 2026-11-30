@@ -171,24 +171,62 @@ export const LoopType = {
   ping: 'ping',
   pong: 'pong',
   error: 'error',
-  /** 上线后与本机工具变化时上报清单，服务端据此决定暴露哪些客户端执行工具。 */
+  /** 上线后上报「本机实现了哪些客户端执行类工具」，服务端据此决定挂不挂客户端工具。 */
   clientInventory: 'client_inventory'
 } as const
 
+/**
+ * 服务端要求客户端实现的内置工具名。与 chengzi-agent-server
+ * internal/agentdef/coding_tools.go 的 CodingToolNames 一一对应。
+ *
+ * client_inventory 只上报这些：服务端 handler.sanitizeInventory 也只认这些，
+ * 其余名字会被丢弃并打日志。用户/插件的可见性由包同步与能力库负责，不走清单。
+ */
+export const CLIENT_TOOL_NAMES = [
+  'read',
+  'write',
+  'edit',
+  'rm',
+  'grep',
+  'find',
+  'shell_exec',
+  'bash_output',
+  'kill_shell',
+  'write_stdin',
+  'webfetch'
+] as const
+
 /** 本机工具清单上报载荷。与 protocol.ClientInventoryPayload 对齐。 */
 export interface ClientInventoryPayload {
-  tools: {
-    name: string
-    source?: string
-    /** 工具定义版本；服务端全局工具库据此判断本机实现是否与定义对齐。 */
-    toolVersion: string
-    packageId?: string
-    version?: string
-  }[]
+  /**
+   * 本机实现了哪些客户端执行类工具。只带名字：服务的 InventoryTool 虽然
+   * 还声明了 source / packageId / version，但没有任何读取点，多发只是噪音。
+   */
+  tools: { name: string }[]
   /** 运行环境；旧客户端不带这三个字段。 */
   os?: string
   osVersion?: string
   arch?: string
+}
+
+/**
+ * 从本机可用工具名里挑出客户端执行类工具，去重并保持顺序。
+ * 用「服务端定义的名单」做白名单，而不是过滤 source：插件和用户目录里的同名
+ * 文件不会顶掉内置工具（见 jsTool.inspectJsTools 的同名先到先得），按名单判定最准。
+ */
+export function clientToolNamesOf(available: readonly string[]): string[] {
+  const wanted = new Set<string>(CLIENT_TOOL_NAMES)
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of available) {
+    const name = String(item ?? '')
+      .trim()
+      .toLowerCase()
+    if (!name || !wanted.has(name) || seen.has(name)) continue
+    seen.add(name)
+    out.push(name)
+  }
+  return out
 }
 
 /** 服务端下发的隧道请求；body 为 base64 编码。 */

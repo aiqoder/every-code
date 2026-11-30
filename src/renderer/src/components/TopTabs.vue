@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import UserIcon from '@/components/icons/UserIcon.vue'
+import XSmallIcon from '@/components/icons/XSmallIcon.vue'
 import { onClickOutside } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { useAnchoredPop } from '@/components/ui/useAnchoredPop'
@@ -266,14 +268,7 @@ async function checkUpdate(): Promise<void> {
             @keydown="onTabCloseKeydown($event, tab.workspaceId)"
             @click.stop="closeSpace(tab.workspaceId)"
           >
-            <svg viewBox="0 0 16 16" class="h-3 w-3" fill="none" aria-hidden="true">
-              <path
-                d="M4.5 4.5l7 7M11.5 4.5l-7 7"
-                stroke="currentColor"
-                stroke-width="1.4"
-                stroke-linecap="round"
-              />
-            </svg>
+            <XSmallIcon class="h-3 w-3" />
           </button>
         </div>
       </template>
@@ -294,15 +289,7 @@ async function checkUpdate(): Promise<void> {
           v-else
           class="grid h-5 w-5 place-items-center rounded-full border border-[color-mix(in_srgb,var(--ec-fg)_22%,transparent)] text-[var(--ec-fg-muted)]"
         >
-          <svg viewBox="0 0 16 16" class="h-3 w-3" fill="none" aria-hidden="true">
-            <circle cx="8" cy="5.6" r="2.4" stroke="currentColor" stroke-width="1.2" />
-            <path
-              d="M3.4 13c.5-2.2 2.35-3.5 4.6-3.5s4.1 1.3 4.6 3.5"
-              stroke="currentColor"
-              stroke-width="1.2"
-              stroke-linecap="round"
-            />
-          </svg>
+          <UserIcon class="h-3 w-3" />
         </span>
         <span class="hidden min-w-0 truncate text-xs text-[var(--ec-fg-muted)] sm:inline">
           {{ session.loggedIn ? accountLabel : '登录' }}

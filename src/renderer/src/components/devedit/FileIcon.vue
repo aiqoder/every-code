@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import FileGlyph from '@/components/icons/file/FileGlyph.vue'
+import FolderGlyph from '@/components/icons/file/FolderGlyph.vue'
 
 /**
  * 文件树里的小图标。
@@ -142,24 +144,7 @@ const badgeStyle = computed(() => {
     :style="{ width: `${iconSize}px`, height: `${iconSize}px` }"
   >
     <!-- 目录 -->
-    <svg
-      v-if="dir"
-      :width="iconSize"
-      :height="iconSize"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="#d9a441"
-      stroke-width="1.7"
-      aria-hidden="true"
-    >
-      <path v-if="open" d="M3 8a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2H5l-2 6V8z" />
-      <path v-else d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-      <path
-        v-if="open"
-        d="M3.5 14h17l-1.8 5.2a2 2 0 0 1-1.9 1.3H5.2a2 2 0 0 1-1.9-1.4z"
-        stroke="#b8863b"
-      />
-    </svg>
+    <FolderGlyph v-if="dir" :width="iconSize" :height="iconSize" />
 
     <!-- 文件类型角标 -->
     <span
@@ -171,20 +156,7 @@ const badgeStyle = computed(() => {
     >
 
     <!-- 未知类型：通用文档 -->
-    <svg
-      v-else
-      :width="iconSize"
-      :height="iconSize"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.7"
-      class="opacity-45"
-      aria-hidden="true"
-    >
-      <path d="M6 2h8l4 4v16H6z" />
-      <path d="M14 2v4h4" />
-    </svg>
+    <FileGlyph v-else :width="iconSize" :height="iconSize" class="opacity-45" />
   </span>
 </template>
 

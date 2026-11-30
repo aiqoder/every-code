@@ -1,20 +1,23 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
-import { onClickOutside } from '@vueuse/core';
-import { repeatOptions, type ScheduleRepeat, type ScheduleRule } from '@shared/schedule';
-import { useAnchoredPop } from '@/components/ui/useAnchoredPop';
+import { computed, nextTick, ref, watch } from 'vue'
+import CheckMarkIcon from '@/components/icons/CheckMarkIcon.vue'
+import ChevronDownIcon from '@/components/icons/ChevronDownIcon.vue'
+import ChevronRightStepIcon from '@/components/icons/ChevronRightStepIcon.vue'
+import { onClickOutside } from '@vueuse/core'
+import { repeatOptions, type ScheduleRepeat, type ScheduleRule } from '@shared/schedule'
+import { useAnchoredPop } from '@/components/ui/useAnchoredPop'
 
 const props = defineProps<{
-  repeat: ScheduleRepeat;
-  weekdays: number[];
-  monthDays: number[];
-  month: number;
-  day: number;
-}>();
+  repeat: ScheduleRepeat
+  weekdays: number[]
+  monthDays: number[]
+  month: number
+  day: number
+}>()
 
 const emit = defineEmits<{
-  patch: [value: Partial<ScheduleRule>];
-}>();
+  patch: [value: Partial<ScheduleRule>]
+}>()
 
 const weekdayItems = [
   { value: 1, label: '周一' },
@@ -24,194 +27,194 @@ const weekdayItems = [
   { value: 5, label: '周五' },
   { value: 6, label: '周六' },
   { value: 7, label: '周日' }
-];
+]
 
-const childBranches = new Set<ScheduleRepeat>(['weekly', 'biweekly', 'monthly', 'yearly']);
+const childBranches = new Set<ScheduleRepeat>(['weekly', 'biweekly', 'monthly', 'yearly'])
 
-const open = ref(false);
+const open = ref(false)
 const panel = ref<Extract<ScheduleRepeat, 'weekly' | 'biweekly' | 'monthly' | 'yearly'> | null>(
   null
-);
-const triggerRef = ref<HTMLElement | null>(null);
-const popRef = ref<HTMLElement | null>(null);
-const monthListRef = ref<HTMLElement | null>(null);
-const monthWheelRef = ref<HTMLElement | null>(null);
-const dayWheelRef = ref<HTMLElement | null>(null);
+)
+const triggerRef = ref<HTMLElement | null>(null)
+const popRef = ref<HTMLElement | null>(null)
+const monthListRef = ref<HTMLElement | null>(null)
+const monthWheelRef = ref<HTMLElement | null>(null)
+const dayWheelRef = ref<HTMLElement | null>(null)
 const { style: popStyle, prepare } = useAnchoredPop(open, triggerRef, popRef, () => false, {
   maxHeight: 420,
   maxWidth: 480
-});
+})
 
 onClickOutside(
   triggerRef,
   () => {
-    open.value = false;
+    open.value = false
   },
   { ignore: [popRef] }
-);
+)
 
-const summary = computed(() => repeatSummary());
+const summary = computed(() => repeatSummary())
 const yearDays = computed(() =>
   Array.from({ length: daysInMonth(props.month) }, (_, index) => index + 1)
-);
-const monthNumbers = Array.from({ length: 12 }, (_, index) => index + 1);
+)
+const monthNumbers = Array.from({ length: 12 }, (_, index) => index + 1)
 
 watch(open, (value) => {
-  if (!value) panel.value = null;
-});
+  if (!value) panel.value = null
+})
 
 watch(panel, async (value) => {
-  await nextTick();
+  await nextTick()
   if (value === 'yearly') {
-    const max = daysInMonth(props.month);
-    if (props.day > max) emit('patch', { day: max });
-    await nextTick();
-    revealYear();
+    const max = daysInMonth(props.month)
+    if (props.day > max) emit('patch', { day: max })
+    await nextTick()
+    revealYear()
   }
-  if (value === 'monthly') revealMonth();
-});
+  if (value === 'monthly') revealMonth()
+})
 
 watch(
   () => [props.month, props.day] as const,
   async () => {
-    if (!open.value || panel.value !== 'yearly') return;
-    await nextTick();
-    revealYear();
+    if (!open.value || panel.value !== 'yearly') return
+    await nextTick()
+    revealYear()
   }
-);
+)
 
 function toggle(): void {
   if (open.value) {
-    open.value = false;
-    return;
+    open.value = false
+    return
   }
-  panel.value = null;
-  prepare();
-  open.value = true;
+  panel.value = null
+  prepare()
+  open.value = true
 }
 
 function hasChildren(value: ScheduleRepeat): boolean {
-  return childBranches.has(value);
+  return childBranches.has(value)
 }
 
 function choose(value: ScheduleRepeat): void {
   if (value !== 'weekly' && value !== 'biweekly' && value !== 'monthly' && value !== 'yearly') {
-    if (props.repeat !== value) emit('patch', { repeat: value });
-    open.value = false;
-    return;
+    if (props.repeat !== value) emit('patch', { repeat: value })
+    open.value = false
+    return
   }
   if (props.repeat !== value) {
     if (value === 'weekly' || value === 'biweekly') {
-      emit('patch', { repeat: value, weekdays: [todayWeekday()] });
+      emit('patch', { repeat: value, weekdays: [todayWeekday()] })
     } else if (value === 'monthly') {
-      emit('patch', { repeat: value, monthDays: [todayMonthDay()] });
+      emit('patch', { repeat: value, monthDays: [todayMonthDay()] })
     } else {
-      const now = new Date();
-      emit('patch', { repeat: 'yearly', month: now.getMonth() + 1, day: now.getDate() });
+      const now = new Date()
+      emit('patch', { repeat: 'yearly', month: now.getMonth() + 1, day: now.getDate() })
     }
   }
-  panel.value = value;
+  panel.value = value
 }
 
 function toggleWeekday(day: number): void {
-  const current = normalize(props.weekdays, 1, 7);
+  const current = normalize(props.weekdays, 1, 7)
   const next = current.includes(day)
     ? current.filter((item) => item !== day)
-    : [...current, day].sort((a, b) => a - b);
-  if (next.length === 0) return;
-  emit('patch', { weekdays: next });
+    : [...current, day].sort((a, b) => a - b)
+  if (next.length === 0) return
+  emit('patch', { weekdays: next })
 }
 
 function toggleMonthDay(day: number): void {
-  const current = normalize(props.monthDays, 1, 31);
+  const current = normalize(props.monthDays, 1, 31)
   const next = current.includes(day)
     ? current.filter((item) => item !== day)
-    : [...current, day].sort((a, b) => a - b);
-  if (next.length === 0) return;
-  emit('patch', { monthDays: next });
+    : [...current, day].sort((a, b) => a - b)
+  if (next.length === 0) return
+  emit('patch', { monthDays: next })
 }
 
 function selectYearMonth(month: number): void {
-  emit('patch', { month, day: Math.min(props.day, daysInMonth(month)) });
+  emit('patch', { month, day: Math.min(props.day, daysInMonth(month)) })
 }
 
 function selectYearDay(day: number): void {
-  emit('patch', { day });
+  emit('patch', { day })
 }
 
 function weekdayOn(day: number): boolean {
-  return props.weekdays.includes(day);
+  return props.weekdays.includes(day)
 }
 
 function monthDayOn(day: number): boolean {
-  return props.monthDays.includes(day);
+  return props.monthDays.includes(day)
 }
 
 function revealMonth(): void {
-  const list = monthListRef.value;
-  const item = list?.querySelector<HTMLElement>('[data-selected="true"]');
-  if (!list || !item) return;
-  const next = item.offsetTop - list.clientHeight / 2 + item.offsetHeight / 2;
-  list.scrollTop = Math.max(0, next);
+  const list = monthListRef.value
+  const item = list?.querySelector<HTMLElement>('[data-selected="true"]')
+  if (!list || !item) return
+  const next = item.offsetTop - list.clientHeight / 2 + item.offsetHeight / 2
+  list.scrollTop = Math.max(0, next)
 }
 
 function revealYear(): void {
-  revealCenter(monthWheelRef.value, props.month);
-  revealCenter(dayWheelRef.value, Math.min(props.day, daysInMonth(props.month)));
+  revealCenter(monthWheelRef.value, props.month)
+  revealCenter(dayWheelRef.value, Math.min(props.day, daysInMonth(props.month)))
 }
 
 function revealCenter(container: HTMLElement | null, value: number): void {
-  if (!container) return;
-  const item = container.querySelector<HTMLElement>(`[data-value="${value}"]`);
-  if (!item) return;
-  const next = item.offsetTop - container.clientHeight / 2 + item.offsetHeight / 2;
-  container.scrollTop = Math.max(0, next);
+  if (!container) return
+  const item = container.querySelector<HTMLElement>(`[data-value="${value}"]`)
+  if (!item) return
+  const next = item.offsetTop - container.clientHeight / 2 + item.offsetHeight / 2
+  container.scrollTop = Math.max(0, next)
 }
 
 function repeatSummary(): string {
-  if (props.repeat === 'interval') return '间隔';
-  if (props.repeat === 'once') return '单次';
-  if (props.repeat === 'daily') return '每天';
+  if (props.repeat === 'interval') return '间隔'
+  if (props.repeat === 'once') return '单次'
+  if (props.repeat === 'daily') return '每天'
   if (props.repeat === 'weekly' || props.repeat === 'biweekly') {
-    const days = normalize(props.weekdays, 1, 7);
-    const prefix = props.repeat === 'weekly' ? '每周' : '每双周';
-    if (days.length === 0) return prefix;
-    if (sameDays(days, [1, 2, 3, 4, 5, 6, 7])) return props.repeat === 'weekly' ? '每天' : prefix;
+    const days = normalize(props.weekdays, 1, 7)
+    const prefix = props.repeat === 'weekly' ? '每周' : '每双周'
+    if (days.length === 0) return prefix
+    if (sameDays(days, [1, 2, 3, 4, 5, 6, 7])) return props.repeat === 'weekly' ? '每天' : prefix
     if (sameDays(days, [1, 2, 3, 4, 5]))
-      return props.repeat === 'weekly' ? '工作日' : `${prefix} 工作日`;
-    if (sameDays(days, [6, 7])) return props.repeat === 'weekly' ? '周末' : `${prefix} 周末`;
-    const named = days.map((day) => weekdayItems[day - 1]?.label).filter(Boolean);
-    return `${prefix} ${named.join('、')}`;
+      return props.repeat === 'weekly' ? '工作日' : `${prefix} 工作日`
+    if (sameDays(days, [6, 7])) return props.repeat === 'weekly' ? '周末' : `${prefix} 周末`
+    const named = days.map((day) => weekdayItems[day - 1]?.label).filter(Boolean)
+    return `${prefix} ${named.join('、')}`
   }
   if (props.repeat === 'monthly') {
-    const days = normalize(props.monthDays, 1, 31);
-    if (days.length === 0) return '每月';
-    if (days.length === 31) return '每天';
-    return `每月 ${days.map((day) => `${day}日`).join('、')}`;
+    const days = normalize(props.monthDays, 1, 31)
+    if (days.length === 0) return '每月'
+    if (days.length === 31) return '每天'
+    return `每月 ${days.map((day) => `${day}日`).join('、')}`
   }
-  return `每年 ${props.month}月${props.day}日`;
+  return `每年 ${props.month}月${props.day}日`
 }
 
 function sameDays(days: number[], expected: number[]): boolean {
-  return days.length === expected.length && expected.every((day) => days.includes(day));
+  return days.length === expected.length && expected.every((day) => days.includes(day))
 }
 
 function normalize(days: number[], min: number, max: number): number[] {
-  return [...new Set(days.filter((day) => day >= min && day <= max))].sort((a, b) => a - b);
+  return [...new Set(days.filter((day) => day >= min && day <= max))].sort((a, b) => a - b)
 }
 
 function todayWeekday(): number {
-  const day = new Date().getDay();
-  return day === 0 ? 7 : day;
+  const day = new Date().getDay()
+  return day === 0 ? 7 : day
 }
 
 function todayMonthDay(): number {
-  return new Date().getDate();
+  return new Date().getDate()
 }
 
 function daysInMonth(month: number): number {
-  const safe = Math.min(12, Math.max(1, month));
-  return new Date(new Date().getFullYear(), safe, 0).getDate();
+  const safe = Math.min(12, Math.max(1, month))
+  return new Date(new Date().getFullYear(), safe, 0).getDate()
 }
 </script>
 
@@ -226,16 +229,7 @@ function daysInMonth(month: number): number {
       @click="toggle"
     >
       <span class="label">{{ summary }}</span>
-      <svg class="chevron" viewBox="0 0 16 16" aria-hidden="true">
-        <path
-          d="M4 6.5 8 10.5 12 6.5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
+      <ChevronDownIcon class="chevron" />
     </button>
     <Teleport to="body">
       <div v-if="open" ref="popRef" class="pop" :style="popStyle">
@@ -255,36 +249,8 @@ function daysInMonth(month: number): number {
                 @click="choose(option.value)"
               >
                 <span class="opt-label">{{ option.label }}</span>
-                <svg
-                  v-if="hasChildren(option.value)"
-                  class="arrow"
-                  viewBox="0 0 16 16"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M6 4 10 8 6 12"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.6"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-                <svg
-                  v-else-if="option.value === repeat"
-                  class="check"
-                  viewBox="0 0 16 16"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M3.5 8.5 6.5 11.5 12.5 4.5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.6"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
+                <ChevronRightStepIcon v-if="hasChildren(option.value)" class="arrow" />
+                <CheckMarkIcon v-else-if="option.value === repeat" class="check" />
               </button>
             </li>
           </ul>
@@ -307,21 +273,7 @@ function daysInMonth(month: number): number {
                   @click="toggleWeekday(item.value)"
                 >
                   <span class="opt-label">{{ item.label }}</span>
-                  <svg
-                    v-if="weekdayOn(item.value)"
-                    class="check"
-                    viewBox="0 0 16 16"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M3.5 8.5 6.5 11.5 12.5 4.5"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.6"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
+                  <CheckMarkIcon v-if="weekdayOn(item.value)" class="check" />
                 </button>
               </li>
             </ul>
@@ -344,21 +296,7 @@ function daysInMonth(month: number): number {
                   @click="toggleMonthDay(dayNumber)"
                 >
                   <span class="opt-label">{{ dayNumber }}日</span>
-                  <svg
-                    v-if="monthDayOn(dayNumber)"
-                    class="check"
-                    viewBox="0 0 16 16"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M3.5 8.5 6.5 11.5 12.5 4.5"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.6"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
+                  <CheckMarkIcon v-if="monthDayOn(dayNumber)" class="check" />
                 </button>
               </li>
             </ul>

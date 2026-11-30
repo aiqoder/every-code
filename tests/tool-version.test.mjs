@@ -6,7 +6,8 @@
  * 规则：
  * 1. 每个工具只有一个版本字段：内置工具写在注册表里，用户/插件工具写在 .js 的 version 上，
  *    缺省按 1.0.0 注册；
- * 2. 本机工具清单（client_inventory / 设置页目录）带上这个版本，供服务端全局工具库比对；
+ * 2. 设置页的工具目录（listToolCatalog）带上这个版本，供设置页展示；
+ *    注意 client_inventory 不再上报版本，见 tests/client-inventory.test.mjs；
  * 3. 服务端调用时随帧下发 toolVersion，本机没有同版本实现就拒绝执行，不静默跑旧实现；
  * 4. 旧服务端不带版本时保持兼容，照常执行。
  */

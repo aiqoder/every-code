@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import AlertCircleIcon from '@/components/icons/AlertCircleIcon.vue'
+import XIcon from '@/components/icons/XIcon.vue'
 
 /**
  * 发送失败浮窗：压在输入框上方，带复制与反馈。
@@ -67,18 +69,7 @@ async function copy(): Promise<void> {
     >
       <div class="flex items-start gap-2">
         <span class="mt-[2px] shrink-0 text-[var(--ec-danger)]">
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 8v5M12 16.2v.1" stroke-linecap="round" />
-          </svg>
+          <AlertCircleIcon width="14" height="14" />
         </span>
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -103,17 +94,7 @@ async function copy(): Promise<void> {
           aria-label="关闭"
           @click="emit('close')"
         >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.6"
-            aria-hidden="true"
-          >
-            <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" stroke-linecap="round" />
-          </svg>
+          <XIcon width="12" height="12" />
         </button>
       </div>
       <div class="flex items-center justify-end gap-2">

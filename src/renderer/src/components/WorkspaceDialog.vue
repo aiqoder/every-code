@@ -5,7 +5,7 @@ import UiButton from '@/components/ui/UiButton.vue'
 import UiField from '@/components/ui/UiField.vue'
 import { useMessage } from '@/components/ui/feedback'
 import { folderLabel } from '@/lib/workspaceLabel'
-import FolderIcon from '@/views/chat/components/icons/FolderIcon.vue'
+import FolderIcon from '@/components/icons/FolderIcon.vue'
 
 const props = withDefaults(
   defineProps<{

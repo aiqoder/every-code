@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import GitBranchNewIcon from '@/components/icons/GitBranchNewIcon.vue'
+import GitCheckoutIcon from '@/components/icons/GitCheckoutIcon.vue'
+import PencilIcon from '@/components/icons/PencilIcon.vue'
+import PlusLineIcon from '@/components/icons/PlusLineIcon.vue'
+import TrashLineWideIcon from '@/components/icons/TrashLineWideIcon.vue'
 import type { GitBranch, GitWorktree } from '@shared/git'
 
 /**
@@ -173,16 +178,7 @@ function finishRename(): void {
         :disabled="busy"
         @click="openCreate()"
       >
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-        >
-          <path d="M12 5v14M5 12h14" />
-        </svg>
+        <PlusLineIcon width="12" height="12" />
         新建分支
       </button>
     </div>
@@ -251,19 +247,7 @@ function finishRename(): void {
               aria-label="基于此分支新建"
               @click="openCreate(branch.name)"
             >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-              >
-                <circle cx="6" cy="5" r="2.5" />
-                <circle cx="6" cy="19" r="2.5" />
-                <circle cx="18" cy="9" r="2.5" />
-                <path d="M6 7.5v9M18 11.5v1a4 4 0 01-4 4H8.5" />
-              </svg>
+              <GitBranchNewIcon width="13" height="13" />
             </button>
             <button
               v-if="!worktree.main && worktree.exists !== false"
@@ -286,19 +270,7 @@ function finishRename(): void {
               aria-label="基于此分支新建"
               @click="openCreate(branch.name)"
             >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-              >
-                <circle cx="6" cy="5" r="2.5" />
-                <circle cx="6" cy="19" r="2.5" />
-                <circle cx="18" cy="9" r="2.5" />
-                <path d="M6 7.5v9M18 11.5v1a4 4 0 01-4 4H8.5" />
-              </svg>
+              <GitBranchNewIcon width="13" height="13" />
             </button>
             <button
               type="button"
@@ -307,17 +279,7 @@ function finishRename(): void {
               aria-label="重命名分支"
               @click="startRename(branch)"
             >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-              >
-                <path d="M12 20h9" />
-                <path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z" />
-              </svg>
+              <PencilIcon width="13" height="13" />
             </button>
             <button
               v-if="!branch.current"
@@ -327,16 +289,7 @@ function finishRename(): void {
               aria-label="删除分支"
               @click="emit('delete', branch.name)"
             >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-              >
-                <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
-              </svg>
+              <TrashLineWideIcon width="13" height="13" />
             </button>
           </span>
         </li>
@@ -404,16 +357,7 @@ function finishRename(): void {
               aria-label="检出为本地分支"
               @click="openCreate(branch.name, branch.name.replace(/^.*\//, ''))"
             >
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-              >
-                <path d="M12 3v12M7 10l5 5 5-5M4 21h16" />
-              </svg>
+              <GitCheckoutIcon width="13" height="13" />
             </button>
           </span>
         </li>

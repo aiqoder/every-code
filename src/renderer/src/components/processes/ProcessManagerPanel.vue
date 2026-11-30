@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import ChevronMiniIcon from '@/components/icons/ChevronMiniIcon.vue'
+import TerminalIcon from '@/components/icons/TerminalIcon.vue'
+import XLineIcon from '@/components/icons/XLineIcon.vue'
 import type { ProcessInfo, ProcessNode, ProcessTree, ProcessOrigin } from '@shared/processManager'
 
 /**
@@ -204,16 +207,7 @@ function rowTitle(node: ProcessNode): string {
         title="关闭（Esc）"
         @click="emit('close')"
       >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-        >
-          <path d="M18 6L6 18M6 6l12 12" />
-        </svg>
+        <XLineIcon width="13" height="13" />
       </button>
     </div>
 
@@ -248,17 +242,7 @@ function rowTitle(node: ProcessNode): string {
         v-else-if="rows.length === 0 && !error"
         class="flex h-full flex-col items-center justify-center gap-2 text-xs text-[var(--ec-fg-muted)]"
       >
-        <svg
-          width="28"
-          height="28"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-        >
-          <rect x="3" y="4" width="18" height="16" rx="3" />
-          <path d="M7 9l2.5 2.5L7 14M12 15h4" />
-        </svg>
+        <TerminalIcon width="28" height="28" />
         <span>还没有启动任何进程</span>
         <span class="opacity-70">跑个命令或启动服务后，重新打开这里就能看到</span>
       </div>
@@ -278,18 +262,12 @@ function rowTitle(node: ProcessNode): string {
             :aria-label="isCollapsed(row.node) ? '展开' : '折叠'"
             @click="toggle(row.node)"
           >
-            <svg
+            <ChevronMiniIcon
               width="9"
               height="9"
-              viewBox="0 0 12 12"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
               class="transition-transform"
               :class="isCollapsed(row.node) ? '-rotate-90' : ''"
-            >
-              <path d="M2 4l4 4 4-4" />
-            </svg>
+            />
           </button>
           <span
             class="min-w-0 flex-1 truncate text-xs"

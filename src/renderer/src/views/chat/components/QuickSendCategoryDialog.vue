@@ -3,9 +3,9 @@ import { computed, nextTick, ref, watch } from 'vue'
 import UiDialog from '@/components/ui/UiDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiField from '@/components/ui/UiField.vue'
-import EditIcon from './icons/EditIcon.vue'
-import TrashIcon from './icons/TrashIcon.vue'
-import PlusIcon from './icons/PlusIcon.vue'
+import EditIcon from '@/components/icons/EditIcon.vue'
+import TrashIcon from '@/components/icons/TrashIcon.vue'
+import PlusIcon from '@/components/icons/PlusIcon.vue'
 import {
   DEFAULT_QUICK_SEND_CATEGORY_ID,
   QUICK_SEND_CATEGORY_NAME_MAX,

@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import FileDocIcon from '@/components/icons/FileDocIcon.vue'
 import type { EditorLineRef } from '@shared/editor'
 import type { QuestionAnswerPayload, TimelineItem, ToolTimelineItem } from '../types'
 import AskQuestionCard from './AskQuestionCard.vue'
 import ChatInput from './ChatInput.vue'
 import SkillSlashMenu from './SkillSlashMenu.vue'
-import ChevronIcon from './ChevronIcon.vue'
+import ChevronIcon from '@/components/icons/ChevronIcon.vue'
 import MarkdownBody from './MarkdownBody.vue'
 import ReasoningBlock from './ReasoningBlock.vue'
 import TaskCard from './TaskCard.vue'
 import TodoWriterCard from './TodoWriterCard.vue'
-import CopyIcon from './icons/CopyIcon.vue'
-import EditIcon from './icons/EditIcon.vue'
+import CopyIcon from '@/components/icons/CopyIcon.vue'
+import EditIcon from '@/components/icons/EditIcon.vue'
 import {
   refLabel,
   splitMessageSegments,
@@ -507,10 +508,7 @@ function loadEarlier(): void {
                     v-else
                     class="flex items-center gap-2 px-2.5 py-2 text-xs text-[var(--ec-fg)]"
                   >
-                    <svg viewBox="0 0 16 16" class="h-4 w-4 shrink-0 text-[var(--ec-fg-muted)]" fill="none" aria-hidden="true">
-                      <path d="M3.5 2h6L12.5 5.6V14h-9V2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-                      <path d="M9.2 2.2v3.6h3.4" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-                    </svg>
+                    <FileDocIcon class="h-4 w-4 shrink-0 text-[var(--ec-fg-muted)]" />
                     <span class="max-w-48 truncate">{{ att.fileName }}</span>
                   </span>
                 </a>

@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import MessageIcon from '@/components/icons/MessageIcon.vue'
+import SearchIcon from '@/components/icons/SearchIcon.vue'
+import SlidersIcon from '@/components/icons/SlidersIcon.vue'
+import XSmallIcon from '@/components/icons/XSmallIcon.vue'
 import { useMessage } from '@/components/ui/feedback'
 import QuickSendItemDialog from './QuickSendItemDialog.vue'
 import QuickSendCategoryDialog from './QuickSendCategoryDialog.vue'
-import PlusIcon from './icons/PlusIcon.vue'
-import EditIcon from './icons/EditIcon.vue'
-import TrashIcon from './icons/TrashIcon.vue'
+import PlusIcon from '@/components/icons/PlusIcon.vue'
+import EditIcon from '@/components/icons/EditIcon.vue'
+import TrashIcon from '@/components/icons/TrashIcon.vue'
 import {
   DEFAULT_QUICK_SEND_CATEGORY_ID,
   createQuickSendId,
@@ -201,36 +205,16 @@ onBeforeUnmount(() => {
           aria-label="管理分类"
           @click="categoryDialogShow = true"
         >
-          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"
-              stroke="currentColor"
-              stroke-width="1.4"
-              stroke-linecap="round"
-            />
-            <circle cx="6" cy="4.5" r="1.5" stroke="currentColor" stroke-width="1.2" />
-            <circle cx="10" cy="8" r="1.5" stroke="currentColor" stroke-width="1.2" />
-            <circle cx="7" cy="11.5" r="1.5" stroke="currentColor" stroke-width="1.2" />
-          </svg>
+          <SlidersIcon />
         </button>
         <button type="button" title="关闭（Esc）" aria-label="关闭" @click="emit('close')">
-          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="m4.5 4.5 7 7M11.5 4.5l-7 7"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linecap="round"
-            />
-          </svg>
+          <XSmallIcon :stroke-width="1.5" />
         </button>
       </div>
     </header>
 
     <div class="qp-search">
-      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <circle cx="7" cy="7" r="4.3" stroke="currentColor" stroke-width="1.3" />
-        <path d="m10.2 10.2 3 3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-      </svg>
+      <SearchIcon />
       <input
         ref="searchRef"
         v-model="query"
@@ -246,14 +230,7 @@ onBeforeUnmount(() => {
         title="清空搜索"
         @click="clearSearch"
       >
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path
-            d="m4.5 4.5 7 7M11.5 4.5l-7 7"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-          />
-        </svg>
+        <XSmallIcon :stroke-width="1.5" />
       </button>
     </div>
 
@@ -346,14 +323,7 @@ onBeforeUnmount(() => {
 
           <div v-else class="qp-empty">
             <span class="qp-empty-icon" aria-hidden="true">
-              <svg viewBox="0 0 20 20" fill="none">
-                <path
-                  d="M4 5.5h12v8H9.2L6 16.2v-2.7H4v-8Z"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  stroke-linejoin="round"
-                />
-              </svg>
+              <MessageIcon />
             </span>
             <p>{{ emptyCopy.title }}</p>
             <small>{{ emptyCopy.hint }}</small>

@@ -2,8 +2,8 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { routeWorkspaceId } from '@/api/workspaces'
-import ChatIcon from '@/views/chat/components/icons/ChatIcon.vue'
-import ClockIcon from '@/views/chat/components/icons/ClockIcon.vue'
+import ChatIcon from '@/components/icons/ChatIcon.vue'
+import ClockIcon from '@/components/icons/ClockIcon.vue'
 
 /**
  * 空间内的图标导航：只负责对话和任务的切换，与目录栏并列显示。

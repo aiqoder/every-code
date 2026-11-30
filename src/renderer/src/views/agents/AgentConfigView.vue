@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import ChevronLeftThinIcon from '@/components/icons/ChevronLeftThinIcon.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from '@/components/ui/feedback'
 import UiAvatar from '@/components/ui/UiAvatar.vue'
@@ -307,14 +308,7 @@ onBeforeUnmount(() => {
         aria-label="返回能力中心"
         @click="router.push('/agents')"
       >
-        <svg viewBox="0 0 16 16" class="h-4 w-4" fill="none" aria-hidden="true">
-          <path
-            d="M9.6 3.2 4.8 8l4.8 4.8"
-            stroke="currentColor"
-            stroke-width="1.4"
-            stroke-linecap="round"
-          />
-        </svg>
+        <ChevronLeftThinIcon class="h-4 w-4" />
       </button>
       <UiAvatar v-if="pkg" :name="pkg.name" :image="pkg.avatar" :size="34" />
       <div class="min-w-0 flex-1">

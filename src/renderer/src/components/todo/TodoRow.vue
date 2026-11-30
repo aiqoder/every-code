@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import CheckIcon from '@/components/icons/CheckIcon.vue'
+import RepeatIcon from '@/components/icons/RepeatIcon.vue'
+import TrashLineIcon from '@/components/icons/TrashLineIcon.vue'
 import {
   formatDue,
   formatDueAbsolute,
@@ -51,17 +54,7 @@ const lead = computed(() => todoTitleFromNote(props.item.note))
       :title="item.done ? '标记为未完成' : '标记完成'"
       @click.stop="emit('toggle', item)"
     >
-      <svg
-        v-if="item.done"
-        width="10"
-        height="10"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="3"
-      >
-        <path d="M5 12l4.5 4.5L19 7" />
-      </svg>
+      <CheckIcon v-if="item.done" width="10" height="10" />
     </button>
 
     <div class="min-w-0 flex-1">
@@ -86,17 +79,7 @@ const lead = computed(() => todoTitleFromNote(props.item.note))
           {{ dueText }}
         </span>
         <span v-if="repeatText" class="flex items-center gap-0.5 text-[var(--ec-fg-muted)]">
-          <svg
-            width="9"
-            height="9"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.5"
-          >
-            <path d="M4 9a8 8 0 0 1 14-4M20 15a8 8 0 0 1-14 4" />
-            <path d="M18 3v4h-4M6 21v-4h4" />
-          </svg>
+          <RepeatIcon width="9" height="9" />
           {{ repeatText }}
         </span>
         <span v-if="item.sentAt" class="text-[var(--ec-fg-muted)]">已带入对话</span>
@@ -121,16 +104,7 @@ const lead = computed(() => todoTitleFromNote(props.item.note))
         title="删除待办"
         @click.stop="emit('remove', item)"
       >
-        <svg
-          width="11"
-          height="11"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-        >
-          <path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14" />
-        </svg>
+        <TrashLineIcon width="11" height="11" />
       </button>
     </div>
   </div>

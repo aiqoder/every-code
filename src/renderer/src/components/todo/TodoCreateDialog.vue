@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import XLineIcon from '@/components/icons/XLineIcon.vue'
 import UiSelect from '@/components/ui/UiSelect.vue'
 import UiField from '@/components/ui/UiField.vue'
 import TodoRepeatPicker from './TodoRepeatPicker.vue'
@@ -141,16 +142,7 @@ watch(
           title="关闭（Esc）"
           @click="close"
         >
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-          >
-            <path d="M18 6L6 18M6 6l12 12" />
-          </svg>
+          <XLineIcon width="13" height="13" />
         </button>
       </header>
 

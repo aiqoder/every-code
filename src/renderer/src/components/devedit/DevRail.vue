@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import CheckSquareIcon from '@/components/icons/CheckSquareIcon.vue'
+import CodeIcon from '@/components/icons/CodeIcon.vue'
+import GitBranchIcon from '@/components/icons/GitBranchIcon.vue'
+import TerminalIcon from '@/components/icons/TerminalIcon.vue'
 
 /**
  * 浮窗最左侧的竖向图标导航：代码 / Git / 待办。
@@ -45,55 +49,10 @@ const items = [
       :aria-current="view === item.key ? 'page' : undefined"
       @click="emit('update:view', item.key)"
     >
-      <svg
-        v-if="item.key === 'editor'"
-        width="15"
-        height="15"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-      >
-        <path d="M8 6l-6 6 6 6M16 6l6 6-6 6" />
-      </svg>
-      <svg
-        v-else-if="item.key === 'git'"
-        width="15"
-        height="15"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-      >
-        <circle cx="6" cy="6" r="3" />
-        <circle cx="6" cy="18" r="3" />
-        <circle cx="18" cy="9" r="3" />
-        <path d="M6 9v6M18 12a6 6 0 0 1-6 6H9" />
-      </svg>
-      <svg
-        v-else-if="item.key === 'todo'"
-        width="15"
-        height="15"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-      >
-        <rect x="4" y="4" width="16" height="16" rx="3" />
-        <path d="M8.5 12.5l2.5 2.5 4.5-5" />
-      </svg>
-      <svg
-        v-else
-        width="15"
-        height="15"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-      >
-        <rect x="3" y="4" width="18" height="16" rx="3" />
-        <path d="M7 9l2.5 2.5L7 14M12 15h4" />
-      </svg>
+      <CodeIcon v-if="item.key === 'editor'" width="15" height="15" />
+      <GitBranchIcon v-else-if="item.key === 'git'" width="15" height="15" />
+      <CheckSquareIcon v-else-if="item.key === 'todo'" width="15" height="15" />
+      <TerminalIcon v-else width="15" height="15" />
       <span
         v-if="item.key === 'todo' && badgeText"
         class="absolute -right-1 -top-1 min-w-[16px] rounded-full bg-[var(--ec-danger)] px-1 py-[1px] text-center text-[10px] font-semibold leading-none text-white"

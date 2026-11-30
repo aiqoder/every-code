@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
+import RepeatIcon from '@/components/icons/RepeatIcon.vue'
 import { onClickOutside } from '@vueuse/core'
 import { useAnchoredPop } from '@/components/ui/useAnchoredPop'
 import {
@@ -117,18 +118,7 @@ function setMonthDay(event: Event): void {
       title="设置重复规则"
       @click="openPop"
     >
-      <svg
-        width="12"
-        height="12"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        class="shrink-0 text-[var(--ec-fg-muted)]"
-      >
-        <path d="M4 9a8 8 0 0 1 14-4M20 15a8 8 0 0 1-14 4" />
-        <path d="M18 3v4h-4M6 21v-4h4" />
-      </svg>
+      <RepeatIcon width="12" height="12" class="shrink-0 text-[var(--ec-fg-muted)]" />
       <span class="min-w-0 flex-1 truncate text-left">{{ label }}</span>
       <span class="shrink-0 text-[var(--ec-fg-muted)]">▾</span>
     </button>

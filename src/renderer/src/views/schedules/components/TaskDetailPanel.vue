@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import UiSwitch from '@/components/ui/UiSwitch.vue'
-import EditIcon from '@/views/chat/components/icons/EditIcon.vue'
-import PlayIcon from '@/views/chat/components/icons/PlayIcon.vue'
-import TrashIcon from '@/views/chat/components/icons/TrashIcon.vue'
+import EditIcon from '@/components/icons/EditIcon.vue'
+import PlayIcon from '@/components/icons/PlayIcon.vue'
+import TrashIcon from '@/components/icons/TrashIcon.vue'
 import {
   describeRule,
   formatDateTime,

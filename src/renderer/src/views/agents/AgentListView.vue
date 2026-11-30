@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import DownloadIcon from '@/components/icons/DownloadIcon.vue'
+import ShopIcon from '@/components/icons/ShopIcon.vue'
+import SyncIcon from '@/components/icons/SyncIcon.vue'
+import TrashTaperedIcon from '@/components/icons/TrashTaperedIcon.vue'
+import UploadIcon from '@/components/icons/UploadIcon.vue'
 import { useRouter } from 'vue-router'
 import { useDialog, useMessage } from '@/components/ui/feedback'
 import UiAvatar from '@/components/ui/UiAvatar.vue'
@@ -298,20 +303,7 @@ onMounted(() => {
         class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[color-mix(in_srgb,var(--ec-accent)_40%,transparent)] bg-[color-mix(in_srgb,var(--ec-accent)_14%,transparent)] px-2.5 text-xs text-[var(--ec-accent)] hover:brightness-110"
         @click="storeOpen = true"
       >
-        <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
-          <path
-            d="M2.6 5.4h10.8l-.8 8.2h-9.2l-.8-8.2Z"
-            stroke="currentColor"
-            stroke-width="1.2"
-            stroke-linejoin="round"
-          />
-          <path
-            d="M5.4 5.4V4a2.6 2.6 0 0 1 5.2 0v1.4"
-            stroke="currentColor"
-            stroke-width="1.2"
-            stroke-linecap="round"
-          />
-        </svg>
+        <ShopIcon class="h-3.5 w-3.5" />
         智能体商店
       </button>
       <button
@@ -408,21 +400,7 @@ onMounted(() => {
               aria-label="更新智能体"
               @click="openNotes(pkg, true)"
             >
-              <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
-                <path
-                  d="M8 3v7.2M5.1 7.4 8 10.2l2.9-2.8"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-                <path
-                  d="M3.2 11.6v1.2a.8.8 0 0 0 .8.8h8a.8.8 0 0 0 .8-.8v-1.2"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  stroke-linecap="round"
-                />
-              </svg>
+              <DownloadIcon class="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
@@ -459,21 +437,7 @@ onMounted(() => {
               aria-label="上报到服务器"
               @click="publishPackage(pkg)"
             >
-              <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
-                <path
-                  d="M13.5 8a5.5 5.5 0 0 1-9.4 3.9M2.5 8a5.5 5.5 0 0 1 9.4-3.9"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  stroke-linecap="round"
-                />
-                <path
-                  d="M13.6 3.2v3.1H10.5M2.4 12.8V9.7h3.1"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
+              <SyncIcon class="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
@@ -483,21 +447,7 @@ onMounted(() => {
               aria-label="打包输出"
               @click="exportPackage(pkg)"
             >
-              <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
-                <path
-                  d="M8 10.4V3.3M5.2 6.1 8 3.3l2.8 2.8"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-                <path
-                  d="M3.1 9.7v2.3a.9.9 0 0 0 .9.9h8a.9.9 0 0 0 .9-.9v-2.3"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  stroke-linecap="round"
-                />
-              </svg>
+              <UploadIcon class="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
@@ -507,15 +457,7 @@ onMounted(() => {
               aria-label="卸载智能体"
               @click="uninstall(pkg)"
             >
-              <svg viewBox="0 0 16 16" class="h-3.5 w-3.5" fill="none" aria-hidden="true">
-                <path
-                  d="M3.5 4.5h9M6.5 4.5V3.2h3V4.5M4.5 4.5l.6 8.2h5.8l.6-8.2"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
+              <TrashTaperedIcon class="h-3.5 w-3.5" />
             </button>
           </div>
         </article>

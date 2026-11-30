@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import ArrowRightIcon from '@/components/icons/ArrowRightIcon.vue'
+import CheckSquareIcon from '@/components/icons/CheckSquareIcon.vue'
 import UiSelect from '@/components/ui/UiSelect.vue'
 import UiField from '@/components/ui/UiField.vue'
 import TodoRepeatPicker from './TodoRepeatPicker.vue'
@@ -133,18 +135,7 @@ function refLabel(ref: TodoRef): string {
       v-if="!item"
       class="flex flex-1 flex-col items-center justify-center gap-2 px-8 text-center"
     >
-      <svg
-        width="30"
-        height="30"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.5"
-        class="text-[var(--ec-fg-muted)]"
-      >
-        <rect x="4" y="4" width="16" height="16" rx="3" />
-        <path d="M8.5 12.5l2.5 2.5 4.5-5" />
-      </svg>
+      <CheckSquareIcon width="30" height="30" class="text-[var(--ec-fg-muted)]" />
       <p class="text-sm text-[var(--ec-fg-muted)]">选中左侧一条待办，在这里改详情</p>
     </div>
 
@@ -163,16 +154,7 @@ function refLabel(ref: TodoRef): string {
           title="把待办带进对话输入框（⌘↵）"
           @click="emit('fill', item)"
         >
-          <svg
-            width="11"
-            height="11"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-          >
-            <path d="M5 12h13M12 5l7 7-7 7" />
-          </svg>
+          <ArrowRightIcon width="11" height="11" />
           去处理
         </button>
       </div>

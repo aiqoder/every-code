@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import ArrowUpIcon from '@/components/icons/ArrowUpIcon.vue'
+import BoltIcon from '@/components/icons/BoltIcon.vue'
+import FileDocIcon from '@/components/icons/FileDocIcon.vue'
+import PaperclipIcon from '@/components/icons/PaperclipIcon.vue'
+import XWideIcon from '@/components/icons/XWideIcon.vue'
 import { onClickOutside } from '@vueuse/core'
 import UiSelect from '@/components/ui/UiSelect.vue'
 import { useMessage } from '@/components/ui/feedback'
@@ -347,20 +352,7 @@ defineExpose({ insertText, focus })
               v-else
               class="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-[color-mix(in_srgb,var(--ec-accent)_12%,transparent)] text-[var(--ec-accent)]"
             >
-              <svg viewBox="0 0 16 16" class="h-7 w-7" fill="none" aria-hidden="true">
-                <path
-                  d="M3.5 2h6L12.5 5.6V14h-9V2Z"
-                  stroke="currentColor"
-                  stroke-width="1.3"
-                  stroke-linejoin="round"
-                />
-                <path
-                  d="M9.2 2.2v3.6h3.4"
-                  stroke="currentColor"
-                  stroke-width="1.3"
-                  stroke-linejoin="round"
-                />
-              </svg>
+              <FileDocIcon class="h-7 w-7" />
             </span>
             <span class="min-w-0 flex-1">
               <span class="block truncate text-xs leading-4 text-[var(--ec-fg)]">{{
@@ -377,14 +369,7 @@ defineExpose({ insertText, focus })
               :title="`移除 ${item.fileName}`"
               @click="removeAttachment(index)"
             >
-              <svg viewBox="0 0 16 16" class="h-2.5 w-2.5" fill="none" aria-hidden="true">
-                <path
-                  d="m4 4 8 8M12 4 4 12"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                />
-              </svg>
+              <XWideIcon class="h-2.5 w-2.5" />
             </button>
           </div>
         </div>
@@ -439,15 +424,7 @@ defineExpose({ insertText, focus })
             title="添加图片或文件（也可直接粘贴、拖进来）"
             @click="pickAttachments"
           >
-            <svg viewBox="0 0 16 16" class="h-[18px] w-[18px]" fill="none" aria-hidden="true">
-              <path
-                d="M10.6 7.2 6.4 11.4a2.5 2.5 0 0 1-3.5-3.5l5-5a1.8 1.8 0 0 1 2.5 2.5l-5 5a.9.9 0 0 1-1.3-1.3l4.3-4.3"
-                stroke="currentColor"
-                stroke-width="1.3"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <PaperclipIcon class="h-[18px] w-[18px]" />
           </button>
           <button
             ref="quickBtnRef"
@@ -463,14 +440,7 @@ defineExpose({ insertText, focus })
             title="快捷发送"
             @click="quickOpen = !quickOpen"
           >
-            <svg viewBox="0 0 16 16" class="h-[17px] w-[17px]" fill="none" aria-hidden="true">
-              <path
-                d="M8.6 1.8 4 9.1h3.3L7.2 14.2l4.7-7.4H8.6l0-5Z"
-                stroke="currentColor"
-                stroke-width="1.3"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <BoltIcon class="h-[17px] w-[17px]" />
           </button>
           <span class="flex-1" />
           <div class="min-w-0 max-w-48 shrink">
@@ -527,15 +497,7 @@ defineExpose({ insertText, focus })
             "
             :disabled="!canSend"
           >
-            <svg viewBox="0 0 16 16" class="h-4 w-4" fill="none" aria-hidden="true">
-              <path
-                d="M8 12.5V3.5M8 3.5 4.5 7M8 3.5 11.5 7"
-                stroke="currentColor"
-                stroke-width="1.6"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <ArrowUpIcon class="h-4 w-4" />
           </button>
         </div>
       </div>

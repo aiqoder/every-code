@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch, type CSSProperties } from 'vue'
+import TerminalPromptIcon from '@/components/icons/TerminalPromptIcon.vue'
+import XLineSlashIcon from '@/components/icons/XLineSlashIcon.vue'
 import { onClickOutside } from '@vueuse/core'
 import TerminalPanel from './TerminalPanel.vue'
 import type { TerminalSessionInfo } from '../../../../shared/terminal'
@@ -367,18 +369,7 @@ onBeforeUnmount(unbind)
         @pointerdown="onDragStart"
         @dblclick="resetPos"
       >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          class="text-[var(--ec-fg-muted)]"
-        >
-          <rect x="3" y="4" width="18" height="16" rx="3" />
-          <path d="M7 9l3 3-3 3M13 15h4" />
-        </svg>
+        <TerminalPromptIcon width="14" height="14" class="text-[var(--ec-fg-muted)]" />
         <span class="text-xs font-semibold text-[var(--ec-fg)]">终端</span>
         <span class="min-w-0 flex-1 truncate text-[11px] text-[var(--ec-fg-muted)]" :title="cwd">
           {{ cwdText }}
@@ -415,16 +406,7 @@ onBeforeUnmount(unbind)
           aria-label="收起终端"
           @click="close"
         >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-          >
-            <path d="M6 6l12 12M18 6l-12 12" />
-          </svg>
+          <XLineSlashIcon width="12" height="12" />
         </button>
       </header>
 

@@ -2,6 +2,7 @@ import { readApiBase, readApiKey } from '@/lib/sessionConfig'
 import { syncMcpAll } from '@/lib/mcpSync'
 import {
   LoopType,
+  clientToolNamesOf,
   type ClientInventoryPayload,
   type HTTPProxyRequestPayload,
   type LoopMessage
@@ -103,23 +104,20 @@ export function openClientSocket(
 }
 
 /**
- * 上报本机工具清单。失败不影响连接：服务端没收到清单时按「在线即可用」处理，
- * 与旧客户端行为一致。
+ * 上报本机实现了哪些客户端执行类工具。服务端只用名字决定「预定义客户端工具能不能挂载」，
+ * 依赖 / 插件的工具另有通道，不进清单。失败不影响连接：服务端没收到清单时按
+ * 「在线即可用」处理，与旧客户端行为一致。
  */
 async function reportInventory(ws: WebSocket): Promise<void> {
   const api = window.api?.loop
   if (!api?.listInventory) return
   try {
     const inventory = await api.listInventory()
+    const tools = clientToolNamesOf((inventory.tools ?? []).map((tool) => tool.name))
+    // 一个客户端工具都没有时也要发：空清单表示「本机确实没有」，服务端据此隐藏全部
+    // 客户端工具；不发则服务端按旧客户端的「在线即可用」处理，反而会挂上不存在的工具。
     const payload: ClientInventoryPayload = {
-      tools: (inventory.tools ?? []).map((tool) => ({
-        name: tool.name,
-        source: tool.source,
-        // 工具定义版本：服务端全局工具库据此判断本机实现是否与定义对齐。
-        toolVersion: tool.toolVersion,
-        packageId: tool.packageId,
-        version: tool.version
-      })),
+      tools: tools.map((name) => ({ name })),
       // 运行环境随清单一起同步；服务端用它写系统提示词首行。
       os: inventory.system?.os,
       osVersion: inventory.system?.osVersion,

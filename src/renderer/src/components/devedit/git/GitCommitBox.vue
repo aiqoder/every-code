@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import SparklesIcon from '@/components/icons/SparklesIcon.vue'
+import SpinnerIcon from '@/components/icons/SpinnerIcon.vue'
 
 /**
  * 提交框：单个输入框，首行即标题，空行后可写正文（与 git 原始格式一致）。
@@ -111,30 +113,8 @@ defineExpose({
         :aria-label="'生成提交说明'"
         @click="requestGenerate"
       >
-        <svg
-          v-if="generating"
-          viewBox="0 0 24 24"
-          class="h-3.5 w-3.5 animate-spin"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-        >
-          <path d="M12 3a9 9 0 0 1 9 9" stroke-linecap="round" />
-        </svg>
-        <svg
-          v-else
-          viewBox="0 0 24 24"
-          class="h-3.5 w-3.5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-        >
-          <path
-            d="M11 3.5l1.7 4.8 4.8 1.7-4.8 1.7L11 16.5l-1.7-4.8L4.5 10l4.8-1.7z"
-            stroke-linejoin="round"
-          />
-          <path d="M18 14.5l.9 2.6 2.6.9-2.6.9-.9 2.6-2.6-.9z" stroke-linejoin="round" />
-        </svg>
+        <SpinnerIcon v-if="generating" class="h-3.5 w-3.5 animate-spin" />
+        <SparklesIcon v-else class="h-3.5 w-3.5" />
       </button>
     </div>
     <div class="flex items-center gap-3 text-[11px] text-[var(--ec-fg-muted)]">

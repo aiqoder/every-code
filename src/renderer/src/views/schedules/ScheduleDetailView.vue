@@ -29,7 +29,7 @@ import {
 } from '@shared/schedule'
 import ScheduleEditor from './components/ScheduleEditor.vue'
 import RunDetailDialog from './components/RunDetailDialog.vue'
-import TrashIcon from '@/views/chat/components/icons/TrashIcon.vue'
+import TrashIcon from '@/components/icons/TrashIcon.vue'
 import { loadTaskCatalog } from './catalog'
 import { beginScheduledRun, onScheduleChanged, stopScheduledTask } from './runner'
 import { scopeRuns, scopeTasks } from './scope'

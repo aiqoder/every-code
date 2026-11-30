@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import ChevronDownIcon from '@/components/icons/ChevronDownIcon.vue'
 import { onClickOutside } from '@vueuse/core'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiField from '@/components/ui/UiField.vue'
@@ -61,7 +62,10 @@ function onSubmit(): void {
 <template>
   <form class="w-full max-w-sm" @submit.prevent="onSubmit">
     <p class="text-xs tracking-[0.22em] text-[var(--ec-accent)] uppercase">Every Buddy</p>
-    <h1 id="login-dialog-title" class="mt-3 text-2xl font-semibold tracking-tight text-[var(--ec-fg)]">
+    <h1
+      id="login-dialog-title"
+      class="mt-3 text-2xl font-semibold tracking-tight text-[var(--ec-fg)]"
+    >
       密钥
     </h1>
     <p class="mt-2 text-sm leading-6 text-[var(--ec-fg-muted)]">
@@ -90,16 +94,7 @@ function onSubmit(): void {
           @mousedown.prevent
           @click="toggleHistory"
         >
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path
-              d="M4 6.5 8 10.5 12 6.5"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
+          <ChevronDownIcon />
         </button>
         <ul v-if="historyOpen" class="address-menu" role="listbox">
           <li v-for="item in history" :key="item">
@@ -120,13 +115,7 @@ function onSubmit(): void {
     </label>
     <label class="mt-4 block text-sm text-[var(--ec-fg)]">
       密钥
-      <UiField
-        v-model="apiKey"
-        class="mt-2"
-        type="password"
-        autocomplete="off"
-        required
-      />
+      <UiField v-model="apiKey" class="mt-2" type="password" autocomplete="off" required />
     </label>
     <p v-if="props.error" class="mt-4 text-sm text-[var(--ec-danger)]">{{ props.error }}</p>
     <UiButton

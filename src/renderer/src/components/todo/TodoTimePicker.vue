@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import CalendarGridIcon from '@/components/icons/CalendarGridIcon.vue'
+import ChevronLeftLineIcon from '@/components/icons/ChevronLeftLineIcon.vue'
+import ChevronRightLineIcon from '@/components/icons/ChevronRightLineIcon.vue'
 import { onClickOutside } from '@vueuse/core'
 import { useAnchoredPop } from '@/components/ui/useAnchoredPop'
 import { formatDue } from '@shared/todo'
@@ -195,18 +198,7 @@ function clearDue(): void {
       :title="modelValue ? '修改截止时间' : '设置截止时间'"
       @click="openPop"
     >
-      <svg
-        width="12"
-        height="12"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        class="shrink-0 text-[var(--ec-fg-muted)]"
-      >
-        <rect x="3" y="5" width="18" height="16" rx="3" />
-        <path d="M8 3v4M16 3v4M3 11h18" />
-      </svg>
+      <CalendarGridIcon width="12" height="12" class="shrink-0 text-[var(--ec-fg-muted)]" />
       <span class="min-w-0 flex-1 truncate text-left">{{ label }}</span>
       <span v-if="modelValue" class="shrink-0 text-[var(--ec-fg-muted)]">▾</span>
     </button>
@@ -225,16 +217,7 @@ function clearDue(): void {
             title="上个月"
             @click="shiftMonth(-1)"
           >
-            <svg
-              width="11"
-              height="11"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path d="M15 6l-6 6 6 6" />
-            </svg>
+            <ChevronLeftLineIcon width="11" height="11" />
           </button>
           <span class="text-[11px] font-medium text-[var(--ec-fg)]">{{ monthLabel }}</span>
           <button
@@ -243,16 +226,7 @@ function clearDue(): void {
             title="下个月"
             @click="shiftMonth(1)"
           >
-            <svg
-              width="11"
-              height="11"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path d="M9 6l6 6-6 6" />
-            </svg>
+            <ChevronRightLineIcon width="11" height="11" />
           </button>
         </div>
 

@@ -14,7 +14,7 @@ import {
   type WorkspaceIconKey
 } from '@/lib/workspaceIcon'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import FolderIcon from '@/views/chat/components/icons/FolderIcon.vue'
+import FolderIcon from '@/components/icons/FolderIcon.vue'
 
 const NAME_MAX = 80
 const DESCRIPTION_MAX = 1000

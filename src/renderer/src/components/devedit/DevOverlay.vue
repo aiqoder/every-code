@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import ArrowLeftIcon from '@/components/icons/ArrowLeftIcon.vue'
+import FolderLineIcon from '@/components/icons/FolderLineIcon.vue'
+import SearchLineIcon from '@/components/icons/SearchLineIcon.vue'
+import XLineIcon from '@/components/icons/XLineIcon.vue'
 import type { EditorContextBlock, EditorOpenTarget } from '@shared/editor'
 import type { TodoRef } from '@shared/todo'
 import CodeEditorPanel from './CodeEditorPanel.vue'
@@ -190,16 +194,7 @@ defineExpose({
           class="flex h-12 shrink-0 items-center gap-2 border-b border-[var(--ec-border)] px-4"
         >
           <span class="flex min-w-0 max-w-[42%] items-center gap-2 text-sm font-semibold">
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="var(--ec-attention)"
-              stroke-width="2"
-            >
-              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-            </svg>
+            <FolderLineIcon width="16" height="16" />
             <span class="truncate">{{ dirLabel }}</span>
           </span>
           <span
@@ -262,18 +257,7 @@ defineExpose({
                 title="点击搜索文件或文件夹内容"
                 @click="openSearch()"
               >
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  class="shrink-0"
-                >
-                  <circle cx="11" cy="11" r="7" />
-                  <path d="M20 20l-3.5-3.5" />
-                </svg>
+                <SearchLineIcon width="12" height="12" class="shrink-0" />
                 <span class="min-w-0 flex-1 truncate text-left">搜索文件名…</span>
                 <kbd
                   class="shrink-0 rounded border border-[var(--ec-border)] px-1 py-0.5 text-[10px] text-[var(--ec-fg-muted)]"
@@ -293,16 +277,7 @@ defineExpose({
             title="关闭浮窗，回到对话"
             @click="close"
           >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path d="M19 12H5M12 19l-7-7 7-7" />
-            </svg>
+            <ArrowLeftIcon width="14" height="14" />
             返回对话
           </button>
           <button
@@ -311,16 +286,7 @@ defineExpose({
             title="关闭（Esc）"
             @click="close"
           >
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path d="M18 6L6 18M6 6l12 12" />
-            </svg>
+            <XLineIcon width="15" height="15" />
           </button>
         </header>
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router'
-import SettingsIcon from '@/views/chat/components/icons/SettingsIcon.vue'
+import SettingsIcon from '@/components/icons/SettingsIcon.vue'
 
 const route = useRoute()
 const router = useRouter()

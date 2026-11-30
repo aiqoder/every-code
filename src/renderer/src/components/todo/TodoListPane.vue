@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import ChevronRightLineIcon from '@/components/icons/ChevronRightLineIcon.vue'
+import PlusLineIcon from '@/components/icons/PlusLineIcon.vue'
 import TodoRow from './TodoRow.vue'
 import type { TodoGroup, TodoItem } from '@shared/todo'
 
@@ -53,16 +55,7 @@ const openCount = computed(() =>
         class="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-[var(--ec-accent)] px-2.5 text-xs font-medium text-[var(--ec-on-accent)] hover:brightness-110"
         @click="emit('add')"
       >
-        <svg
-          width="11"
-          height="11"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.5"
-        >
-          <path d="M12 5v14M5 12h14" />
-        </svg>
+        <PlusLineIcon width="11" height="11" />
         新建待办
       </button>
     </div>
@@ -96,18 +89,12 @@ const openCount = computed(() =>
         :aria-expanded="completedOpen"
         @click="completedOpen = !completedOpen"
       >
-        <svg
+        <ChevronRightLineIcon
           width="10"
           height="10"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
           class="transition-transform"
           :class="completedOpen ? 'rotate-90' : ''"
-        >
-          <path d="M9 6l6 6-6 6" />
-        </svg>
+        />
         已完成 {{ completedGroup.items.length }}
       </button>
       <section v-if="completedOpen && completedGroup" class="mt-1" aria-label="已完成">

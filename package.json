@@ -1,6 +1,6 @@
 {
   "name": "desktop",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "description": "Every Buddy 桌面端（Electron + Vue 3）",
   "main": "./out/main/index.js",
   "author": "aiqoder",

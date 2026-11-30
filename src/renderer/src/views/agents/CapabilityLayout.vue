@@ -2,10 +2,10 @@
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from '@/components/ui/feedback'
-import AgentIcon from '@/views/chat/components/icons/AgentIcon.vue'
-import PlusIcon from '@/views/chat/components/icons/PlusIcon.vue'
-import FolderIcon from '@/views/chat/components/icons/FolderIcon.vue'
-import RefreshIcon from '@/views/chat/components/icons/RefreshIcon.vue'
+import AgentIcon from '@/components/icons/AgentIcon.vue'
+import PlusIcon from '@/components/icons/PlusIcon.vue'
+import FolderIcon from '@/components/icons/FolderIcon.vue'
+import RefreshIcon from '@/components/icons/RefreshIcon.vue'
 import InstallPackagePanel from './components/InstallPackagePanel.vue'
 
 /**

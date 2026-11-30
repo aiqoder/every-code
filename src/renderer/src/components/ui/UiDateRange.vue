@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import CalendarIcon from '@/components/icons/CalendarIcon.vue'
+import ChevronLeftIcon from '@/components/icons/ChevronLeftIcon.vue'
+import ChevronRightThinIcon from '@/components/icons/ChevronRightThinIcon.vue'
+import XIcon from '@/components/icons/XIcon.vue'
 import { onClickOutside } from '@vueuse/core'
 import { useAnchoredPop } from './useAnchoredPop'
 
@@ -30,13 +34,9 @@ const viewYear = ref(new Date().getFullYear())
 const viewMonth = ref(new Date().getMonth())
 const triggerRef = ref<HTMLElement | null>(null)
 const popRef = ref<HTMLElement | null>(null)
-const { style: popStyle, prepare } = useAnchoredPop(
-  open,
-  triggerRef,
-  popRef,
-  () => true,
-  { maxHeight: 420 }
-)
+const { style: popStyle, prepare } = useAnchoredPop(open, triggerRef, popRef, () => true, {
+  maxHeight: 420
+})
 
 onClickOutside(
   triggerRef,
@@ -196,29 +196,13 @@ function formatYmd(date: Date): string {
       @click="toggle"
     >
       <span class="parts">
-        <span class="part" :class="{ placeholder: !fieldStart }">{{ fieldStart || '开始日期' }}</span>
+        <span class="part" :class="{ placeholder: !fieldStart }">{{
+          fieldStart || '开始日期'
+        }}</span>
         <span class="sep">至</span>
         <span class="part" :class="{ placeholder: !fieldEnd }">{{ fieldEnd || '结束日期' }}</span>
       </span>
-      <svg class="cal" viewBox="0 0 16 16" aria-hidden="true">
-        <rect
-          x="2.25"
-          y="3.25"
-          width="11.5"
-          height="10.5"
-          rx="1.5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-        />
-        <path
-          d="M2.25 6.5h11.5M5.5 2v2.5M10.5 2v2.5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-          stroke-linecap="round"
-        />
-      </svg>
+      <CalendarIcon class="cal" />
     </button>
     <button
       v-if="filled && !disabled"
@@ -228,15 +212,7 @@ function formatYmd(date: Date): string {
       title="清除已选的起止日期"
       @click="clear"
     >
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path
-          d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-        />
-      </svg>
+      <XIcon />
     </button>
     <Teleport to="body">
       <div
@@ -256,16 +232,7 @@ function formatYmd(date: Date): string {
             title="上个月"
             @click="shiftMonth(-1)"
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path
-                d="M10 3.5 5.5 8 10 12.5"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.6"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <ChevronLeftIcon />
           </button>
           <div class="title">{{ viewYear }}年{{ viewMonth + 1 }}月</div>
           <button
@@ -275,16 +242,7 @@ function formatYmd(date: Date): string {
             title="下个月"
             @click="shiftMonth(1)"
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path
-                d="M6 3.5 10.5 8 6 12.5"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.6"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <ChevronRightThinIcon />
           </button>
         </div>
         <div class="weekdays" aria-hidden="true">

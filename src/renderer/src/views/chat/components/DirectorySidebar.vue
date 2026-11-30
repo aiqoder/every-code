@@ -2,10 +2,10 @@
 import { computed, ref } from 'vue'
 import type { Conversation } from '@/api/conversations'
 import { folderLabel } from '@/lib/workspaceLabel'
-import FolderIcon from './icons/FolderIcon.vue'
-import FolderPlusIcon from './icons/FolderPlusIcon.vue'
-import EditIcon from './icons/EditIcon.vue'
-import TrashIcon from './icons/TrashIcon.vue'
+import FolderIcon from '@/components/icons/FolderIcon.vue'
+import FolderPlusIcon from '@/components/icons/FolderPlusIcon.vue'
+import EditIcon from '@/components/icons/EditIcon.vue'
+import TrashIcon from '@/components/icons/TrashIcon.vue'
 
 const props = defineProps<{
   /** 当前空间内的会话，用于统计每个目录的会话数 */

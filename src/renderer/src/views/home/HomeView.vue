@@ -9,8 +9,8 @@ import { useDialog, useMessage } from '@/components/ui/feedback'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabsStore'
-import FolderIcon from '@/views/chat/components/icons/FolderIcon.vue'
-import PlusIcon from '@/views/chat/components/icons/PlusIcon.vue'
+import FolderIcon from '@/components/icons/FolderIcon.vue'
+import PlusIcon from '@/components/icons/PlusIcon.vue'
 
 const router = useRouter()
 const session = useSessionStore()

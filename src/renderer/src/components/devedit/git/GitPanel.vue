@@ -1,5 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import ChevronsUpIcon from '@/components/icons/ChevronsUpIcon.vue'
+import CloudDownloadIcon from '@/components/icons/CloudDownloadIcon.vue'
+import DownloadLineIcon from '@/components/icons/DownloadLineIcon.vue'
+import GitRepoIcon from '@/components/icons/GitRepoIcon.vue'
+import RefreshCwIcon from '@/components/icons/RefreshCwIcon.vue'
+import UploadLineIcon from '@/components/icons/UploadLineIcon.vue'
 import type {
   GitBranchListResult,
   GitCommit,
@@ -368,7 +374,9 @@ async function generateMessage(): Promise<void> {
     const agents = await listAgents().catch(() => [])
     const agentId = resolveCommitAgentId(agents)
     if (!agentId) {
-      message.error('还没有可用的提交说明智能体，请先在能力中心安装智能体，再到「设置 - 通用」里选择')
+      message.error(
+        '还没有可用的提交说明智能体，请先在能力中心安装智能体，再到「设置 - 通用」里选择'
+      )
       return
     }
     // 智能体的提示词在本机包里，服务端没有，生成时要一起带过去。
@@ -713,20 +721,7 @@ defineExpose({
   <div class="flex min-h-0 flex-1 flex-col bg-[var(--ec-canvas)] text-[var(--ec-fg)]">
     <!-- 仓库头：分支、领先落后、同步动作 -->
     <div class="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--ec-border)] px-3">
-      <svg
-        width="14"
-        height="14"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.6"
-        class="text-[var(--ec-accent)]"
-      >
-        <circle cx="4" cy="3" r="1.6" />
-        <circle cx="4" cy="13" r="1.6" />
-        <circle cx="12" cy="6" r="1.6" />
-        <path d="M4 4.6V11.4M12 7.6v1.4c0 1.6-1.3 2.6-3 2.6H5.6" />
-      </svg>
+      <GitRepoIcon width="14" height="14" class="text-[var(--ec-accent)]" />
       <span class="max-w-[40%] truncate text-xs font-medium">
         {{
           repo?.isRepo ? repo.branch || (repo.detached ? 'detached' : '未命名分支') : '非 Git 仓库'
@@ -747,17 +742,7 @@ defineExpose({
         aria-label="刷新 Git 信息"
         @click="manualRefresh"
       >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          :class="refreshing ? 'animate-spin' : ''"
-        >
-          <path d="M21 12a9 9 0 1 1-2.6-6.3M21 3v6h-6" />
-        </svg>
+        <RefreshCwIcon width="13" height="13" :class="refreshing ? 'animate-spin' : ''" />
       </button>
       <span class="mx-0.5 h-3.5 w-px bg-[var(--ec-border)]" />
       <button
@@ -768,20 +753,7 @@ defineExpose({
         aria-label="Fetch"
         @click="fetchRemote"
       >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M6.5 15.5a3.5 3.5 0 0 1 .6-7A5.5 5.5 0 0 1 17 9.4a3 3 0 0 1 .4 5.9" />
-          <path d="M12 11v7" />
-          <path d="M9 15.5l3 3 3-3" />
-        </svg>
+        <CloudDownloadIcon width="14" height="14" />
       </button>
       <button
         type="button"
@@ -791,20 +763,7 @@ defineExpose({
         aria-label="Pull"
         @click="openPull"
       >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M12 4v11" />
-          <path d="M8 11l4 4 4-4" />
-          <path d="M5 20h14" />
-        </svg>
+        <DownloadLineIcon width="14" height="14" />
       </button>
       <button
         type="button"
@@ -814,20 +773,7 @@ defineExpose({
         aria-label="Push"
         @click="pushRemote(false)"
       >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M12 20V9" />
-          <path d="M8 13l4-4 4 4" />
-          <path d="M5 4h14" />
-        </svg>
+        <UploadLineIcon width="14" height="14" />
       </button>
       <button
         type="button"
@@ -837,19 +783,7 @@ defineExpose({
         aria-label="Force Push"
         @click="pushRemote(true)"
       >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M7 12.5l5-5 5 5" />
-          <path d="M7 18.5l5-5 5 5" />
-        </svg>
+        <ChevronsUpIcon width="14" height="14" />
       </button>
     </div>
 

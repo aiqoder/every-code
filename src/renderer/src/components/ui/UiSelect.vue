@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import CheckMarkIcon from '@/components/icons/CheckMarkIcon.vue'
+import ChevronDownIcon from '@/components/icons/ChevronDownIcon.vue'
+import XIcon from '@/components/icons/XIcon.vue'
 import { onClickOutside } from '@vueuse/core'
 import type { SelectOption } from './types'
 import UiAvatar from './UiAvatar.vue'
@@ -39,9 +42,13 @@ const { style: popStyle, prepare } = useAnchoredPop(
   () => props.variant === 'field'
 )
 
-onClickOutside(triggerRef, () => {
-  open.value = false
-}, { ignore: [popRef] })
+onClickOutside(
+  triggerRef,
+  () => {
+    open.value = false
+  },
+  { ignore: [popRef] }
+)
 
 const unavailable = computed(() => props.disabled || props.options.length === 0)
 const selected = computed(
@@ -72,11 +79,7 @@ function onClear(): void {
 </script>
 
 <template>
-  <div
-    ref="triggerRef"
-    class="ui-select"
-    :class="[size, variant, { open, disabled: unavailable }]"
-  >
+  <div ref="triggerRef" class="ui-select" :class="[size, variant, { open, disabled: unavailable }]">
     <button
       type="button"
       class="trigger"
@@ -95,16 +98,7 @@ function onClear(): void {
         />
         <span class="label-text">{{ selected?.label || placeholder }}</span>
       </span>
-      <svg class="chevron" viewBox="0 0 16 16" aria-hidden="true">
-        <path
-          d="M4 6.5 8 10.5 12 6.5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
+      <ChevronDownIcon class="chevron" />
     </button>
     <button
       v-if="showClear"
@@ -114,24 +108,10 @@ function onClear(): void {
       title="清除已选内容"
       @click="onClear"
     >
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path
-          d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-        />
-      </svg>
+      <XIcon />
     </button>
     <Teleport to="body">
-      <div
-        v-if="open"
-        ref="popRef"
-        class="select-pop"
-        role="listbox"
-        :style="popStyle"
-      >
+      <div v-if="open" ref="popRef" class="select-pop" role="listbox" :style="popStyle">
         <button
           v-for="option in options"
           :key="`${typeof option.value}:${option.value}`"
@@ -150,21 +130,7 @@ function onClear(): void {
             :image="option.avatar"
           />
           <span class="opt-label">{{ option.label }}</span>
-          <svg
-            v-if="option.value === modelValue && !option.divided"
-            class="check"
-            viewBox="0 0 16 16"
-            aria-hidden="true"
-          >
-            <path
-              d="M3.5 8.5 6.5 11.5 12.5 4.5"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
+          <CheckMarkIcon v-if="option.value === modelValue && !option.divided" class="check" />
         </button>
       </div>
     </Teleport>

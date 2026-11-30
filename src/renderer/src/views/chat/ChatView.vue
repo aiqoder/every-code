@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import CheckSquareIcon from '@/components/icons/CheckSquareIcon.vue'
+import CodeIcon from '@/components/icons/CodeIcon.vue'
+import GitBranchIcon from '@/components/icons/GitBranchIcon.vue'
+import TerminalPromptIcon from '@/components/icons/TerminalPromptIcon.vue'
+import XIcon from '@/components/icons/XIcon.vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   listAgents,
@@ -1548,12 +1553,6 @@ function stickToBottom(force = false): void {
   })
 }
 
-/** 「回到最新」：强制贴底并恢复跟随。 */
-function backToLatest(): void {
-  cancelStick()
-  stickToBottom(true)
-}
-
 /** 往上展开更早的记录：把新增的高度补进 scrollTop，视口停在原处而不是跳到顶部。 */
 async function onLoadEarlier(): Promise<void> {
   const pane = scroller.value
@@ -1604,16 +1603,7 @@ function numberOrNull(value: string | null): number | null {
             :disabled="!workspace"
             @click="onQuickAction('editor')"
           >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path d="M8 6l-6 6 6 6M16 6l6 6-6 6" />
-            </svg>
+            <CodeIcon width="16" height="16" />
           </button>
           <button
             type="button"
@@ -1622,19 +1612,7 @@ function numberOrNull(value: string | null): number | null {
             :disabled="!workspace"
             @click="onQuickAction('git')"
           >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <circle cx="6" cy="6" r="3" />
-              <circle cx="6" cy="18" r="3" />
-              <circle cx="18" cy="9" r="3" />
-              <path d="M6 9v6M18 12a6 6 0 0 1-6 6H9" />
-            </svg>
+            <GitBranchIcon width="16" height="16" />
           </button>
           <button
             type="button"
@@ -1643,17 +1621,7 @@ function numberOrNull(value: string | null): number | null {
             title="待办"
             @click="openTodoOverlay()"
           >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <rect x="4" y="4" width="16" height="16" rx="3" />
-              <path d="M8.5 12.5l2.5 2.5 4.5-5" />
-            </svg>
+            <CheckSquareIcon width="16" height="16" />
             <span
               v-if="todoBadge"
               class="absolute -right-0.5 -top-0.5 min-w-[15px] rounded-full bg-[var(--ec-danger)] px-1 py-[1px] text-center text-[10px] font-semibold leading-none text-white"
@@ -1675,17 +1643,7 @@ function numberOrNull(value: string | null): number | null {
             :aria-expanded="terminalOpen"
             @click="terminalOpen = !terminalOpen"
           >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <rect x="3" y="4" width="18" height="16" rx="3" />
-              <path d="M7 9l3 3-3 3M13 15h4" />
-            </svg>
+            <TerminalPromptIcon width="16" height="16" />
             <span
               v-if="terminalBadge"
               class="absolute -right-0.5 -top-0.5 min-w-[15px] rounded-full bg-[var(--ec-accent)] px-1 py-[1px] text-center text-[10px] font-semibold leading-none text-white"
@@ -1724,27 +1682,6 @@ function numberOrNull(value: string | null): number | null {
             @load-earlier="onLoadEarlier"
           />
         </div>
-        <!-- 已经离开底部时的唯一出口：不然用户只能一直往回滚 -->
-        <button
-          v-if="!atBottom"
-          type="button"
-          class="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--ec-border)] bg-[var(--ec-elevated)] px-3 py-1.5 text-xs text-[var(--ec-fg-muted)] shadow-md transition-colors hover:text-[var(--ec-fg)]"
-          title="回到最新内容"
-          @click="backToLatest"
-        >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            aria-hidden="true"
-          >
-            <path d="M12 5v14M6 13l6 6 6-6" />
-          </svg>
-          回到最新
-        </button>
       </div>
       <!-- 发送失败浮窗：压在输入框上方，可复制、可反馈；原文已回填到输入框 -->
       <RunErrorBanner
@@ -1781,14 +1718,7 @@ function numberOrNull(value: string | null): number | null {
               aria-label="移出队列"
               @click="removeQueued(item.id)"
             >
-              <svg viewBox="0 0 16 16" class="h-3 w-3" fill="none" aria-hidden="true">
-                <path
-                  d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"
-                  stroke="currentColor"
-                  stroke-width="1.6"
-                  stroke-linecap="round"
-                />
-              </svg>
+              <XIcon class="h-3 w-3" />
             </button>
           </div>
         </div>

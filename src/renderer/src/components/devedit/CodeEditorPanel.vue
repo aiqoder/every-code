@@ -1,5 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import ChevronRightLineIcon from '@/components/icons/ChevronRightLineIcon.vue'
+import CodeIcon from '@/components/icons/CodeIcon.vue'
+import FolderArrowRightIcon from '@/components/icons/FolderArrowRightIcon.vue'
+import FolderLineIcon from '@/components/icons/FolderLineIcon.vue'
+import PlusLineIcon from '@/components/icons/PlusLineIcon.vue'
+import RefreshCwIcon from '@/components/icons/RefreshCwIcon.vue'
+import SaveIcon from '@/components/icons/SaveIcon.vue'
+import XLineIcon from '@/components/icons/XLineIcon.vue'
 import { EditorView, basicSetup } from 'codemirror'
 import { Compartment, EditorState, Prec, type Extension } from '@codemirror/state'
 import { keymap } from '@codemirror/view'
@@ -1087,16 +1095,7 @@ defineExpose({
           title="刷新文件树"
           @click="refreshTree"
         >
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-          >
-            <path d="M21 12a9 9 0 1 1-2.6-6.3M21 3v6h-6" />
-          </svg>
+          <RefreshCwIcon width="13" height="13" />
         </button>
       </div>
       <div ref="treeEl" class="min-h-0 flex-1 overflow-auto py-1">
@@ -1114,19 +1113,13 @@ defineExpose({
           @click="onRowClick(row)"
           @contextmenu="onRowContextMenu(row, $event)"
         >
-          <svg
+          <ChevronRightLineIcon
             v-if="row.entry.dir"
             width="12"
             height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
             class="shrink-0 transition-transform"
             :class="expanded.has(row.entry.rel) ? 'rotate-90' : ''"
-          >
-            <path d="M9 6l6 6-6 6" />
-          </svg>
+          />
           <FileIcon
             :name="row.entry.name"
             :dir="row.entry.dir"
@@ -1161,17 +1154,7 @@ defineExpose({
         class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--ec-fg)] hover:bg-[var(--ec-canvas-inset)]"
         @click="copyTreePath('rel')"
       >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          class="shrink-0 text-[var(--ec-fg-muted)]"
-        >
-          <path d="M8 6l-6 6 6 6M16 6l6 6-6 6" />
-        </svg>
+        <CodeIcon width="13" height="13" class="shrink-0 text-[var(--ec-fg-muted)]" />
         复制相对路径
       </button>
       <button
@@ -1179,17 +1162,7 @@ defineExpose({
         class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--ec-fg)] hover:bg-[var(--ec-canvas-inset)]"
         @click="copyTreePath('abs')"
       >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          class="shrink-0 text-[var(--ec-fg-muted)]"
-        >
-          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-        </svg>
+        <FolderLineIcon width="13" height="13" class="shrink-0 text-[var(--ec-fg-muted)]" />
         复制绝对路径
       </button>
       <button
@@ -1197,18 +1170,7 @@ defineExpose({
         class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--ec-fg)] hover:bg-[var(--ec-canvas-inset)]"
         @click="openTreeInFolder"
       >
-        <svg
-          width="13"
-          height="13"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          class="shrink-0 text-[var(--ec-fg-muted)]"
-        >
-          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-          <path d="M9 13h6M13 10l3 3-3 3" />
-        </svg>
+        <FolderArrowRightIcon width="13" height="13" class="shrink-0 text-[var(--ec-fg-muted)]" />
         在系统文件夹中打开
       </button>
     </div>
@@ -1243,16 +1205,7 @@ defineExpose({
               title="关闭标签"
               @click.stop="closeTab(tab.rel)"
             >
-              <svg
-                width="11"
-                height="11"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-              >
-                <path d="M18 6L6 18M6 6l12 12" />
-              </svg>
+              <XLineIcon width="11" height="11" />
             </button>
           </div>
         </div>
@@ -1279,17 +1232,7 @@ defineExpose({
             title="保存（⌘/Ctrl+S）"
             @click="save"
           >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
-              <path d="M17 21v-8H7v8M7 3v5h8" />
-            </svg>
+            <SaveIcon width="12" height="12" />
             {{ saving ? '保存中…' : '保存' }}
           </button>
         </div>
@@ -1310,16 +1253,7 @@ defineExpose({
           @mousedown.prevent
           @click.stop="addSelectionToChat"
         >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-          >
-            <path d="M12 5v14M5 12h14" />
-          </svg>
+          <PlusLineIcon width="12" height="12" />
           添加到对话
         </button>
         <PreviewPane
@@ -1340,16 +1274,7 @@ defineExpose({
           v-else-if="!activeTab"
           class="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-[var(--ec-fg-muted)]"
         >
-          <svg
-            width="36"
-            height="36"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-          >
-            <path d="M8 6l-6 6 6 6M16 6l6 6-6 6" />
-          </svg>
+          <CodeIcon width="36" height="36" />
           从左侧文件树选择文件
         </div>
         <div

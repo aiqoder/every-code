@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import PlusLineIcon from '@/components/icons/PlusLineIcon.vue'
+import SignalIcon from '@/components/icons/SignalIcon.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiDialog from '@/components/ui/UiDialog.vue'
 import UiField from '@/components/ui/UiField.vue'
@@ -93,7 +95,10 @@ const rows = computed<ProviderRow[]>(() => {
   const used = new Set<number>()
   const builtins = providerPresetList.value.map((preset) => {
     const provider = providers.value.find(
-      (item) => !!item.id && !used.has(item.id) && matchBuiltin(item.name, providerPresetList.value)?.key === preset.key
+      (item) =>
+        !!item.id &&
+        !used.has(item.id) &&
+        matchBuiltin(item.name, providerPresetList.value)?.key === preset.key
     )
     if (provider?.id) used.add(provider.id)
     return { key: `builtin:${preset.key}`, name: preset.name, preset, provider }
@@ -108,11 +113,16 @@ const selectedRow = computed(
   () => rows.value.find((item) => item.key === selectedKey.value) || rows.value[0] || null
 )
 const selected = computed(() => selectedRow.value?.provider || null)
-const formSource = computed(() =>
-  selected.value || (selectedRow.value?.preset ? virtualProvider(selectedRow.value.preset) : null)
+const formSource = computed(
+  () =>
+    selected.value || (selectedRow.value?.preset ? virtualProvider(selectedRow.value.preset) : null)
 )
-const selectedModels = computed(() => models.value.filter((item) => item.providerId === selected.value?.id))
-const selectedEnabled = computed(() => (selected.value?.id ? isProviderEnabled(selected.value.id) : false))
+const selectedModels = computed(() =>
+  models.value.filter((item) => item.providerId === selected.value?.id)
+)
+const selectedEnabled = computed(() =>
+  selected.value?.id ? isProviderEnabled(selected.value.id) : false
+)
 const formEditable = computed(() => !selected.value || selected.value.editable)
 const currentTest = computed(() => (selected.value?.id ? testState[selected.value.id] : undefined))
 const urlInvalid = computed(
@@ -149,7 +159,9 @@ function virtualProvider(preset: BuiltinProvider): LlmProvider {
 }
 
 function findBuiltinProvider(key: string): LlmProvider | undefined {
-  return providers.value.find((item) => matchBuiltin(item.name, providerPresetList.value)?.key === key)
+  return providers.value.find(
+    (item) => matchBuiltin(item.name, providerPresetList.value)?.key === key
+  )
 }
 
 function protocolOf(item: LlmProvider): ProviderProtocol {
@@ -383,14 +395,16 @@ async function saveCustom(): Promise<void> {
     return
   }
   const duplicate = providers.value.find(
-    (item) => item.name.trim().toLowerCase() === name.toLowerCase() && item.id !== customEditing.value?.id
+    (item) =>
+      item.name.trim().toLowerCase() === name.toLowerCase() && item.id !== customEditing.value?.id
   )
   if (duplicate) {
     customErr.value = '已有同名供应商'
     return
   }
   const invalid =
-    requiredText(customForm.baseUrl, '请输入接口地址') || httpUrl(customForm.baseUrl, '请输入有效的 URL')
+    requiredText(customForm.baseUrl, '请输入接口地址') ||
+    httpUrl(customForm.baseUrl, '请输入有效的 URL')
   if (invalid) {
     customErr.value = invalid
     return
@@ -658,7 +672,9 @@ function removeModel(item: LlmModel): void {
             OpenAI 兼容
           </label>
         </div>
-        <p class="text-xs text-[var(--text-dim)]">请选择 API 协议兼容格式：Anthropic 兼容或 OpenAI 兼容</p>
+        <p class="text-xs text-[var(--text-dim)]">
+          请选择 API 协议兼容格式：Anthropic 兼容或 OpenAI 兼容
+        </p>
       </fieldset>
 
       <div class="mt-3.5 flex min-w-0 items-center gap-3">
@@ -668,12 +684,7 @@ function removeModel(item: LlmModel): void {
           :disabled="currentTest?.testing || (!!selected && !selected.editable)"
           @click="testProvider"
         >
-          <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
-            <path d="M4.6 9.6a10 10 0 0 1 14.8 0" />
-            <path d="M7.4 12.6a6 6 0 0 1 9.2 0" />
-            <path d="M10 15.5a2.8 2.8 0 0 1 4 0" />
-            <circle cx="12" cy="18.5" r="1.15" fill="currentColor" stroke="none" />
-          </svg>
+          <SignalIcon class="h-4 w-4" />
           {{ currentTest?.testing ? '测试中…' : '测试连接' }}
         </button>
         <p
@@ -694,9 +705,7 @@ function removeModel(item: LlmModel): void {
           class="inline-flex items-center gap-1 px-0.5 text-[13px] text-[var(--ec-accent)] hover:underline"
           @click="openModelDialog()"
         >
-          <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
+          <PlusLineIcon class="h-4 w-4" />
           添加模型
         </button>
       </div>
@@ -734,10 +743,18 @@ function removeModel(item: LlmModel): void {
       </ul>
 
       <div v-if="selected?.editable && !selectedRow.preset" class="mt-4 flex gap-4">
-        <button type="button" class="px-0 text-xs text-[var(--text-dim)] hover:text-[var(--ec-fg)]" @click="openCustom(selected)">
+        <button
+          type="button"
+          class="px-0 text-xs text-[var(--text-dim)] hover:text-[var(--ec-fg)]"
+          @click="openCustom(selected)"
+        >
           编辑名称与网站
         </button>
-        <button type="button" class="px-0 text-xs text-[var(--text-dim)] hover:text-[var(--ec-danger)]" @click="removeProvider(selected)">
+        <button
+          type="button"
+          class="px-0 text-xs text-[var(--text-dim)] hover:text-[var(--ec-danger)]"
+          @click="removeProvider(selected)"
+        >
           删除供应商
         </button>
       </div>
@@ -763,7 +780,12 @@ function removeModel(item: LlmModel): void {
         </label>
         <label class="grid gap-1.5">
           <span class="text-[13px] text-[var(--ec-fg-muted)]">API Key</span>
-          <UiField v-model="customForm.apiKey" type="password" autocomplete="new-password" placeholder="输入 API Key" />
+          <UiField
+            v-model="customForm.apiKey"
+            type="password"
+            autocomplete="new-password"
+            placeholder="输入 API Key"
+          />
         </label>
         <label class="grid gap-1.5">
           <span class="text-[13px] text-[var(--ec-fg-muted)]">API Base URL</span>
@@ -778,18 +800,33 @@ function removeModel(item: LlmModel): void {
           <legend class="text-[13px] text-[var(--ec-fg-muted)]">API 格式</legend>
           <div class="flex flex-wrap gap-x-5 gap-y-2">
             <label class="inline-flex items-center gap-1.5 text-sm">
-              <input v-model="customForm.protocol" type="radio" class="h-3.5 w-3.5 accent-[var(--ec-accent)]" value="anthropic" />
+              <input
+                v-model="customForm.protocol"
+                type="radio"
+                class="h-3.5 w-3.5 accent-[var(--ec-accent)]"
+                value="anthropic"
+              />
               Anthropic 兼容
             </label>
             <label class="inline-flex items-center gap-1.5 text-sm">
-              <input v-model="customForm.protocol" type="radio" class="h-3.5 w-3.5 accent-[var(--ec-accent)]" value="openai" />
+              <input
+                v-model="customForm.protocol"
+                type="radio"
+                class="h-3.5 w-3.5 accent-[var(--ec-accent)]"
+                value="openai"
+              />
               OpenAI 兼容
             </label>
           </div>
         </fieldset>
         <label class="grid gap-1.5">
           <span class="text-[13px] text-[var(--ec-fg-muted)]">官方网站</span>
-          <UiField v-model="customForm.website" inputmode="url" autocomplete="off" placeholder="https://...（可选）" />
+          <UiField
+            v-model="customForm.website"
+            inputmode="url"
+            autocomplete="off"
+            placeholder="https://...（可选）"
+          />
         </label>
       </form>
       <template #footer>
