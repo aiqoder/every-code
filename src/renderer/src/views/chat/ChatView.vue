@@ -1484,12 +1484,31 @@ watch(timeline, () => {
 })
 
 /**
- * 是否贴着底部：离开底部一小段就说明用户在往回翻历史，流式内容不该把他拽回底部。
- * 只有本来就跟着底部的滚动才自动贴底。
+ * 是否贴着底部：只有本来就跟着底部的滚动才自动贴底。
+ * 解锁以「用户意图」为准（向上滚轮 / 拖 / PageUp），不靠距离测量——
+ * 测量总比 wheel 事件晚一帧，这一帧里贴底已经把 scrollTop 拉回去了，用户就有了「滚不动」的手感。
  */
 const atBottom = ref(true)
 let stickFrame = 0
 let scrollFrame = 0
+/** 这次滚动是我们自己写 scrollTop 造成的，别当成用户想离开底部 */
+let programmaticScroll = false
+
+/** 取消本帧已排队的贴底：用户一旦表态要看历史，就不能再被拉回去。 */
+function cancelStick(): void {
+  if (stickFrame) {
+    cancelAnimationFrame(stickFrame)
+    stickFrame = 0
+  }
+}
+
+/** 向上滚 = 明确要看历史：立刻解锁并撤掉排队的贴底；向下滚到底部时再恢复跟随。 */
+function onWheelIntent(event: WheelEvent): void {
+  if (event.deltaY < 0) {
+    atBottom.value = false
+    cancelStick()
+  }
+}
 
 /** 滚动事件只做「下一帧量一次」，别在滚动回调里直接读 scrollHeight 触发同步布局。 */
 function onScrollerScroll(): void {
@@ -1498,7 +1517,12 @@ function onScrollerScroll(): void {
     scrollFrame = 0
     const pane = scroller.value
     if (!pane) return
-    atBottom.value = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80
+    if (programmaticScroll) {
+      programmaticScroll = false
+      return
+    }
+    // 阈值取小：滚轮一格约 40–120px，用 80px 会把一次「想往上翻」的滚动当成还在底部。
+    atBottom.value = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 16
   })
 }
 
@@ -1515,9 +1539,19 @@ function stickToBottom(force = false): void {
     stickFrame = 0
     const pane = scroller.value
     if (!pane) return
+    // 这一帧里用户可能已经往上滚了，落笔前再确认一次。
+    if (!force && !atBottom.value) return
+    const before = pane.scrollTop
     pane.scrollTop = pane.scrollHeight
+    if (pane.scrollTop !== before) programmaticScroll = true
     atBottom.value = true
   })
+}
+
+/** 「回到最新」：强制贴底并恢复跟随。 */
+function backToLatest(): void {
+  cancelStick()
+  stickToBottom(true)
 }
 
 /** 往上展开更早的记录：把新增的高度补进 scrollTop，视口停在原处而不是跳到顶部。 */
@@ -1670,19 +1704,47 @@ function numberOrNull(value: string | null): number | null {
         :dir-label="devDirLabel"
         :open-session-id="terminalOpenSessionId"
       />
-      <div ref="scroller" class="min-h-0 flex-1 overflow-auto" @scroll.passive="onScrollerScroll">
-        <ChatTimeline
-          :items="timeline"
-          :sending="sending"
-          :conversation-id="activeId ?? undefined"
-          :skill-names="agentSkills.map((skill) => skill.name)"
-          :skills="agentSkills"
-          @refresh-skills="onRefreshSkills"
-          @answer="onAnswerQuestion"
-          @edit-send="editAndSend"
-          @open-ref="openEditorAt"
-          @load-earlier="onLoadEarlier"
-        />
+      <div class="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref="scroller"
+          class="min-h-0 flex-1 overflow-auto [overflow-anchor:none]"
+          @wheel.passive="onWheelIntent"
+          @scroll.passive="onScrollerScroll"
+        >
+          <ChatTimeline
+            :items="timeline"
+            :sending="sending"
+            :conversation-id="activeId ?? undefined"
+            :skill-names="agentSkills.map((skill) => skill.name)"
+            :skills="agentSkills"
+            @refresh-skills="onRefreshSkills"
+            @answer="onAnswerQuestion"
+            @edit-send="editAndSend"
+            @open-ref="openEditorAt"
+            @load-earlier="onLoadEarlier"
+          />
+        </div>
+        <!-- 已经离开底部时的唯一出口：不然用户只能一直往回滚 -->
+        <button
+          v-if="!atBottom"
+          type="button"
+          class="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--ec-border)] bg-[var(--ec-elevated)] px-3 py-1.5 text-xs text-[var(--ec-fg-muted)] shadow-md transition-colors hover:text-[var(--ec-fg)]"
+          title="回到最新内容"
+          @click="backToLatest"
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            aria-hidden="true"
+          >
+            <path d="M12 5v14M6 13l6 6 6-6" />
+          </svg>
+          回到最新
+        </button>
       </div>
       <!-- 发送失败浮窗：压在输入框上方，可复制、可反馈；原文已回填到输入框 -->
       <RunErrorBanner
