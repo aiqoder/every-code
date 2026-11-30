@@ -8,6 +8,8 @@ export const shellExecTool: BuiltinToolDefinition = {
     '在工作目录执行命令。默认就是真实终端（node-pty），会话会显示在终端面板里，用户看得见也能关；输出里的 ANSI 控制符会被剥掉。\n\n' +
     '执行模型：前台跑，超过 timeout（毫秒，默认 120000，最大 600000）还没结束就自动转成后台任务——进程不会被杀、输出和状态都保留，返回 task_id/shell_id，用 bash_output 读、kill_shell 停。显式传 run_in_background: true 则立即返回后台任务。\n\n' +
     '长任务一律用 run_in_background，不要用 nohup、setsid、disown 或结尾 & 去模拟后台：那样进程会脱离会话，面板上看不到、也没有 bash_output/kill_shell 生命周期，还不受后台配额管理。\n\n' +
+    '输出超过约 4 万字符时只回首尾预览，完整内容会写到系统临时目录并在 output_path 里返回绝对路径——要看中段请直接 read / grep 这个文件，不要重跑命令。\n\n' +
+    '后台任务（run_in_background，或前台超时自动转后台）的完整输出会边跑边写进 output_path 指向的文件，运行中途就可以 read / grep 看全文，结束后 30 分钟内仍可读。\n\n' +
     '拒绝提权、关机和写磁盘设备；删除文件请用 rm 工具而不是 rm 命令。',
   parameters: [
     { name: 'command', type: 'string', description: '要执行的命令', required: true },
@@ -36,12 +38,6 @@ export const shellExecTool: BuiltinToolDefinition = {
       type: 'boolean',
       description:
         'true 表示在后台启动，立即返回 task_id/shell_id。之后用 bash_output 读输出、kill_shell 结束；不要轮询',
-      required: false
-    },
-    {
-      name: 'max_output_tokens',
-      type: 'integer',
-      description: '本次返回的 token 上限，默认 10000；超长输出保留首尾',
       required: false
     }
   ],

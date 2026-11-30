@@ -1,5 +1,8 @@
 import { execFileSync, spawn, type ChildProcess } from 'child_process'
 import { randomBytes } from 'crypto'
+import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
 import type { IPty } from 'node-pty'
 import type { ShellSpec } from './shellSpec'
 import { buildShellEnv, killPtyTree, resolveShell, taskkillTree } from './shellSpec'
@@ -35,10 +38,23 @@ const BACKGROUND_CLEANUP_MS = 60_000
 const MAX_BACKGROUND_SHELLS = 6
 /** 后台输出只保留尾部，避免 long-running server 把内存吃光 */
 const BACKGROUND_TAIL_CHARS = 100_000
+/** 后台任务的完整输出边跑边写文件，单文件超过这个大小就停止追加，避免异常命令把磁盘写满 */
+const BACKGROUND_SPOOL_MAX_BYTES = 200 * 1024 * 1024
+/** bash_output 的 filter 要扫全文时，文件超过这个大小就退回内存窗口，避免一次读几十 MB 卡住主进程 */
+const FILTER_FILE_MAX_BYTES = 32 * 1024 * 1024
 /** 显式转后台时先抓一小段起步输出，模型才知道命令有没有立刻崩 */
 const BACKGROUND_INITIAL_WAIT_MS = 250
 
-const defaultTokens = 10_000
+/**
+ * 内联回给模型的正文字符上限（原 10000 token × 4，改成直接按字符算，中文不再被高估）。
+ * 超了就把完整输出落盘到系统临时目录，只回首尾预览 + 文件路径，模型按需 read/grep 续看。
+ */
+const MAX_INLINE_CHARS = 40_000
+/** 落盘目录（放在系统临时目录下，macOS / Windows / Linux 同一套路径 API）。 */
+const SPILL_DIR_NAME = 'everycode-shell-output'
+/** 落盘文件保留期与目录内份数上限，防止临时目录越积越多。 */
+const SPILL_RETENTION_MS = 24 * 60 * 60_000
+const SPILL_MAX_FILES = 500
 const maxSessions = 64
 const minYield = 250
 const maxYield = 30_000
@@ -65,6 +81,11 @@ interface ShellSession {
   chunks: string[]
   /** 给后台任务读的滚动尾部输出 */
   recent: string
+  /**
+   * 输出滚出内存窗口后，全文从这里开始落盘；前台超限预览和后台 bash_output
+   * 都靠它拿到真正完整的内容，而非「只剩尾部的那份」。
+   */
+  spill: BackgroundSpool | null
   exited: boolean
   exitCode: number | null
   tty: boolean
@@ -95,6 +116,13 @@ interface BackgroundShell {
   /** 命令真正开始的时间（含前台等待那段），不是转后台的时间 */
   startedAt: number
   endedAt: number | null
+}
+
+interface BackgroundSpool {
+  path: string
+  bytes: number
+  /** 超过单文件上限后停止追加（只影响文件，内存窗口不受影响） */
+  capped: boolean
 }
 
 const sessions = new Map<number, ShellSession>()
@@ -220,7 +248,9 @@ export async function runShellExec(
   const output = await collect(session, timeoutMs)
   if (session.exited) {
     sessions.delete(session.id)
-    return JSON.stringify(baseResult(session, output, started, cwdAbs, paths, false))
+    const body = baseResult(session, output, started, cwdAbs, paths, false)
+    releaseSpool(session)
+    return JSON.stringify(body)
   }
 
   // 前台等太久：能转后台就转（不杀进程，状态全保留），否则按超时结束
@@ -238,8 +268,10 @@ export async function runShellExec(
   await collect(session, 300)
   sessions.delete(session.id)
   const timedOut = true
+  const timeoutBody = baseResult(session, output, started, cwdAbs, paths, timedOut)
+  releaseSpool(session)
   return JSON.stringify({
-    ...baseResult(session, output, started, cwdAbs, paths, timedOut),
+    ...timeoutBody,
     note: `命令超过 ${Math.round(timeoutMs / 1000)} 秒被终止。需要长时间运行请传 run_in_background: true`
   })
 }
@@ -265,9 +297,11 @@ export async function runWriteStdin(
     : Math.max(clampYield(numOf(raw.yield_time_ms), emptyPollFloor), emptyPollFloor)
   const output = await collect(session, yieldMs, mark)
   const paths = createPaths(workspace)
-  const body = baseResult(session, output, started, session.cwdAbs, paths, false)
+  // 这里拿到的是「这次新增的那段」，不是命令的全部输出，不能拿全文文件覆盖它
+  const body = baseResult(session, output, started, session.cwdAbs, paths, false, false)
   if (session.exited) {
     sessions.delete(session.id)
+    releaseSpool(session)
     return JSON.stringify(body)
   }
   return JSON.stringify({ ...body, session_id: session.id })
@@ -291,6 +325,9 @@ export function runBashOutput(raw: Record<string, unknown>, workspace: string): 
   const paths = createPaths(workspace)
   const rawText = normalize(sessionText(bg.session))
   const filter = typeof raw.filter === 'string' ? raw.filter.trim() : ''
+  // 文件跟着会话走：会话里可能还没滚出内存窗口，此时 spool 为 null
+  const spool = bg.session.spill
+  const memoryBytes = Buffer.byteLength(rawText)
   const body: Record<string, unknown> = {
     shell_id: bg.id,
     status: bg.status,
@@ -300,8 +337,12 @@ export function runBashOutput(raw: Record<string, unknown>, workspace: string): 
     wall_time_ms: Date.now() - bg.startedAt,
     background: true,
     reason: bg.reason,
-    tty: bg.session.tty
+    tty: bg.session.tty,
+    // 内存窗口之外的内容都在这个文件里：中段不会丢，用 read / grep 查
+    output_path: spool?.path ?? null,
+    output_bytes: spool ? spool.bytes : memoryBytes
   }
+  if (spool?.capped) body.output_file_capped = true
   if (bg.session.exited) {
     body.exit_code = bg.session.exitCode ?? 0
     body.exitCode = bg.session.exitCode ?? 0
@@ -310,11 +351,15 @@ export function runBashOutput(raw: Record<string, unknown>, workspace: string): 
   if (filter) {
     try {
       const re = new RegExp(filter, 'i')
-      const kept = rawText
+      // 文件能读就扫全文，别让 filter 只作用在尾部窗口上
+      const fileText = readSpoolText(spool)
+      const target = fileText ?? rawText
+      const kept = target
         .split('\n')
         .filter((line) => re.test(line))
         .join('\n')
       body.filter = filter
+      body.filter_scope = fileText ? 'file' : 'window'
       body.lines_matched = kept ? kept.split('\n').length : 0
       text = kept
     } catch {
@@ -323,12 +368,16 @@ export function runBashOutput(raw: Record<string, unknown>, workspace: string): 
   }
   const clipped = clipTail(text)
   body.output = clipped.text
-  body.output_bytes = Buffer.byteLength(text)
+  body.output_truncated = clipped.omitted > 0 || memoryBytes < (spool?.bytes ?? 0)
   if (clipped.omitted) body.output_omitted_bytes = clipped.omitted
   if (bg.status === 'running') {
-    body.note = '任务仍在运行。正常情况不用轮询；需要收尾时再调 bash_output 或 kill_shell。'
+    body.note = spool?.path
+      ? '任务仍在运行。完整输出持续写入 output_path，用 read / grep 看全文；正常情况不用轮询。'
+      : '任务仍在运行。正常情况不用轮询；需要收尾时再调 bash_output 或 kill_shell。'
   } else {
-    body.note = `任务已结束（${bg.status}），输出为最终结果。`
+    body.note = spool?.path
+      ? `任务已结束（${bg.status}）。output 只是尾部窗口，全文在 output_path，用 read / grep 查看。`
+      : `任务已结束（${bg.status}），输出为最终结果。`
   }
   return JSON.stringify(body)
 }
@@ -359,13 +408,20 @@ export async function runKillShell(
   bg.endedAt = Date.now()
   bg.session.kill()
   await collect(bg.session, 300)
+  // 落盘文件留给过期清理回收（bg 仍持有会话），这里只把最后几帧收进内存窗口
   sessions.delete(bg.session.id)
   const paths = createPaths(workspace)
+  const normalized = normalize(sessionText(bg.session))
+  const clipped = clipTail(normalized)
+  const spool = bg.session.spill
   return JSON.stringify({
     shell_id: bg.id,
     status: 'killed',
     exit_code: -1,
-    output: clipTail(normalize(sessionText(bg.session))).text,
+    output: clipped.text,
+    output_path: spool?.path ?? null,
+    output_bytes: spool ? spool.bytes : Buffer.byteLength(normalized),
+    output_truncated: clipped.omitted > 0,
     cwd: paths.workspaceRelative(bg.cwdAbs),
     message: 'Command killed successfully.'
   })
@@ -377,7 +433,9 @@ function backgroundPayload(
   reason: BackgroundReason
 ): Record<string, unknown> {
   refreshBackgroundStatus(bg)
-  const text = clipTail(normalize(sessionText(bg.session)))
+  const normalized = normalize(sessionText(bg.session))
+  const text = clipTail(normalized)
+  const spool = bg.session.spill
   return {
     task_id: bg.id,
     shell_id: bg.id,
@@ -391,11 +449,17 @@ function backgroundPayload(
     exit_code: bg.session.exited ? (bg.session.exitCode ?? 0) : null,
     wall_time_ms: Date.now() - bg.startedAt,
     output: text.text,
+    output_path: spool?.path ?? null,
+    output_bytes: spool ? spool.bytes : Buffer.byteLength(normalized),
+    output_truncated: text.omitted > 0 || Buffer.byteLength(normalized) < (spool?.bytes ?? 0),
     tty: bg.session.tty,
     note:
-      reason === 'explicit'
+      (reason === 'explicit'
         ? '命令已在后台启动，本次调用立即返回。用 bash_output({ shell_id }) 读输出，用 kill_shell({ shell_id }) 结束；不要写循环轮询，它在后台会继续跑。'
-        : '命令已转入后台继续运行。用 bash_output({ shell_id }) 读输出，用 kill_shell({ shell_id }) 结束；不要轮询。'
+        : '命令已转入后台继续运行。用 bash_output({ shell_id }) 读输出，用 kill_shell({ shell_id }) 结束；不要轮询。') +
+      (spool?.path
+        ? '完整输出会一直写进 output_path 指向的文件，中途随时可用 read / grep 查看。'
+        : '')
   }
 }
 
@@ -446,6 +510,8 @@ function registerBackground(
     startedAt,
     endedAt: null
   }
+  // 转后台之前已经收到的输出先落盘，之后的 chunk 由 pushChunk 持续追加
+  ensureSessionSpool(session)
   if (session.exited) {
     bg.status = session.exitCode === 0 ? 'completed' : 'failed'
     bg.endedAt = Date.now()
@@ -474,6 +540,14 @@ function startBackgroundCleanup(): void {
       if (bg.status === 'running') continue
       if (!bg.endedAt) continue
       if (now - bg.endedAt < BACKGROUND_RETENTION_MS) continue
+      const file = releaseSpool(bg.session)
+      if (file) {
+        try {
+          fs.rmSync(file, { force: true })
+        } catch {
+          // 文件被占用（Windows 上偶发）就留给临时目录的 TTL 清理
+        }
+      }
       backgroundShells.delete(id)
       backgroundBySession.delete(bg.session.id)
       sessions.delete(bg.session.id)
@@ -581,8 +655,17 @@ function spawnTty(
 }
 
 function pushChunk(session: ShellSession, chunk: string): void {
+  const spilled = session.spill !== null
   session.chunks.push(chunk)
-  // 长跑进程会一直产输出：chunks 攒太多会拖垮内存，滚动压成一段
+  if (spilled) {
+    // 文件已经建好，逐帧追加
+    appendSessionSpool(session, chunk)
+  } else if (session.chunks.length > 5_000) {
+    // 马上要裁掉前段：先把至今为止的全文落盘（这次 join 里已经含本帧）
+    ensureSessionSpool(session)
+  }
+  // 长跑进程会一直产输出：chunks 攒太多会拖垮内存，滚动压成一段。
+  // 压之前上面的分支已经保证全文在文件里，不会因为压缩丢掉开头。
   if (session.chunks.length > 5_000) {
     session.chunks = [session.chunks.join('').slice(-BACKGROUND_TAIL_CHARS)]
   }
@@ -616,6 +699,7 @@ function newSession(
     cwdAbs,
     chunks: [],
     recent: '',
+    spill: null,
     exited: false,
     exitCode: null,
     tty,
@@ -713,15 +797,36 @@ function baseResult(
   started: number,
   cwdAbs: string,
   paths: WorkspacePaths,
-  timedOut: boolean
+  timedOut: boolean,
+  /** 这次拿到的 output 是否覆盖命令的全部输出（false 时是 write_stdin 那类片段查询） */
+  wholeOutput = true
 ): Record<string, unknown> {
-  const text = limitOutput(normalize(output), defaultTokens)
+  const raw = normalize(output)
+  // chunks 滚出内存窗口后内存里只剩尾部，真正的全文在会话的落盘文件里。
+  // 直接读它，超限预览的「开头」才不会凭空少一截。
+  const spilled = wholeOutput ? readSpoolText(session.spill) : null
+  const source = spilled ?? raw
+  // 文件大到不能整个读进内存时，只能给尾部预览，但路径仍然要指过去
+  const windowOnly = wholeOutput && !!session.spill && !spilled
+  const spillPath =
+    source.length > MAX_INLINE_CHARS
+      ? (session.spill?.path ?? spillOutput(source))
+      : windowOnly
+        ? session.spill!.path
+        : null
+  const text = limitOutput(source, MAX_INLINE_CHARS, spillPath)
   const body: Record<string, unknown> = {
     output: text.text,
     wall_time_ms: Date.now() - started,
     chunk_id: randomBytes(3).toString('hex'),
     cwd: paths.workspaceRelative(cwdAbs),
     tty: session.tty
+  }
+  if (spillPath) {
+    body.output_path = spillPath
+    body.output_bytes = Buffer.byteLength(source)
+    body.output_lines = countLines(source)
+    body.output_truncated = true
   }
   if (text.omitted) body.output_omitted_bytes = text.omitted
   if (session.exited || timedOut) {
@@ -755,21 +860,137 @@ function normalizeTtyOutput(text: string): string {
 
 /**
  * 截断保留首尾：编译、构建这类长任务，开头是环境信息、结尾才是「编译成功 / 报错」，
- * 只留头会把最该看的那几行丢掉。
+ * 只留头会把最该看的那几行丢掉。中段省略，但全文已经落盘，标记里带上文件路径。
  */
-function limitOutput(text: string, maxTokens: number): { text: string; omitted: number } {
-  const tokens = maxTokens > 0 ? maxTokens : defaultTokens
-  const maxChars = tokens * 4
+function limitOutput(
+  text: string,
+  maxChars: number,
+  spillPath?: string | null
+): { text: string; omitted: number } {
   if (text.length <= maxChars) return { text, omitted: 0 }
   const headChars = Math.floor(maxChars * 0.35)
   const tailChars = maxChars - headChars
-  const kept = text.slice(0, headChars) + text.slice(text.length - tailChars)
-  const omitted = Buffer.byteLength(text) - Buffer.byteLength(kept)
+  const head = text.slice(0, headChars)
+  const tail = text.slice(text.length - tailChars)
+  const omitted = Buffer.byteLength(text) - Buffer.byteLength(head) - Buffer.byteLength(tail)
+  const hint = spillPath
+    ? `完整输出已写入临时文件 ${spillPath}，可用 read / grep 查看`
+    : '完整输出落盘失败，需要更多内容请在命令里用 tail / grep 裁剪后重跑'
   return {
-    text: `${text.slice(0, headChars)}\n…(中间 ${omitted} 字节已省略，这里保留末尾输出)…\n${text.slice(
-      text.length - tailChars
-    )}`,
+    text: `${head}\n…(中间 ${omitted} 字节已省略，${hint})…\n${tail}`,
     omitted
+  }
+}
+
+function countLines(text: string): number {
+  if (!text) return 0
+  const trimmed = text.endsWith('\n') ? text.slice(0, -1) : text
+  return trimmed.split('\n').length
+}
+
+/**
+ * 把完整输出写到系统临时目录（os.tmpdir()，Windows 上就是 %TEMP%），返回绝对路径。
+ * 文件名只用 [a-z0-9-]，不含冒号等 Windows 非法字符；写失败就返回 null，退回纯预览。
+ */
+function spillOutput(text: string): string | null {
+  try {
+    const dir = path.join(os.tmpdir(), SPILL_DIR_NAME)
+    fs.mkdirSync(dir, { recursive: true })
+    const name = `shell-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}.log`
+    const file = path.join(dir, name)
+    fs.writeFileSync(file, text, 'utf8')
+    pruneSpillFiles(dir)
+    return file
+  } catch {
+    return null
+  }
+}
+
+/** 顺手清理落盘目录：超过保留期的删掉，份数超上限只留最新的；清理失败不影响本次返回。 */
+function pruneSpillFiles(dir: string): void {
+  try {
+    const files = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.log'))
+      .map((entry) => {
+        const file = path.join(dir, entry.name)
+        return { file, mtime: fs.statSync(file).mtimeMs }
+      })
+      .sort((a, b) => b.mtime - a.mtime)
+    const now = Date.now()
+    files.forEach((item, index) => {
+      if (index >= SPILL_MAX_FILES || now - item.mtime > SPILL_RETENTION_MS) {
+        fs.unlinkSync(item.file)
+      }
+    })
+  } catch {
+    // 清理是附带动作，失败就算了
+  }
+}
+
+/**
+ * 会话输出滚出内存窗口时，把已经收到的全文写进文件，之后的帧持续追加。
+ * 用同步写：bash_output 的 filter 和超限预览都要在同一次调用里立刻读到同一份内容，
+ * 异步流还没来得及 flush 就会读不到（实测 seq 1 20000 会少掉开头几千行）。
+ */
+function ensureSessionSpool(session: ShellSession): BackgroundSpool | null {
+  if (session.spill) return session.spill
+  try {
+    const dir = path.join(os.tmpdir(), SPILL_DIR_NAME)
+    fs.mkdirSync(dir, { recursive: true })
+    const name = `shell-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}.log`
+    const file = path.join(dir, name)
+    // 此刻 chunks 还没被裁剪，join 出来就是至今为止的完整输出。
+    // 和后续追加保持一致，这里也先剥 ANSI / \r 再写。
+    const prefix = normalize(session.chunks.join(''), session.tty)
+    fs.writeFileSync(file, prefix, 'utf8')
+    session.spill = { path: file, bytes: Buffer.byteLength(prefix), capped: false }
+    pruneSpillFiles(dir)
+    return session.spill
+  } catch {
+    // 建不出文件就退回纯内存窗口，命令本身照常跑
+    return null
+  }
+}
+
+/** 把一帧输出追加进会话的落盘文件；没有文件或已到上限时跳过。 */
+function appendSessionSpool(session: ShellSession, chunk: string): void {
+  const spool = session.spill
+  if (!spool || spool.capped) return
+  // 和返回给模型的内容保持一致：剥掉 ANSI、丢掉 \r，文件里就是干净文本
+  const text = normalize(chunk, session.tty)
+  if (!text) return
+  const size = Buffer.byteLength(text)
+  if (spool.bytes + size > BACKGROUND_SPOOL_MAX_BYTES) {
+    spool.capped = true
+    return
+  }
+  try {
+    fs.appendFileSync(spool.path, text, 'utf8')
+    spool.bytes += size
+  } catch {
+    // 磁盘满 / 权限：停掉落盘，内存窗口仍然可用
+    spool.capped = true
+  }
+}
+
+/**
+ * 解除会话与落盘文件的关联，把路径交给调用方决定删不删。
+ * 后台任务由过期清理回收文件；前台任务没人清理，交给临时目录的 TTL。
+ */
+function releaseSpool(session: ShellSession): string | null {
+  const file = session.spill?.path ?? null
+  session.spill = null
+  return file
+}
+
+/** filter 想查全文：文件不大就直接读进内存过滤，太大退回窗口，别把主进程卡住。 */
+function readSpoolText(spool: BackgroundSpool | null): string | null {
+  if (!spool || spool.bytes > FILTER_FILE_MAX_BYTES) return null
+  try {
+    return fs.readFileSync(spool.path, 'utf8')
+  } catch {
+    return null
   }
 }
 

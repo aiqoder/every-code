@@ -18,13 +18,7 @@ export const writeStdinTool: BuiltinToolDefinition = {
       description: '写入标准输入的文本。为空则只轮询输出',
       required: false
     },
-    { name: 'yield_time_ms', type: 'integer', description: '等待输出的毫秒数', required: false },
-    {
-      name: 'max_output_tokens',
-      type: 'integer',
-      description: '本次输出的 token 上限，默认 10000',
-      required: false
-    }
+    { name: 'yield_time_ms', type: 'integer', description: '等待输出的毫秒数', required: false }
   ],
   run(args, ctx) {
     return runWriteStdin(args, ctx.workspace)

@@ -1,7 +1,8 @@
 // Run: node tests/shell-exec-tty.test.cjs
 // 验证 shell_exec 对齐 WorkBuddy Bash 语义后的行为：
 // 默认 pty、run_in_background 后台任务、前台超时自动转后台、bash_output / kill_shell、
-// ANSI 清洗、退出码、交互输入、&/nohup 不再硬拒、后台配额。
+// ANSI 清洗、退出码、交互输入、&/nohup 不再硬拒、后台配额、
+// 前台超限输出落盘、后台输出边跑边落盘（filter 扫全文）。
 const assert = require('node:assert/strict')
 const { execSync } = require('node:child_process')
 const fs = require('node:fs')
@@ -420,6 +421,98 @@ async function main() {
   const missing = JSON.parse(bashOutput({ shell_id: 'bash_999999' }, workspace))
   assert.equal(missing.found, false)
   console.log('PASS 未知 shell_id 友好返回')
+
+  // 17. 输出超限：全文落盘到系统临时目录，回绝对路径 + 首尾预览，不丢中段
+  const huge = JSON.parse(await shellExec({ command: 'seq 1 20000' }, workspace))
+  assert.ok(huge.output_path, `超限应落盘：${JSON.stringify(Object.keys(huge))}`)
+  assert.equal(path.isAbsolute(huge.output_path), true, '应返回绝对路径')
+  const tmpRoot = fs.realpathSync(require('node:os').tmpdir())
+  assert.ok(
+    fs.realpathSync(huge.output_path).startsWith(tmpRoot),
+    `应落在系统临时目录下：${huge.output_path}`
+  )
+  // 文件名要能直接建在 Windows 上：不含冒号、斜杠、空格等字符
+  assert.match(path.basename(huge.output_path), /^[A-Za-z0-9._-]+$/, '文件名应跨平台安全')
+  const spilled = fs.readFileSync(huge.output_path, 'utf8')
+  assert.equal(spilled.split('\n').filter(Boolean).length, 20000, '落盘内容应是没被截断的全文')
+  assert.equal(huge.output_truncated, true)
+  assert.ok(huge.output_bytes > 100_000, `应报全文体积：${huge.output_bytes}`)
+  assert.ok(huge.output_lines >= 20000, `应报总行数：${huge.output_lines}`)
+  assert.ok(huge.output.length <= 41_000, `预览本身要小于内联上限：${huge.output.length}`)
+  assert.match(huge.output, /\b1\b/, '预览要保留开头')
+  assert.match(huge.output, /20000/, '预览要保留末尾')
+  assert.ok(huge.output.includes(huge.output_path), '省略标记里要给出文件路径，模型才知道去哪续看')
+  fs.rmSync(huge.output_path, { force: true })
+  console.log('PASS 超限输出落盘（临时目录 + 完整内容 + 路径提示）')
+
+  const small = JSON.parse(await shellExec({ command: 'echo SMALL_OUTPUT' }, workspace))
+  assert.equal(small.output_path, undefined, '未超限不应落盘')
+  assert.equal(small.output_truncated, undefined)
+  console.log('PASS 未超限不产生临时文件')
+
+  // 18. 后台任务输出边跑边落盘：内存只有尾部，文件里是全文
+  const streaming = JSON.parse(
+    await shellExec(
+      {
+        command: 'seq 1 40000; sleep 2',
+        run_in_background: true,
+        description: '落盘演示'
+      },
+      workspace
+    )
+  )
+  assert.ok(
+    streaming.output_path,
+    `后台应立即给 output_path：${JSON.stringify(Object.keys(streaming))}`
+  )
+  assert.equal(path.isAbsolute(streaming.output_path), true, '后台 output_path 应为绝对路径')
+  assert.match(path.basename(streaming.output_path), /^[A-Za-z0-9._-]+$/, '文件名应跨平台安全')
+  await sleep(700)
+  const midRun = JSON.parse(bashOutput({ shell_id: streaming.task_id }, workspace))
+  assert.equal(midRun.output_path, streaming.output_path, '路径要稳定，运行中途也是同一个文件')
+  assert.ok(fs.existsSync(midRun.output_path), '运行中途文件应已存在')
+  assert.ok(
+    fs.statSync(midRun.output_path).size > 150_000,
+    `中途文件里就应有完整字节：${fs.statSync(midRun.output_path).size}`
+  )
+  await sleep(2200)
+  const done = JSON.parse(bashOutput({ shell_id: streaming.task_id }, workspace))
+  assert.equal(done.status, 'completed')
+  assert.ok(done.output_bytes > 200_000, `应报全文体积：${done.output_bytes}`)
+  const spilledLines = fs.readFileSync(done.output_path, 'utf8').split('\n').filter(Boolean).length
+  assert.equal(spilledLines, 40000, '文件里应是完整 40000 行，不受内存 100k 窗口影响')
+  assert.ok(done.output.length <= 101_000, `内存窗口仍只回尾部：${done.output.length}`)
+  assert.equal(done.output_truncated, true)
+  // 被内存窗口裁掉的中段，filter 应扫全文捞出来
+  const filtered = JSON.parse(
+    bashOutput({ shell_id: streaming.task_id, filter: '^12345$' }, workspace)
+  )
+  assert.equal(filtered.filter_scope, 'file', '文件不大时 filter 应扫全文而不是窗口')
+  assert.match(filtered.output, /12345/)
+  fs.rmSync(done.output_path, { force: true })
+  console.log('PASS 后台输出边跑边落盘，filter 可查全文')
+
+  // 19. kill_shell 之后全文文件仍然保留
+  const willKill = JSON.parse(
+    await shellExec(
+      { command: 'seq 1 30000; sleep 30', run_in_background: true, description: '结束演示' },
+      workspace
+    )
+  )
+  await sleep(600)
+  const killedBg = JSON.parse(await killShell({ shell_id: willKill.task_id }, workspace))
+  assert.equal(killedBg.status, 'killed')
+  assert.ok(killedBg.output_path, 'kill 后仍要给出全文文件路径')
+  const afterKillLines = fs
+    .readFileSync(killedBg.output_path, 'utf8')
+    .split('\n')
+    .filter(Boolean).length
+  assert.ok(
+    afterKillLines >= 29_000 && afterKillLines <= 30_000,
+    `kill 后文件应保留已产出的输出：${afterKillLines}`
+  )
+  fs.rmSync(killedBg.output_path, { force: true })
+  console.log('PASS kill_shell 后完整输出文件仍在')
 
   console.log('\nALL PASS')
 }
