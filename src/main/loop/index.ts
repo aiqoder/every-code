@@ -1,7 +1,6 @@
 import { BrowserWindow, app, dialog, ipcMain, shell, type WebContents } from 'electron'
 import { hostname } from 'node:os'
-import type { LoopMessage, McpServerConfig } from '../../shared/loop'
-import { dispatch } from './agent/dispatch'
+import type { McpServerConfig } from '../../shared/loop'
 import { syncMcpServers } from './mcp/manager'
 import { gitRemoteOf } from './agent/git'
 import {
@@ -14,6 +13,7 @@ import {
   setWorkspaceName
 } from './agent/workspace'
 import { listInventory } from './inventory'
+import { startExecution, stopExecution, updateExecutionWorkspace } from './execution'
 import { registerCapabilityIpc } from './capability/ipc'
 import {
   clearInstalledEnv,
@@ -26,7 +26,6 @@ import {
 import { listPackageViews } from './package/view'
 import { archiveExists, packageArchive, writeArchive } from './package/export'
 import { packagesRoot, userToolsDir } from './package/paths'
-import { registerHttpProxy } from './proxy'
 import { registerEditorIpc } from './editor'
 import { registerGitIpc } from './git'
 import { builtinToolNames, toolNotes } from './tool'
@@ -40,13 +39,16 @@ import {
 import { ensureClientId } from './package/redact'
 
 export function registerLoop(): void {
-  ipcMain.handle('loop:dispatch', async (_event, message: LoopMessage) => dispatch(message))
   registerSessionIpc()
   registerCapabilityIpc()
-  registerHttpProxy()
   registerEditorIpc()
   registerGitIpc()
   ipcMain.handle('loop:list-inventory', async () => listInventory())
+  // 执行通道由主进程持有：渲染层只启停并订阅状态，不再自己开 WebSocket。
+  ipcMain.handle('loop:execution-start', (_event, clientId?: unknown) =>
+    startExecution(typeof clientId === 'string' ? clientId : '')
+  )
+  ipcMain.handle('loop:execution-stop', () => stopExecution())
   // 设备登记用：渲染层连接 /clients/ws 时上报本机名，控制端据此展示「哪台电脑」。
   ipcMain.handle('loop:hostname', () => hostname())
   // 渲染层从服务端拉到本机 MCP 配置后交给主进程连接；返回目录结果供回传服务端。
@@ -56,11 +58,18 @@ export function registerLoop(): void {
   ipcMain.handle('loop:get-workspace', () => getWorkspace())
   ipcMain.handle('loop:default-workspace', () => defaultWorkspace())
   ipcMain.handle('loop:list-workspace-entries', () => listWorkspaceEntries())
-  ipcMain.handle('loop:set-workspace', (_event, path: string) => setWorkspace(path))
+  ipcMain.handle('loop:set-workspace', (_event, path: string) => {
+    const next = setWorkspace(path)
+    updateExecutionWorkspace(next)
+    return next
+  })
   ipcMain.handle('loop:set-workspace-name', (_event, path: string, name: string) =>
     setWorkspaceName(path, name)
   )
-  ipcMain.handle('loop:clear-workspace', () => clearWorkspace())
+  ipcMain.handle('loop:clear-workspace', () => {
+    clearWorkspace()
+    updateExecutionWorkspace(getWorkspace())
+  })
   ipcMain.handle('loop:pick-directory', (event) => pickDirectory(event.sender))
   ipcMain.handle('loop:is-directory', (_event, path: string) => isDirectoryPath(path))
   ipcMain.handle('loop:git-remote', (_event, path: string) => gitRemoteOf(path))

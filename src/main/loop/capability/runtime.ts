@@ -102,7 +102,6 @@ export function resolveAgentRuntime(
     name: pkg.name,
     version: pkg.version,
     systemPrompt: pkg.systemPrompt,
-    maxSteps: pkg.maxSteps,
     tools,
     // 内置工具是后台「全局工具库」在客户端的实现：随客户端发布、所有智能体固定全量可用，
     // 不再由包清单声明，也不记用户勾选。

@@ -1,4 +1,4 @@
-import request from '@/utils/request'
+import { sdkCall } from '@/lib/sdk'
 import {
   normalizeTodo,
   todoTitleFromNote,
@@ -12,15 +12,10 @@ import {
 
 /**
  * 待办接口。和服务端约定：
- * - 响应统一 `{ code, msg, data }`，由 request 拦截器解包
+ * - 响应统一 `{ code, msg, data }`，由 SDK 解包
  * - 列表是 `{ list, total }`，和其它业务接口一致
  * - 时间是 ISO 字符串；重复按本地墙钟算，所以写操作和轮询都带 clientNow + tzOffset
  */
-
-interface Page<T> {
-  list?: T[]
-  total?: number
-}
 
 interface ListOptions {
   /** open：未完成；done：已完成。默认全部。 */
@@ -73,31 +68,12 @@ function mapItems(rows: unknown): TodoItem[] {
 }
 
 export async function listTodos(options: ListOptions = {}): Promise<TodoItem[]> {
-  const pageSize = 100
-  const result: TodoItem[] = []
-  for (let page = 1; page <= 20; page += 1) {
-    const data = (await request.get('/todos', {
-      params: { page, pageSize, status: options.status, workspaceId: options.workspaceId }
-    })) as unknown as Page<Record<string, unknown>>
-    const items = mapItems(data.list || [])
-    result.push(...items)
-    const total = typeof data.total === 'number' ? data.total : undefined
-    if (items.length < pageSize || (total !== undefined && result.length >= total)) break
-  }
-  return result
+  const rows = await sdkCall((client) => client.todos.list(options))
+  return mapItems(rows)
 }
 
 export async function fetchTodoCounts(): Promise<{ overdue: number; today: number }> {
-  const data = (await request.get('/todos/counts')) as unknown as {
-    overdue?: unknown
-    today?: unknown
-  }
-  const overdue = Number(data?.overdue)
-  const today = Number(data?.today)
-  return {
-    overdue: Number.isFinite(overdue) ? overdue : 0,
-    today: Number.isFinite(today) ? today : 0
-  }
+  return sdkCall((client) => client.todos.counts())
 }
 
 export async function createTodo(draft: TodoDraft, clock = currentClock()): Promise<TodoItem> {
@@ -114,8 +90,8 @@ export async function createTodo(draft: TodoDraft, clock = currentClock()): Prom
     refs: draft.refs,
     ...clock
   }
-  const data = (await request.post('/todos', body)) as unknown as Record<string, unknown> | null
-  const item = normalizeTodo(data || {})
+  const data = await sdkCall((client) => client.todos.create(body), { method: 'write' })
+  const item = normalizeTodo((data || {}) as unknown as Record<string, unknown>)
   if (!item) throw new Error('创建待办返回数据无效')
   return item
 }
@@ -128,11 +104,10 @@ export async function updateTodo(
   const payload: Record<string, unknown> = { ...patch }
   // 改正文时同步服务端的兼容 title 列，避免其它端拿到的短标签过期。
   if (typeof patch.note === 'string') payload.title = todoTitleFromNote(patch.note).slice(0, 255)
-  const data = (await request.put(`/todos/${encodeURIComponent(todoId)}`, {
-    ...payload,
-    ...clock
-  })) as unknown as Record<string, unknown> | null
-  const item = normalizeTodo((data || {}) as Record<string, unknown>)
+  const data = await sdkCall((client) => client.todos.update(todoId, { ...payload, ...clock }), {
+    method: 'write'
+  })
+  const item = normalizeTodo((data || {}) as unknown as Record<string, unknown>)
   if (!item) throw new Error('更新待办返回数据无效')
   return {
     item,
@@ -143,7 +118,7 @@ export async function updateTodo(
 }
 
 export async function deleteTodos(ids: string[]): Promise<void> {
-  await request.post('/todos/delete', { ids })
+  await sdkCall((client) => client.todos.delete(ids), { method: 'write' })
 }
 
 /**
@@ -154,24 +129,22 @@ export async function claimReminders(
   clientId: string,
   clock = currentClock()
 ): Promise<{ entries: TodoReminderEntry[]; timeSource: string }> {
-  const data = (await request.post('/todos/reminders/claim', {
-    clientId,
-    ...clock
-  })) as unknown as { list?: unknown; timeSource?: unknown }
-  const rows = Array.isArray(data?.list) ? data.list : []
+  const data = await sdkCall(
+    (client) => client.todos.claimReminders({ clientId, ...clock }),
+    { method: 'write' }
+  )
+  const rows = Array.isArray(data?.entries) ? data.entries : []
   const entries: TodoReminderEntry[] = []
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue
-    const item = normalizeTodo(row as Record<string, unknown>)
+    const raw = row as unknown as Record<string, unknown>
+    const item = normalizeTodo(raw)
     if (!item) continue
     entries.push({
       id: item.id,
       note: item.note,
       dueAt: item.dueAt,
-      occurrenceAt:
-        typeof (row as Record<string, unknown>).occurrenceAt === 'string'
-          ? ((row as Record<string, unknown>).occurrenceAt as string)
-          : item.dueAt,
+      occurrenceAt: typeof raw.occurrenceAt === 'string' ? raw.occurrenceAt : item.dueAt,
       repeat: item.repeat,
       remindBefore: item.remindBefore,
       priority: item.priority
@@ -189,12 +162,16 @@ export async function ackReminders(
   entries: TodoReminderEntry[],
   ok: boolean
 ): Promise<void> {
-  await request.post('/todos/reminders/ack', {
-    clientId,
-    ok,
-    entries: entries.map((entry) => ({
-      id: entry.id,
-      occurrenceAt: entry.occurrenceAt ?? entry.dueAt
-    }))
-  })
+  await sdkCall(
+    (client) =>
+      client.todos.ackReminders({
+        clientId,
+        ok,
+        entries: entries.map((entry) => ({
+          id: entry.id,
+          occurrenceAt: entry.occurrenceAt ?? entry.dueAt ?? ''
+        }))
+      }),
+    { method: 'write' }
+  )
 }

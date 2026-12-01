@@ -2,7 +2,6 @@ import { parse } from 'yaml'
 import { compareVersions, parseVersion } from './version'
 
 const idPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/
-const maxSteps = 999
 
 /** 系统提示词文件名固定为包根的 prompt.md，不在 manifest.yaml 里声明。 */
 export const PROMPT_FILE = 'prompt.md'
@@ -15,7 +14,6 @@ export interface Manifest {
   author: string
   minClientVersion: string
   avatar: string
-  maxSteps: number
   skills: string[]
 }
 
@@ -30,6 +28,9 @@ export interface Manifest {
  *
  * 清单也不声明 predefinedTools：内置工具（read / shell_exec…）由后台「全局工具库」
  * 提供给所有智能体，客户端固定全量注册，包既不能选装也不能排除。老包里写着的会被忽略，不报错。
+ *
+ * 清单也不声明 maxSteps：单轮步数由 agent loop 代码内的默认值决定，包不再配置。
+ * 老包里写着的 maxSteps: 会被忽略，不报错。
  */
 export function parseManifest(text: string): Manifest {
   let raw: unknown
@@ -51,7 +52,6 @@ export function parseManifest(text: string): Manifest {
     author: textOf(record.author),
     minClientVersion: textOf(record.minClientVersion),
     avatar: textOf(record.avatar),
-    maxSteps: numberOf(record.maxSteps),
     skills: stringList(record.skills)
   }
   validateManifest(manifest)
@@ -81,9 +81,6 @@ function validateManifest(manifest: Manifest): void {
     }
   }
   if (manifest.avatar) assertRelPath(manifest.avatar, 'avatar')
-  if (manifest.maxSteps < 0 || manifest.maxSteps > maxSteps) {
-    throw new Error(`manifest: maxSteps 需在 0-${maxSteps} 之间`)
-  }
   const seenSkills = new Set<string>()
   for (const skill of manifest.skills) {
     if (!skill || skill === '.' || skill === '..' || /[\\/]/.test(skill)) {
@@ -120,11 +117,4 @@ function stringList(value: unknown): string[] {
 function textOf(value: unknown): string {
   if (value == null) return ''
   return String(value).trim()
-}
-
-function numberOf(value: unknown): number {
-  if (value == null || value === '') return 0
-  const parsed = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(parsed)) throw new Error('manifest: maxSteps 无效')
-  return parsed
 }

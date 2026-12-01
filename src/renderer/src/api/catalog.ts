@@ -1,7 +1,7 @@
 import { listAllLlmModels } from '@/api/llm'
 import { isProviderEnabled } from '@/lib/providerEnabled'
+import { sdkCall } from '@/lib/sdk'
 import { DEFAULT_AGENT_LABEL, isLegacyBuiltinKey } from '@shared/builtinAgent'
-import request from '@/utils/request'
 
 export { DEFAULT_AGENT_LABEL }
 
@@ -38,10 +38,6 @@ export interface ModelItem {
   attachment?: boolean
 }
 
-interface Page<T> {
-  list?: T[]
-}
-
 /**
  * 聊天可选的智能体 = 本机已安装的智能体（包）。
  * 服务端不再下发全局智能体；提示词、工具、技能都从本机目录读，随请求带给服务端。
@@ -63,10 +59,8 @@ export async function listAgents(): Promise<AgentItem[]> {
  * 智能体定义在本机包里，服务端只保留一份执行用的投影。
  */
 export function listServerAgents(): Promise<AgentItem[]> {
-  return request.get('/agents').then((data) => {
-    const page = data as unknown as Page<Partial<AgentItem>> | Partial<AgentItem>[]
-    const list = Array.isArray(page) ? page : page.list || []
-    return list.flatMap((item) => {
+  return sdkCall((client) => client.agents.list()).then((list) =>
+    list.flatMap((item) => {
       if (!item || typeof item.id !== 'number') return []
       return [
         {
@@ -78,7 +72,7 @@ export function listServerAgents(): Promise<AgentItem[]> {
         }
       ]
     })
-  })
+  )
 }
 
 /**

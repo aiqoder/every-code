@@ -1,4 +1,5 @@
-import request from '@/utils/request'
+import { sdkCall } from '@/lib/sdk'
+import type { ScheduleRunFinishInput } from 'chengzi-agent-sdk/browser'
 import { DEFAULT_AGENT_LABEL, isLegacyBuiltinKey } from '@shared/builtinAgent'
 import {
   computeNextRun,
@@ -13,10 +14,6 @@ import {
   type ScheduleRunPatch,
   type ScheduledTask
 } from '@shared/schedule'
-
-interface ListResp<T> {
-  list?: T[]
-}
 
 interface SaveTaskReq extends ScheduleDraft {
   clientId: string
@@ -106,29 +103,27 @@ function toRun(raw: Record<string, unknown>): ScheduleRun | null {
 }
 
 export function listScheduleTasks(workspaceId?: number): Promise<ScheduledTask[]> {
-  return request.get('/schedules/tasks', { params: { workspaceId } }).then((data) => {
-    const page = data as unknown as ListResp<Record<string, unknown>>
-    return (page.list || []).flatMap((item) => {
-      const task = toTask(item)
+  return sdkCall((client) => client.schedules.listTasks(workspaceId)).then((rows) =>
+    rows.flatMap((item) => {
+      const task = toTask(item as unknown as Record<string, unknown>)
       return task ? [task] : []
     })
-  })
+  )
 }
 
 export function listScheduleRuns(workspaceId?: number): Promise<ScheduleRun[]> {
-  return request.get('/schedules/runs', { params: { workspaceId } }).then((data) => {
-    const page = data as unknown as ListResp<Record<string, unknown>>
-    return (page.list || []).flatMap((item) => {
-      const run = toRun(item)
+  return sdkCall((client) => client.schedules.listRuns(workspaceId)).then((rows) =>
+    rows.flatMap((item) => {
+      const run = toRun(item as unknown as Record<string, unknown>)
       return run ? [run] : []
     })
-  })
+  )
 }
 
 export function saveScheduleTask(draft: ScheduleDraft, clientId: string): Promise<ScheduledTask> {
   const plan = planNextRun(draft)
   const body = { ...draft, clientId, ...plan } satisfies SaveTaskReq
-  return request.post('/schedules/tasks', body).then((data) => {
+  return sdkCall((client) => client.schedules.saveTask(body), { method: 'write' }).then((data) => {
     const task = toTask(data as unknown as Record<string, unknown>)
     if (!task) throw new Error('保存任务返回数据无效')
     return task
@@ -136,7 +131,9 @@ export function saveScheduleTask(draft: ScheduleDraft, clientId: string): Promis
 }
 
 export function deleteScheduleTasks(ids: string[]): Promise<void> {
-  return request.post('/schedules/tasks/delete', { ids })
+  return sdkCall((client) => client.schedules.deleteTasks(ids), { method: 'write' }).then(
+    () => undefined
+  )
 }
 
 export function setScheduleTaskEnabled(
@@ -144,7 +141,10 @@ export function setScheduleTaskEnabled(
   enabled: boolean,
   nextRunAt?: string
 ): Promise<void> {
-  return request.put(`/schedules/tasks/${id}/enabled`, enableBody(enabled, nextRunAt))
+  const body = enableBody(enabled, nextRunAt)
+  return sdkCall((client) => client.schedules.setTaskEnabled(id, body), {
+    method: 'write'
+  }).then(() => undefined)
 }
 
 /**
@@ -155,10 +155,9 @@ export function tickSchedules(
   clientId: string,
   tasks: ScheduledTask[]
 ): Promise<{ fires: ScheduleFire[]; missing: ScheduleRun[] }> {
-  return request.post('/schedules/tick', { clientId }).then((data) => {
-    const page = data as unknown as ListResp<Record<string, unknown>>
-    const runs = (page.list || []).flatMap((item) => {
-      const run = toRun(item)
+  return sdkCall((client) => client.schedules.tick(clientId), { method: 'write' }).then((rows) => {
+    const runs = rows.flatMap((item) => {
+      const run = toRun(item as unknown as Record<string, unknown>)
       return run ? [run] : []
     })
     return resolveTicks(runs, tasks)
@@ -166,7 +165,7 @@ export function tickSchedules(
 }
 
 export function runScheduleNow(task: ScheduledTask): Promise<ScheduleFire> {
-  return request.post('/schedules/runs/now', { id: task.id }).then((data) => {
+  return sdkCall((client) => client.schedules.runNow(task.id), { method: 'write' }).then((data) => {
     const run = toRun(data as unknown as Record<string, unknown>)
     if (!run) throw new Error('运行任务返回数据无效')
     return { task, run }
@@ -179,13 +178,20 @@ export function finishScheduleRun(
   nextRunAt?: string
 ): Promise<void> {
   // undefined 省略由服务端保持计划；'' 显式清空，表示客户端算不出后续执行。
-  return request.post(`/schedules/runs/${runId}/finish`, finishRunBody(patch, nextRunAt))
+  const body = finishRunBody(patch, nextRunAt) as unknown as ScheduleRunFinishInput
+  return sdkCall((client) => client.schedules.finishRun(runId, body), {
+    method: 'write'
+  }).then(() => undefined)
 }
 
 export function archiveScheduleRuns(ids: string[], archived: boolean): Promise<void> {
-  return request.post('/schedules/runs/archive', { ids, archived })
+  return sdkCall((client) => client.schedules.archiveRuns(ids, archived), {
+    method: 'write'
+  }).then(() => undefined)
 }
 
 export function deleteScheduleRuns(ids: string[]): Promise<void> {
-  return request.post('/schedules/runs/delete', { ids })
+  return sdkCall((client) => client.schedules.deleteRuns(ids), { method: 'write' }).then(
+    () => undefined
+  )
 }

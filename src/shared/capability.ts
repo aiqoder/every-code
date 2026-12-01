@@ -182,7 +182,6 @@ export interface LocalAgentManifest {
   name: string
   version: string
   systemPrompt: string
-  maxSteps: number
   tools: { name: string; description: string; version: string; parameters: CapabilityToolParam[] }[]
   /** 本机内置工具全集，对应后台「全局工具库」；所有智能体一致，不随包或用户勾选变化。 */
   predefinedTools: string[]

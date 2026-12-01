@@ -75,11 +75,21 @@ await withMainModules({ manifest: '/src/main/loop/package/manifest.ts' }, ({ man
     )
     assert(m.id === 'demo-pkg', '老字段应整体忽略，不参与校验')
   })
+
+  check('老包里的 maxSteps 被忽略，不再解析', () => {
+    const m = parseManifest('id: demo-pkg\nname: 演示\nversion: 1.0.0\nmaxSteps: 9999\n')
+    assert(!('maxSteps' in m), '清单不再声明步数，老字段应忽略')
+  })
 })
 
 check('同步体不携带内置工具名单', () => {
   const body = packageSyncBody(basePackage())
   assert(!('predefinedTools' in body), '同步体不能出现内置工具名单')
+})
+
+check('同步体不携带 maxSteps', () => {
+  const body = packageSyncBody(basePackage({ maxSteps: 20 }))
+  assert(!('maxSteps' in body), '步数由 agent loop 默认值决定，同步体不能再带 maxSteps')
 })
 
 check('包上残留的老字段不会漏进同步体', () => {

@@ -1,4 +1,4 @@
-import request from '@/utils/request'
+import { sdkCall } from '@/lib/sdk'
 
 export interface LlmProvider {
   id: number
@@ -80,69 +80,68 @@ export interface LlmPresets {
   models: LlmPresetModel[]
 }
 
-const pageSize = 100
-
 export function listLlmProviders(): Promise<LlmProvider[]> {
-  return request.get('/llm-providers', { params: { all: 1 } }).then((data) => readProviders(data))
+  return sdkCall((client) => client.models.listProviders({ all: true })).then((data) =>
+    readProviders(data)
+  )
 }
 
 export function createLlmProvider(payload: ProviderPayload): Promise<LlmProvider> {
-  return request.post('/llm-providers', payload).then((data) => requireProvider(data))
+  return sdkCall((client) => client.models.createProvider(payload), { method: 'write' }).then(
+    (data) => requireProvider(data)
+  )
 }
 
 export function updateLlmProvider(id: number, payload: ProviderPayload): Promise<LlmProvider> {
-  return request.put(`/llm-providers/${id}`, payload).then((data) => requireProvider(data))
+  return sdkCall((client) => client.models.updateProvider(id, payload), {
+    method: 'write'
+  }).then((data) => requireProvider(data))
 }
 
 export function deleteLlmProvider(id: number): Promise<void> {
-  return request.delete(`/llm-providers/${id}`).then(() => undefined)
+  return sdkCall((client) => client.models.removeProvider(id), { method: 'write' }).then(
+    () => undefined
+  )
 }
 
 export function listRemoteModels(providerId: number): Promise<string[]> {
-  return request
-    .get(`/llm-providers/${providerId}/remote-models`, { timeout: 25000 })
-    .then((data) => readStrings(readRecord(data)?.list))
+  // SDK 的 remoteModels 自带 25s 超时，慢模型服务不会卡住界面。
+  return sdkCall((client) => client.models.remoteModels(providerId)).then((list) =>
+    readStrings(list)
+  )
 }
 
 export async function listAllLlmModels(): Promise<LlmModel[]> {
-  const all: LlmModel[] = []
-  let page = 1
-  let total = Number.POSITIVE_INFINITY
-  while (all.length < total && page <= 50) {
-    const data = await request.get('/llm-models', { params: { page, pageSize } })
-    const body = readRecord(data)
-    const batch = readModels(body?.list)
-    const reported = body?.total
-    total = typeof reported === 'number' && Number.isFinite(reported) ? reported : all.length + batch.length
-    all.push(...batch)
-    if (batch.length < pageSize) break
-    page += 1
-  }
-  return all
+  const list = await sdkCall((client) => client.models.listAll())
+  return readModels(list)
 }
 
 export function createLlmModel(payload: ModelPayload): Promise<LlmModel> {
-  return request.post('/llm-models', payload).then((data) => requireModel(data))
+  return sdkCall((client) => client.models.create(payload), { method: 'write' }).then((data) =>
+    requireModel(data)
+  )
 }
 
 export function updateLlmModel(id: number, payload: ModelPayload): Promise<LlmModel> {
-  return request.put(`/llm-models/${id}`, payload).then((data) => requireModel(data))
+  return sdkCall((client) => client.models.update(id, payload), { method: 'write' }).then((data) =>
+    requireModel(data)
+  )
 }
 
 export function deleteLlmModel(id: number): Promise<void> {
-  return request.delete(`/llm-models/${id}`).then(() => undefined)
+  return sdkCall((client) => client.models.remove(id), { method: 'write' }).then(() => undefined)
 }
 
 export function listInputCapabilities(): Promise<string[]> {
-  return request.get('/llm-models/input-capabilities').then((data) => {
-    const list = readStrings(readRecord(data)?.list)
+  return sdkCall((client) => client.models.inputCapabilities()).then((data) => {
+    const list = readStrings(data)
     return list.length ? list : ['text', 'image', 'pdf']
   })
 }
 
 /** 拉取服务端内置厂商与模型能力预置。旧服务端无此接口时抛错，调用方回退到本地预置。 */
 export function listLlmPresets(): Promise<LlmPresets> {
-  return request.get('/llm-model-presets').then((data) => readPresets(data))
+  return sdkCall((client) => client.models.presets()).then((data) => readPresets(data))
 }
 
 function readProviders(data: unknown): LlmProvider[] {

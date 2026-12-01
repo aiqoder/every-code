@@ -1,4 +1,4 @@
-import request from '@/utils/request'
+import { sdkCall } from '@/lib/sdk'
 
 export interface Workspace {
   id: number
@@ -24,18 +24,15 @@ export interface WorkspaceInput {
 /** 列表范围。缺省 active 是客户端语义，只返回未归档的空间。 */
 export type WorkspaceStatus = 'active' | 'archived' | 'all'
 
-export async function listWorkspaces(
+export function listWorkspaces(
   clientId: string,
   status: WorkspaceStatus = 'active'
 ): Promise<Workspace[]> {
-  const data = (await request.get('/workspaces', {
-    params: { clientId, ...(status === 'active' ? {} : { status }) }
-  })) as unknown as { list?: Workspace[] }
-  return data.list || []
+  return sdkCall((client) => client.workspaces.list(clientId, status))
 }
 
 export function createWorkspace(input: WorkspaceInput, clientId: string): Promise<Workspace> {
-  return request.post('/workspaces', { ...input, clientId }) as unknown as Promise<Workspace>
+  return sdkCall((client) => client.workspaces.create(input, clientId), { method: 'write' })
 }
 
 export function updateWorkspace(
@@ -43,36 +40,31 @@ export function updateWorkspace(
   input: WorkspaceInput,
   clientId: string
 ): Promise<Workspace> {
-  return request.put(`/workspaces/${id}`, {
-    ...input,
-    clientId
-  }) as unknown as Promise<Workspace>
+  return sdkCall((client) => client.workspaces.update(id, input, clientId), { method: 'write' })
 }
 
 /** 归档空间。工作空间没有删除语义，归档只是让它从列表里隐去，可随时恢复。 */
 export function archiveWorkspace(id: number, clientId: string): Promise<Workspace> {
-  return request.post(`/workspaces/${id}/archive`, { clientId }) as unknown as Promise<Workspace>
+  return sdkCall((client) => client.workspaces.archive(id, clientId), { method: 'write' })
 }
 
 /** 恢复已归档的空间。 */
 export function unarchiveWorkspace(id: number, clientId: string): Promise<Workspace> {
-  return request.post(`/workspaces/${id}/unarchive`, { clientId }) as unknown as Promise<Workspace>
+  return sdkCall((client) => client.workspaces.unarchive(id, clientId), { method: 'write' })
 }
 
 /**
  * 把旧版本按目录保存的会话和任务归入指定空间。
  * 只处理仍未归属（workspace_id=0）的记录，已有归属不会被覆盖。
  */
-export async function importWorkspaceDirectories(
+export function importWorkspaceDirectories(
   workspaceId: number,
   clientId: string,
   paths: string[]
 ): Promise<{ unassigned: number }> {
-  const data = (await request.post(`/workspaces/${workspaceId}/import`, {
-    clientId,
-    paths
-  })) as unknown as { unassigned?: number }
-  return { unassigned: data.unassigned || 0 }
+  return sdkCall((client) => client.workspaces.importDirectories(workspaceId, clientId, paths), {
+    method: 'write'
+  })
 }
 
 export function routeWorkspaceId(value: unknown): number | undefined {
@@ -89,27 +81,22 @@ export interface WorkspaceDirectoryBinding {
 }
 
 /** 拉取该客户端全部空间的目录绑定（含归档空间的绑定）。 */
-export async function listWorkspaceDirectories(
+export function listWorkspaceDirectories(
   clientId: string
 ): Promise<WorkspaceDirectoryBinding[]> {
-  const data = (await request.get('/workspaces/directories', {
-    params: { clientId }
-  })) as unknown as { list?: WorkspaceDirectoryBinding[] }
-  return data.list || []
+  return sdkCall((client) => client.workspaces.listDirectories(clientId))
 }
 
 /**
  * 用 paths 整体覆盖指定空间的目录列表（空数组表示清空）。
  * 目录已挂在别的空间时服务端会改挂到当前空间；幂等。
  */
-export async function setWorkspaceDirectories(
+export function setWorkspaceDirectories(
   workspaceId: number,
   clientId: string,
   paths: string[]
 ): Promise<WorkspaceDirectoryBinding[]> {
-  const data = (await request.put(`/workspaces/${workspaceId}/directories`, {
-    clientId,
-    paths
-  })) as unknown as { list?: WorkspaceDirectoryBinding[] }
-  return data.list || []
+  return sdkCall((client) => client.workspaces.setDirectories(workspaceId, clientId, paths), {
+    method: 'write'
+  })
 }

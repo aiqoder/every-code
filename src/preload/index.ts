@@ -14,10 +14,9 @@ import type {
 } from '../shared/capability'
 import type {
   LoopAgentHome,
+  LoopExecutionStatus,
   LoopInventory,
-  LoopMessage,
   LoopPackage,
-  LoopProxyFrame,
   McpCatalogResult,
   McpServerConfig,
   WorkspaceEntry
@@ -85,31 +84,17 @@ const api = {
       ipcRenderer.invoke('session:client-id', legacy)
   },
   loop: {
-    dispatch: (message: LoopMessage): Promise<LoopMessage> =>
-      ipcRenderer.invoke('loop:dispatch', message),
-    /**
-     * 代发一次隧道 HTTP 请求。帧经 onHttpProxyFrame 逐条回传，
-     * done 为 true 时表示本次调用结束。返回 promise 只表示请求已开始。
-     */
-    startHttpProxy: (
-      key: string,
-      payload: { url: string; method: string; headers?: Record<string, string>; body?: string }
-    ): Promise<void> => ipcRenderer.invoke('loop:http-proxy-start', key, payload),
-    cancelHttpProxy: (key: string): void => ipcRenderer.send('loop:http-proxy-cancel', key),
-    onHttpProxyFrame: (
-      cb: (key: string, frame: LoopProxyFrame | null, done: boolean) => void
-    ): (() => void) => {
-      const listener = (
-        _event: IpcRendererEvent,
-        key: string,
-        frame: LoopProxyFrame | null,
-        done: boolean
-      ): void => {
-        cb(key, frame, done)
-      }
-      ipcRenderer.on('loop:http-proxy-frame', listener)
+    /** 启动主进程执行通道；已连接时直接返回当前状态。 */
+    executionStart: (clientId?: string): Promise<LoopExecutionStatus> =>
+      ipcRenderer.invoke('loop:execution-start', clientId),
+    /** 页面全部释放后停止执行通道。 */
+    executionStop: (): Promise<void> => ipcRenderer.invoke('loop:execution-stop'),
+    /** 主进程执行通道的状态变化（connecting / open / closed / idle）。 */
+    onExecutionStatus: (cb: (status: LoopExecutionStatus) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, status: LoopExecutionStatus): void => cb(status)
+      ipcRenderer.on('loop:execution-status', listener)
       return () => {
-        ipcRenderer.removeListener('loop:http-proxy-frame', listener)
+        ipcRenderer.removeListener('loop:execution-status', listener)
       }
     },
     getWorkspace: (): Promise<string> => ipcRenderer.invoke('loop:get-workspace'),

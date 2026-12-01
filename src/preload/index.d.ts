@@ -13,10 +13,9 @@ import type {
 } from '../shared/capability'
 import type {
   LoopAgentHome,
+  LoopExecutionStatus,
   LoopInventory,
-  LoopMessage,
   LoopPackage,
-  LoopProxyFrame,
   McpCatalogResult,
   McpServerConfig,
   WorkspaceEntry
@@ -75,15 +74,12 @@ export interface DesktopApi {
     clientId: (legacy?: string) => Promise<string>
   }
   loop: {
-    dispatch: (message: LoopMessage) => Promise<LoopMessage>
-    startHttpProxy: (
-      key: string,
-      payload: { url: string; method: string; headers?: Record<string, string>; body?: string }
-    ) => Promise<void>
-    cancelHttpProxy: (key: string) => void
-    onHttpProxyFrame: (
-      cb: (key: string, frame: LoopProxyFrame | null, done: boolean) => void
-    ) => () => void
+    /** 启动主进程执行通道；已连接时直接返回当前状态。 */
+    executionStart: (clientId?: string) => Promise<LoopExecutionStatus>
+    /** 页面全部释放后停止执行通道。 */
+    executionStop: () => Promise<void>
+    /** 主进程执行通道的状态变化。 */
+    onExecutionStatus: (cb: (status: LoopExecutionStatus) => void) => () => void
     getWorkspace: () => Promise<string>
     defaultWorkspace: () => Promise<string>
     listWorkspaceEntries: () => Promise<WorkspaceEntry[]>

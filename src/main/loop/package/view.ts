@@ -54,7 +54,6 @@ function toView(
     author: manifest.author,
     avatar: avatarOf(root, manifest.avatar),
     systemPrompt: existsSync(promptFile) ? readFileSync(promptFile, 'utf8') : '',
-    maxSteps: manifest.maxSteps,
     remoteId: record.remoteId,
     source: record.source,
     skills: skillsOf(root, manifest),

@@ -1,12 +1,7 @@
-import { readApiBase, readApiKey } from '@/lib/sessionConfig'
-import request from '@/utils/request'
-import type { ChatBody, ChatEvent } from './chat'
+import { sdkCall, sdkClient } from '@/lib/sdk'
+import type { ChatBody, ChatEvent, RunBoard, RunFrame } from 'chengzi-agent-sdk/browser'
 
-/** 共享运行事件：在 ChatEvent 之上带 runId 与本轮内单调递增的 seq。 */
-export interface RunFrame extends ChatEvent {
-  runId?: string
-  seq?: number
-}
+export type { RunFrame }
 
 /**
  * 发起一轮挂在会话上的运行，立即返回 runId。
@@ -20,13 +15,19 @@ export function startRun(
   conversationId: number,
   body: ChatBody
 ): Promise<{ runId: string; conversationId: number }> {
-  return request.post(`/conversations/${conversationId}/runs`, body, { retry: false })
+  return sdkCall((client) => client.runs.start(conversationId, body), {
+    method: 'write',
+    retry: false
+  })
 }
 
 /** 停止会话当前运行；所有订阅端（包括手机）都会收到 run_stopped。 */
 export function stopRun(conversationId: number): Promise<{ ok: boolean }> {
   // 重复停止只会回「当前没有正在进行的运行」，不影响结果，但没必要在客户端重发。
-  return request.post(`/conversations/${conversationId}/runs/stop`, undefined, { retry: false })
+  return sdkCall((client) => client.runs.stop(conversationId), {
+    method: 'write',
+    retry: false
+  })
 }
 
 export interface RunSubscribeOptions {
@@ -41,56 +42,15 @@ export interface RunSubscribeOptions {
  * 多端同时订阅同一会话即可实时看到同一轮运行；没有运行时服务端推 idle 并保持连接。
  * 连接结束（断开/服务器关闭）时 Promise 结算，由调用方带游标重连。
  */
-export async function subscribeRunEvents(
+export function subscribeRunEvents(
   conversationId: number,
   opts: RunSubscribeOptions
 ): Promise<void> {
-  const base = readApiBase()
-  const apiKey = readApiKey()
-  const url = new URL(`${base}/conversations/${conversationId}/runs/events`)
-  if (apiKey) url.searchParams.set('api_key', apiKey)
-  if (opts.after) url.searchParams.set('after', opts.after)
-  const res = await fetch(url, {
-    headers: { Accept: 'text/event-stream' },
-    signal: opts.signal
+  return sdkClient().runs.subscribe(conversationId, {
+    after: opts.after,
+    signal: opts.signal,
+    onEvent: opts.onFrame
   })
-  if (!res.ok || !res.body) {
-    const text = await res.text().catch(() => '')
-    throw new Error(text || `订阅失败: HTTP ${res.status}`)
-  }
-  const contentType = res.headers.get('content-type') || ''
-  if (contentType.includes('application/json')) {
-    const payload = (await res.json()) as { msg?: string; sysMsg?: string; code?: number }
-    if (payload.code) throw new Error(payload.msg || payload.sysMsg || '订阅失败')
-    return
-  }
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    buffer = buffer.replace(/\r\n/g, '\n')
-    const parts = buffer.split('\n\n')
-    buffer = parts.pop() || ''
-    for (const part of parts) emit(part, opts.onFrame)
-  }
-  if (buffer.trim()) emit(buffer, opts.onFrame)
-}
-
-function emit(part: string, onFrame: (frame: RunFrame) => void): void {
-  const data = part
-    .split('\n')
-    .filter((line) => line.startsWith('data:'))
-    .map((line) => line.slice(5).trim())
-    .join('\n')
-  if (!data) return
-  try {
-    onFrame(JSON.parse(data) as RunFrame)
-  } catch {
-    // 忽略无法解析的心跳或半包
-  }
 }
 
 /**
@@ -162,4 +122,15 @@ export async function runChatOnce(
   } finally {
     signal.removeEventListener('abort', stopOnAbort)
   }
+}
+
+/** 看板类型由 SDK 提供，客户端只做转发，避免两边字段漂移。 */
+export type { RunBoard, RunBoardItem, RunBoardStatus } from 'chengzi-agent-sdk/browser'
+
+/**
+ * GET /api/runs/board：当前用户仍在跑、以及刚跑完（服务端保留期内）的运行。
+ * 这是「这个会话到底跑完没有」的权威答案：切走会话、重开应用、别的端发起都一样。
+ */
+export function fetchRunBoard(): Promise<RunBoard> {
+  return sdkCall((client) => client.runs.board())
 }

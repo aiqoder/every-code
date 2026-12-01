@@ -4,7 +4,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { useTodoStore } from '@/stores/todoStore'
 import { useTerminalStore } from '@/stores/terminalStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { useRunStore, type RunRecord } from '@/stores/runStore'
+import { useRunStore, type RunStatus } from '@/stores/runStore'
+import { useRunBoardStore } from '@/stores/runBoardStore'
+import type { RunBoardItem } from '@/api/runs'
 import { setPendingTodoOpen } from '@/lib/todoReminder'
 import { setPendingTerminalOpen } from '@/lib/pendingTerminal'
 import type { TerminalSessionInfo } from '@shared/terminal'
@@ -25,6 +27,7 @@ const terminalStore = useTerminalStore()
 const todoStore = useTodoStore()
 const spaces = useWorkspaceStore()
 const runStore = useRunStore()
+const runBoard = useRunBoardStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -141,21 +144,90 @@ const todoPreview = computed<TodoItem[]>(() =>
 
 const currentWorkspaceId = computed(() => routeWorkspaceId(route.query.workspaceId))
 
-/** 有小坞提示的会话：正在跑的排前面，跑完的排后面。 */
-const conversationRuns = computed<RunRecord[]>(() =>
-  Object.values(runStore.runs)
-    .slice()
-    .sort((a, b) => {
-      if (a.status !== b.status) return a.status === 'running' ? -1 : 1
-      return (b.finishedAt || b.startedAt) - (a.finishedAt || a.startedAt)
+interface DockRun {
+  key: string
+  conversationId: number
+  status: RunStatus
+  startedAt: number
+  finishedAt: number | null
+  error: string
+  workspace: string
+  title: string
+  /** 来自服务端看板的那一条；本机乐观提示为 null。 */
+  board: RunBoardItem | null
+}
+
+/**
+ * 本机刚发出去、看板还没轮询到的窗口里也要看得见，所以留一个短时的本地兜底。
+ * 兜底必须有期限：本机那条 run 的 Promise 可能因为切走会话、重启而永远不结算，
+ * 不能让它以「正在执行」的身份常驻，否则看板修好了胶囊还是脏的。
+ */
+const LOCAL_GRACE = 3 * 60 * 1000
+
+/** 本机记录还有多久算「新鲜」：以最后一次已知动作为准，跑完的用 finishedAt。 */
+function localFresh(record: { status: RunStatus; startedAt: number; finishedAt: number | null }): boolean {
+  const stamp = record.finishedAt ?? record.startedAt
+  return Date.now() - stamp < LOCAL_GRACE
+}
+
+function toDockRun(item: RunBoardItem): DockRun {
+  const status: RunStatus =
+    item.status === 'running' ? 'running' : item.status === 'done' ? 'done' : 'failed'
+  const error =
+    item.status === 'stopped' ? '已停止' : item.status === 'failed' ? item.error || '执行失败' : ''
+  return {
+    key: `${item.conversationId}:${item.runId}`,
+    conversationId: item.conversationId,
+    status,
+    startedAt: item.startedAt,
+    finishedAt: item.finishedAt || null,
+    error,
+    workspace: item.workspace || '',
+    title: item.title || '',
+    board: item
+  }
+}
+
+/**
+ * 有小坞提示的会话：服务端看板说了算，正在跑的排前面。
+ *
+ * 看板在两分钟内保留刚结束的一轮，超过之后才消失；本机 runStore 只负责
+ * 「刚发出去还没被轮询到」和「发送就失败」这两种看板看不到的短窗口。
+ */
+const conversationRuns = computed<DockRun[]>(() => {
+  const boardRows = runBoard.runs
+    .filter((item) => item.status === 'running' || !runBoard.acknowledged(item))
+    .map(toDockRun)
+  const seen = new Set(boardRows.map((row) => row.conversationId))
+  const localRows = Object.values(runStore.runs)
+    .filter((record) => !seen.has(record.conversationId))
+    .filter((record) => {
+      // 看板连不上时才退化成只信本机，此时正在跑的记录允许继续显示。
+      if (!runBoard.online && record.status === 'running') return true
+      return localFresh(record)
     })
-)
+    .map<DockRun>((record) => ({
+      key: `local:${record.conversationId}`,
+      conversationId: record.conversationId,
+      status: record.status,
+      startedAt: record.startedAt,
+      finishedAt: record.finishedAt,
+      error: record.error,
+      workspace: record.workspace,
+      title: '',
+      board: null
+    }))
+  return [...boardRows, ...localRows].sort((a, b) => {
+    if (a.status !== b.status) return a.status === 'running' ? -1 : 1
+    return (b.finishedAt || b.startedAt) - (a.finishedAt || a.startedAt)
+  })
+})
 
 const conversationCount = computed(() => conversationRuns.value.length)
 /** 面板里最多列 6 条，多了靠滚动看。 */
 const conversationPreview = computed(() => conversationRuns.value.slice(0, 6))
 
-function runLabel(record: RunRecord): string {
+function runLabel(record: DockRun): string {
   if (record.status === 'running') return '正在执行'
   if (record.status === 'failed') return record.error || '执行失败'
   return '已跑完'
@@ -241,13 +313,16 @@ async function openTerminal(session: TerminalSessionInfo): Promise<void> {
  * 目录可能属于别的项目，先把当前目录切过去，再带着 conversation 参数进对话页；
  * 在同一个项目里就只是换一条会话，不会重挂载对话页。
  */
-async function openConversationRun(record: RunRecord): Promise<void> {
+async function openConversationRun(record: DockRun): Promise<void> {
   if (Date.now() < suppressClickUntil) return
   expanded.value = null
   const targetId = await workspaceIdForDir(record.workspace)
   if (!targetId) return
   // 跳过去就算看过这条提示，绿点/红点顺手清掉；正在跑的保留 loading。
-  if (record.status !== 'running') runStore.acknowledge(record.conversationId)
+  if (record.status !== 'running') {
+    runStore.acknowledge(record.conversationId)
+    if (record.board) runBoard.acknowledge(record.board)
+  }
   if (record.workspace) spaces.setCurrentDirectory(targetId, record.workspace)
   const query: Record<string, string> = {
     workspaceId: String(targetId),
@@ -262,11 +337,14 @@ function onKeydown(event: KeyboardEvent): void {
 
 function onWindowFocus(): void {
   void terminalStore.refresh()
+  void runBoard.refresh()
 }
 
 onMounted(() => {
   terminalStore.init()
   void todoStore.load()
+  // 胶囊状态来自服务端看板，挂载即开始轮询，切会话不受影响。
+  runBoard.start()
   // store.init 里已经订阅了 changed；这里只补窗口聚焦时的一次校准。
   window.addEventListener('focus', onWindowFocus)
   window.addEventListener('keydown', onKeydown, true)
@@ -276,6 +354,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  runBoard.stop()
   window.removeEventListener('focus', onWindowFocus)
   window.removeEventListener('keydown', onKeydown, true)
   window.removeEventListener('resize', onResize)
@@ -298,11 +377,11 @@ onBeforeUnmount(() => {
           <span>会话 · {{ conversationCount }}</span>
         </header>
         <ul class="dock__list">
-          <li v-for="record in conversationPreview" :key="record.conversationId" class="dock__row">
+          <li v-for="record in conversationPreview" :key="record.key" class="dock__row">
             <button
               type="button"
               class="dock__todo"
-              :title="`跳回会话 ${record.conversationId}`"
+              :title="record.title ? `跳回会话 ${record.conversationId}：${record.title}` : `跳回会话 ${record.conversationId}`"
               @click="openConversationRun(record)"
             >
               <span

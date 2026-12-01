@@ -1,5 +1,6 @@
-import request from '@/utils/request'
+import { sdkCall } from '@/lib/sdk'
 
+/** 服务端健康检查。 */
 export function getHealth(): Promise<{ status: string }> {
-  return request.get('/health') as unknown as Promise<{ status: string }>
+  return sdkCall((client) => client.health.status())
 }

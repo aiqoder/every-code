@@ -24,7 +24,6 @@ const manifestText = [
   'version: 1.0.0',
   'author: me',
   'avatar: icon.png',
-  'maxSteps: 0',
   'skills:',
   '  - demo'
 ].join('\n')

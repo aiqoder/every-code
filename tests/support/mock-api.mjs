@@ -98,7 +98,6 @@ export function createMockApi() {
         avatar: '',
         // 管理员在后台设置的默认项：未指定智能体时服务端用它。
         isDefault: true,
-        maxSteps: 10,
         version: '1.0.0',
         tools: [],
         skills: []
@@ -110,7 +109,6 @@ export function createMockApi() {
         description: '没有对应的本机插件',
         systemPrompt: '',
         avatar: '',
-        maxSteps: 10,
         version: '1.0.0',
         tools: [],
         skills: []
@@ -335,7 +333,6 @@ export function createMockApi() {
         description: String(body?.description || ''),
         systemPrompt: String(body?.systemPrompt || ''),
         avatar: String(body?.avatar || ''),
-        maxSteps: Number(body?.maxSteps) || 10,
         version: String(body?.version || ''),
         tools: Array.isArray(body?.tools) ? body.tools : [],
         skills: Array.isArray(body?.skills) ? body.skills : []

@@ -1,5 +1,5 @@
-import request from '@/utils/request'
 import type { GitCommitContext } from '@shared/git'
+import { sdkCall } from '@/lib/sdk'
 
 /**
  * 提交说明生成：交给后台配置的智能体处理补丁，不建会话、不留聊天记录。
@@ -74,15 +74,7 @@ function payloadOf(
   }
 }
 
-async function postMessage(payload: CommitMessagePayload): Promise<GitCommitMessageResult> {
-  const data = (await request.post('/git/commit-message', payload, {
-    timeout: 120_000
-  })) as { message?: unknown; model?: unknown; agent?: unknown } | null
-  const message = typeof data?.message === 'string' ? data.message.trim() : ''
-  if (!message) throw new Error('服务端没有返回提交说明')
-  return {
-    message,
-    model: typeof data?.model === 'string' && data.model ? data.model : undefined,
-    agent: typeof data?.agent === 'string' && data.agent ? data.agent : undefined
-  }
+function postMessage(payload: CommitMessagePayload): Promise<GitCommitMessageResult> {
+  // SDK 的 commitMessage 自带 120s 超时，长 patch 也能跑完。
+  return sdkCall((client) => client.git.commitMessage(payload), { method: 'write' })
 }

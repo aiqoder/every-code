@@ -27,12 +27,14 @@ export interface PackageSyncBody {
   description: string
   systemPrompt: string
   avatar: string
-  maxSteps: number
   tools: { name: string; description: string; version: string; parameters: PackageSyncParam[] }[]
   skills: { name: string; description: string; folder: string }[]
 }
 
-/** 把本机插件视图转成同步请求体。 */
+/**
+ * 把本机插件视图转成同步请求体。
+ * 单轮步数由 agent loop 代码内的默认值决定，同步体不再携带 maxSteps。
+ */
 export function packageSyncBody(pkg: LoopPackage): PackageSyncBody {
   const body: PackageSyncBody = {
     packageId: pkg.id,
@@ -42,7 +44,6 @@ export function packageSyncBody(pkg: LoopPackage): PackageSyncBody {
     systemPrompt: pkg.systemPrompt,
     // 头像走包内文件，服务端字段长度有限，这里不上传 data URI。
     avatar: '',
-    maxSteps: pkg.maxSteps,
     tools: pkg.tools.map((tool) => ({
       name: tool.name,
       description: tool.description,

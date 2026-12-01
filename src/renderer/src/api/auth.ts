@@ -1,15 +1,9 @@
-import request from '@/utils/request'
+import { sdkCall } from '@/lib/sdk'
 
-export interface AuthUser {
-  id: number
-  username: string
-  name: string
-  role: string
-  roles?: string[]
-}
+export type { AuthUser } from 'chengzi-agent-sdk/browser'
+import type { AuthUser } from 'chengzi-agent-sdk/browser'
 
-export async function getMe(): Promise<AuthUser> {
-  const data = (await request.get('/auth/me')) as { user?: AuthUser } | AuthUser
-  if (data && typeof data === 'object' && 'user' in data && data.user) return data.user
-  return data as AuthUser
+/** 当前登录用户。 */
+export function getMe(): Promise<AuthUser> {
+  return sdkCall((client) => client.auth.me())
 }

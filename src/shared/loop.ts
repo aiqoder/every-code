@@ -6,6 +6,9 @@
  */
 export const DEFAULT_TOOL_VERSION = '1.0.0'
 
+/** 主进程执行通道的连接状态；渲染层只展示，不自行连接 WebSocket。 */
+export type LoopExecutionStatus = 'idle' | 'connecting' | 'open' | 'closed'
+
 export interface CallMetadata {
   id?: string
   agentId?: string
@@ -119,7 +122,6 @@ export interface LoopPackage {
   author: string
   avatar: string
   systemPrompt: string
-  maxSteps: number
   remoteId: number | null
   /** store=智能体商店装的；local=本地 .cpk 导入的。商店页据此判断能不能检查更新。 */
   source: 'store' | 'local'

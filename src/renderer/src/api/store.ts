@@ -1,43 +1,22 @@
 import type { StoreItem, StoreVersion } from '@shared/capability'
-import { readApiBase, readApiKey } from '@/lib/sessionConfig'
-import request from '@/utils/request'
+import { sdkCall } from '@/lib/sdk'
 
 /**
  * 智能体商店：管理员在后台上传、写更新说明、发布；客户端只做安装和更新。
  * 包从服务端下载，装到本机后和本地导入的智能体没有区别。
  */
 
-export async function listStoreAgents(): Promise<StoreItem[]> {
-  const data = (await request.get('/store/agents')) as { list?: StoreItem[] } | null
-  return Array.isArray(data?.list) ? data.list : []
+export function listStoreAgents(): Promise<StoreItem[]> {
+  return sdkCall((client) => client.store.listAgents())
 }
 
-export async function listStoreVersions(slug: string): Promise<StoreVersion[]> {
-  const data = (await request.get(`/store/agents/${encodeURIComponent(slug)}/versions`)) as {
-    list?: StoreVersion[]
-  } | null
-  return Array.isArray(data?.list) ? data.list : []
+export function listStoreVersions(slug: string): Promise<StoreVersion[]> {
+  return sdkCall((client) => client.store.listVersions(slug))
 }
 
-/** 下载某个版本的 .cpk，转成 base64 交给主进程校验并安装。 */
-export async function downloadStorePackage(slug: string, version: string): Promise<string> {
-  const base = readApiBase()
-  if (!base) throw new Error('还没有配置服务器地址')
-  const url = new URL(`${base}/store/agents/${encodeURIComponent(slug)}/${encodeURIComponent(version)}/download`)
-  const apiKey = readApiKey()
-  if (apiKey) url.searchParams.set('api_key', apiKey)
-  const res = await fetch(url)
-  if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    throw new Error(text || `下载失败: HTTP ${res.status}`)
-  }
-  const buffer = new Uint8Array(await res.arrayBuffer())
-  let binary = ''
-  const chunk = 0x8000
-  for (let i = 0; i < buffer.length; i += chunk) {
-    binary += String.fromCharCode(...buffer.subarray(i, i + chunk))
-  }
-  return btoa(binary)
+/** 下载某个版本的 .cpk，SDK 直接返回 base64，交给主进程校验并安装。 */
+export function downloadStorePackage(slug: string, version: string): Promise<string> {
+  return sdkCall((client) => client.store.download(slug, version))
 }
 
 /** 比较两个版本号：>0 表示 a 更新。 */

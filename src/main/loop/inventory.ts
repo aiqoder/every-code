@@ -30,7 +30,7 @@ export function listInventory(): LoopInventory {
  * osVersion 优先用 Electron 的系统版本（macOS 14.5.0、Windows 10.0.x），
  * 拿不到时退回内核版本。
  */
-function systemInfo(): LoopSystemInfo {
+export function systemInfo(): LoopSystemInfo {
   return { os: platform(), osVersion: readOSVersion(), arch: arch() }
 }
 
