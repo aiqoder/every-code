@@ -5,7 +5,8 @@
  *
  * 重点盯三件事：
  * 1. 包清单不再解析内置工具名单（老包里的 predefinedTools 直接忽略）；
- * 2. 同步体只登记包自带工具与技能，不携带任何内置工具名单；
+ * 2. 控制台同款请求体只登记包自带工具与技能，不携带任何内置工具名单，也不再有
+ *    packageId/packageVersion 这类服务端已删除的 cpk 概念；
  * 3. 包自带工具参数按服务端 ParamInput 字段名映射，不再发旧的内联协议。
  *
  * manifest 在主进程侧、含无后缀相对导入，用 tests/support/load-main.mjs 的 Vite 管线加载。
@@ -13,7 +14,13 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { packageSyncBody } from '../src/shared/packageSync.ts'
+import {
+  agentSyncInput,
+  packageSkillNames,
+  packageToolNames,
+  skillSyncInputs,
+  toolSyncInputs
+} from '../src/shared/packageSync.ts'
 import { withMainModules } from './support/load-main.mjs'
 
 let failed = 0
@@ -82,57 +89,73 @@ await withMainModules({ manifest: '/src/main/loop/package/manifest.ts' }, ({ man
   })
 })
 
-check('同步体不携带内置工具名单', () => {
-  const body = packageSyncBody(basePackage())
+check('智能体同步体不携带内置工具名单', () => {
+  const body = agentSyncInput(basePackage(), 'client-a')
   assert(!('predefinedTools' in body), '同步体不能出现内置工具名单')
 })
 
-check('同步体不携带 maxSteps', () => {
-  const body = packageSyncBody(basePackage({ maxSteps: 20 }))
+check('智能体同步体不携带 maxSteps', () => {
+  const body = agentSyncInput(basePackage({ maxSteps: 20 }))
   assert(!('maxSteps' in body), '步数由 agent loop 默认值决定，同步体不能再带 maxSteps')
 })
 
+check('智能体同步体不带 cpk 概念（packageId/packageVersion）', () => {
+  const body = agentSyncInput(basePackage(), 'client-a')
+  assert(!('packageId' in body) && !('packageVersion' in body), '服务端已无包概念，字段不得出现')
+})
+
 check('包上残留的老字段不会漏进同步体', () => {
-  const body = packageSyncBody(basePackage({ predefinedTools: ['read', 'edit'] }))
+  const body = agentSyncInput(basePackage({ predefinedTools: ['read', 'edit'] }))
   assert(!('predefinedTools' in body), '即使输入里带着老字段，同步体也不能发出去')
 })
 
-check('同步体带上工具定义版本', () => {
-  const body = packageSyncBody(
+check('包身份即智能体 ID，归属本机客户端', () => {
+  const body = agentSyncInput(basePackage(), 'client-a')
+  assert(body.agentId === 'demo-pkg', 'agentId 必须原样带上')
+  assert(body.clientId === 'client-a', 'clientId 必须是本机客户端')
+})
+
+check('包自带工具映射成服务端 LibraryToolInput', () => {
+  const tools = toolSyncInputs(basePackage(), 'client-a')
+  assert(tools.length === 1, '包自带工具都应上报')
+  const tool = tools[0]
+  assert(tool.protocol === 'websocket', `协议实际 ${tool.protocol}`)
+  assert(tool.clientId === 'client-a', '工具归属本机客户端')
+  assert(!('version' in tool), '服务端工具库已无版本字段')
+  const param = tool.parameters[0]
+  assert(param.paramType === 'string', `paramType 实际 ${param.paramType}`)
+  assert(param.isRequired === true, 'isRequired 应映射 required')
+  assert(!('type' in param), '不能残留旧的 type 字段')
+})
+
+check('工具定义版本不再上报（服务端无该字段）', () => {
+  const tools = toolSyncInputs(
     basePackage({
       tools: [{ name: 'demo_lookup', description: '查数据', version: '2.0.0', parameters: [] }]
     })
   )
-  assert(body.tools[0].version === '2.0.0', `实际 ${body.tools[0].version}`)
+  assert(!('version' in tools[0]), 'version 属于包清单，不进服务端工具库')
 })
 
-check('工具没写版本时按 1.0.0 上报', () => {
-  const body = packageSyncBody(
-    basePackage({ tools: [{ name: 'demo_lookup', description: '查数据', parameters: [] }] })
+check('缺目录的技能被剔除，同目录技能去重', () => {
+  const skills = skillSyncInputs(
+    basePackage({
+      skills: [
+        { name: '演示技能', description: '', folder: '/tmp/pkg/skills/demo' },
+        { name: '重复技能', description: '', folder: '/tmp/pkg/skills/demo' },
+        { name: '无目录', description: '', folder: '  ' }
+      ]
+    })
   )
-  assert(body.tools[0].version === '1.0.0', `实际 ${body.tools[0].version}`)
+  assert(skills.length === 1, `实际 ${skills.length} 条`)
+  assert(skills[0].name === '演示技能', '同目录重复登记只保留第一条')
+  assert(skills[0].protocol === 'websocket', '协议固定 websocket')
 })
 
-check('包自带工具参数映射成服务端 ParamInput 字段名', () => {
-  const body = packageSyncBody(basePackage())
-  const param = body.tools[0].parameters[0]
-  assert(param.paramType === 'string', `paramType 实际 ${param.paramType}`)
-  assert(param.isRequired === true, 'isRequired 应映射 required')
-  assert(Array.isArray(param.children), 'children 必须是数组')
-  assert(!('type' in param), '不能残留旧的 type 字段')
-})
-
-check('同步体按 packageId 定位，不再依赖 slug 猜归属', () => {
-  const body = packageSyncBody(basePackage())
-  assert(body.packageId === 'demo-pkg', 'packageId 必须原样带上')
-  assert(body.packageVersion === '1.0.0', 'packageVersion 必须原样带上')
-})
-
-check('缺目录的技能被剔除，避免服务端校验失败', () => {
-  const body = packageSyncBody(
-    basePackage({ skills: [{ name: '无目录', description: '', folder: '  ' }] })
-  )
-  assert(body.skills.length === 0, '空目录技能应被过滤')
+check('卸载清单按包声明定位工具与技能', () => {
+  const pkg = basePackage()
+  assert(packageToolNames(pkg).join(',') === 'demo_lookup', '工具名清单')
+  assert(packageSkillNames(pkg).join(',') === '演示技能', '技能名清单（已去目录重）')
 })
 
 // 安装记录只保存安装事实；内置工具名单不再出现在任何本地记录里。

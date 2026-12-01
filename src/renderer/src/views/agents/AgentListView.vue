@@ -272,7 +272,7 @@ function uninstall(pkg: LoopPackage): void {
       busyId.value = pkg.id
       try {
         // 先清服务端登记，再删本机文件；服务端失败时本机还留着，可以重试。
-        if (session.loggedIn) await removePackage(pkg.id)
+        if (session.loggedIn) await removePackage(pkg)
         await window.api?.loop?.uninstallPackage?.(pkg.id)
         await loadPackages()
         message.success('已卸载')

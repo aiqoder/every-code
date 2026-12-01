@@ -1,74 +1,114 @@
 /**
- * 插件包同步请求体的纯映射。与 chengzi-agent-server agent.PackageSyncReq 对齐。
+ * 插件包 → 控制台同款接口的请求体映射。
  *
- * 只登记包自带的工具与技能；内置工具由服务端「全局工具库」统一提供给所有智能体，
- * 同步体不再携带任何内置工具名单。
+ * 服务端不再有 packages/sync 专属接口：智能体走 /agents CRUD，
+ * 包自带工具/技能走 /library/tools、/library/skills CRUD，客户端自己做幂等 upsert。
+ * cpk 的概念只存在于客户端；服务端不区分来源，条目都按 (user, client, name) 归属。
  *
- * 放在 shared 里是为了能脱离 axios / 渲染进程环境做回归测试。
+ * 放在 shared 里是为了能脱离渲染进程环境做回归测试。
  */
-import type { LoopPackage } from './loop'
+import type { LoopPackage, LoopPackageToolParam } from './loop'
 
-export interface PackageSyncParam {
-  name: string
-  paramType: string
-  description: string
-  isRequired: boolean
-  enumValue: string
-  defaultValue: string
-  itemType: string
-  children: []
-}
+/** 对齐 SDK 的 SaveAgentInput / LibraryToolInput / LibrarySkillInput。 */
 
-export interface PackageSyncBody {
-  packageId: string
-  packageVersion: string
-  agentId?: string
+export interface AgentSyncInput {
+  agentId: string
+  clientId: string
   name: string
   description: string
   systemPrompt: string
   avatar: string
-  tools: { name: string; description: string; version: string; parameters: PackageSyncParam[] }[]
-  skills: { name: string; description: string; folder: string }[]
+  version: string
 }
 
-/**
- * 把本机插件视图转成同步请求体。
- * 单轮步数由 agent loop 代码内的默认值决定，同步体不再携带 maxSteps。
- */
-export function packageSyncBody(pkg: LoopPackage): PackageSyncBody {
-  const body: PackageSyncBody = {
-    packageId: pkg.id,
-    packageVersion: pkg.version,
+export interface ParamSyncInput {
+  name: string
+  paramType: string
+  description: string
+  isRequired: boolean
+  children?: never[]
+}
+
+export interface ToolSyncInput {
+  name: string
+  description: string
+  protocol: 'websocket'
+  parameters: ParamSyncInput[]
+  clientId: string
+}
+
+export interface SkillSyncInput {
+  name: string
+  description: string
+  protocol: 'websocket'
+  folder: string
+  clientId: string
+}
+
+/** 包身份即智能体 ID；头像走包内文件，服务端字段长度有限，不上传 data URI。 */
+export function agentSyncInput(pkg: LoopPackage, clientId: string): AgentSyncInput {
+  return {
+    agentId: pkg.id,
+    clientId,
     name: pkg.name,
     description: pkg.description,
     systemPrompt: pkg.systemPrompt,
-    // 头像走包内文件，服务端字段长度有限，这里不上传 data URI。
     avatar: '',
-    tools: pkg.tools.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      // 工具定义版本；服务端落库后，调用时按 name + version 找到本机这份实现。
-      // 缺省值与 shared/loop 的 DEFAULT_TOOL_VERSION 一致：这里不跨模块取值，
-      // 保证本文件能被 node 直接加载做回归。
-      version: tool.version || '1.0.0',
-      parameters: (tool.parameters ?? []).map((param) => ({
-        name: param.name,
-        paramType: param.type,
-        description: param.description,
-        isRequired: param.required,
-        enumValue: '',
-        defaultValue: '',
-        itemType: '',
-        children: [] as []
-      }))
-    })),
-    skills: pkg.skills
-      .filter((skill) => skill.name.trim() && skill.folder.trim())
-      .map((skill) => ({
-        name: skill.name,
-        description: skill.description,
-        folder: skill.folder
-      }))
+    version: pkg.version
   }
-  return body
+}
+
+/** 包自带工具。协议固定 websocket，执行方是本机客户端。 */
+export function toolSyncInputs(pkg: LoopPackage, clientId: string): ToolSyncInput[] {
+  return pkg.tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    protocol: 'websocket' as const,
+    clientId,
+    parameters: (tool.parameters ?? []).map((param: LoopPackageToolParam) => ({
+      name: param.name,
+      paramType: param.type,
+      description: param.description,
+      isRequired: param.required
+    }))
+  }))
+}
+
+/** 包自带技能。folder 是客户端上的绝对路径。 */
+export function skillSyncInputs(pkg: LoopPackage, clientId: string): SkillSyncInput[] {
+  const seen = new Set<string>()
+  const out: SkillSyncInput[] = []
+  for (const skill of pkg.skills) {
+    const name = skill.name.trim()
+    const folder = skill.folder.trim()
+    if (!name || !folder || seen.has(folder)) continue
+    seen.add(folder)
+    out.push({
+      name,
+      description: skill.description,
+      protocol: 'websocket',
+      folder,
+      clientId
+    })
+  }
+  return out
+}
+
+/** 包声明的全部工具名，卸载时按它定位服务端条目。 */
+export function packageToolNames(pkg: LoopPackage): string[] {
+  return pkg.tools.map((tool) => tool.name)
+}
+
+/** 包声明的全部技能名（按目录去重）。 */
+export function packageSkillNames(pkg: LoopPackage): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const skill of pkg.skills) {
+    const name = skill.name.trim()
+    const folder = skill.folder.trim()
+    if (!name || !folder || seen.has(folder)) continue
+    seen.add(folder)
+    out.push(name)
+  }
+  return out
 }
