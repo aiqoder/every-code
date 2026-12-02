@@ -87,7 +87,7 @@ async function start(): Promise<void> {
   })
   busy.value = false
   if (!result) {
-    message.error('当前账号或空间已变更，请重新打开任务页再导入')
+    message.error('当前账号或分组已变更，请重新打开任务页再导入')
     return
   }
   emit('done', result)
@@ -112,30 +112,30 @@ async function start(): Promise<void> {
         。导入只读取这个文件，不会修改或删除它。
       </p>
       <p>
-        导入目标：<strong>{{ spaceName || '当前空间' }}</strong>
+        导入目标：<strong>{{ spaceName || '当前分组' }}</strong>
         <template v-if="spaceDirs.length === 1">
           （<code class="path">{{ spaceDirs[0] }}</code
           >）
         </template>
         <template v-else-if="spaceDirs.length > 1">
-          （该空间下的 {{ spaceDirs.length }} 个目录）
+          （该分组下的 {{ spaceDirs.length }} 个目录）
         </template>
       </p>
-      <ul v-if="spaceDirs.length > 1" class="dirs" aria-label="当前空间目录">
+      <ul v-if="spaceDirs.length > 1" class="dirs" aria-label="当前分组目录">
         <li v-for="path in spaceDirs" :key="path">
           <code class="path">{{ path }}</code>
         </li>
       </ul>
       <p v-if="spaceDirs.length === 0" class="warn">
-        当前空间还没有登记执行目录，无法判断旧任务归属。请先在空间里添加目录后再导入。
+        当前分组还没有登记执行目录，无法判断旧任务归属。请先在分组里添加目录后再导入。
       </p>
       <p v-else class="warn">
-        导入会把执行目录属于本空间的旧任务上传到当前登录的服务器账号，并默认设为「已暂停」，
+        导入会把执行目录属于本分组的旧任务上传到当前登录的服务器账号，并默认设为「已暂停」，
         需要你确认后再启用。旧运行记录仍保留在原文件里，不会上传。
       </p>
       <p v-if="plan?.ambiguous" class="warn">
-        这个目录同时绑定在其他空间上。本次只导入到「{{ spaceName || '当前空间' }}」，
-        其他空间不会收到任务。
+        这个目录同时绑定在其他分组上。本次只导入到「{{ spaceName || '当前分组' }}」，
+        其他分组不会收到任务。
       </p>
 
       <dl v-if="plan" class="summary">
@@ -148,11 +148,11 @@ async function start(): Promise<void> {
           <dd>{{ plan.alreadyImported }} 个</dd>
         </div>
         <div>
-          <dt>当前空间已有</dt>
+          <dt>当前分组已有</dt>
           <dd>{{ plan.duplicate }} 个</dd>
         </div>
         <div>
-          <dt>不属于当前空间</dt>
+          <dt>不属于当前分组</dt>
           <dd>{{ plan.skipped }} 个</dd>
         </div>
         <div v-if="plan.invalid > 0">
@@ -172,7 +172,7 @@ async function start(): Promise<void> {
         </li>
       </ul>
       <p v-else-if="plan && spaceDirs.length > 0" class="muted">
-        没有需要导入的旧任务。其他空间的旧任务请切换到对应空间后再导入。
+        没有需要导入的旧任务。其他分组的旧任务请切换到对应分组后再导入。
       </p>
     </div>
 

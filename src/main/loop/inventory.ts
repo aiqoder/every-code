@@ -1,28 +1,5 @@
-import { readdirSync, statSync } from 'fs'
-import { arch, homedir, platform, release } from 'os'
-import { join, resolve } from 'path'
-import type {
-  LoopInventory,
-  LoopSkillInfo,
-  LoopSkillSource,
-  LoopSystemInfo
-} from '../../shared/loop'
-import { getWorkspace } from './agent/workspace'
-import { listRecords, recordRoot } from './package/store'
-import { userToolsDir } from './package/paths'
-import { readSkillMeta } from './skill/meta'
-import { listToolCatalog, toolNotes } from './tool'
-
-/** 本机工具目录和技能目录，供设置页展示。 */
-export function listInventory(): LoopInventory {
-  return {
-    toolsDir: userToolsDir(),
-    tools: listToolCatalog(),
-    skills: collectSkills(),
-    toolNotes: toolNotes(),
-    system: systemInfo()
-  }
-}
+import { arch, platform, release } from 'os'
+import type { LoopSystemInfo } from '../../shared/loop'
 
 /**
  * 本机运行环境。os 用 Node/Electron 的平台名（darwin / win32 / linux），
@@ -46,67 +23,5 @@ function readOSVersion(): string {
     return release()
   } catch {
     return ''
-  }
-}
-
-function collectSkills(): LoopSkillInfo[] {
-  const home = homedir()
-  const roots: { dir: string; source: LoopSkillSource }[] = [
-    { dir: join(home, '.claude', 'skills'), source: 'claude' }
-  ]
-  const workspace = getWorkspace().trim()
-  if (workspace) {
-    roots.push({ dir: join(workspace, '.claude', 'skills'), source: 'project' })
-  }
-  roots.push({ dir: join(home, '.agents', 'skills'), source: 'agents' })
-  for (const record of listRecords()) {
-    roots.push({
-      dir: join(recordRoot(record), 'skills'),
-      source: 'package'
-    })
-  }
-
-  const seen = new Set<string>()
-  const skills: LoopSkillInfo[] = []
-  for (const root of roots) {
-    let entries
-    try {
-      entries = readdirSync(root.dir, { withFileTypes: true })
-    } catch {
-      continue
-    }
-    const names = entries.map((entry) => entry.name).sort((a, b) => a.localeCompare(b, 'zh'))
-    for (const name of names) {
-      const folder = resolve(root.dir, name)
-      const key = folder.replace(/[\\/]+$/, '')
-      if (seen.has(key)) continue
-      if (!isDirectory(folder) || !isFile(join(folder, 'SKILL.md'))) continue
-      seen.add(key)
-      const meta = readSkillMeta(join(folder, 'SKILL.md'))
-      skills.push({
-        id: `${root.source}:${name}`,
-        name: meta.name || name,
-        description: meta.description,
-        folder,
-        source: root.source
-      })
-    }
-  }
-  return skills
-}
-
-function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory()
-  } catch {
-    return false
-  }
-}
-
-function isFile(path: string): boolean {
-  try {
-    return statSync(path).isFile()
-  } catch {
-    return false
   }
 }

@@ -2,7 +2,7 @@ import { spawn } from 'child_process'
 import { accessSync, constants, openSync, readSync, closeSync, statSync } from 'fs'
 import { delimiter, isAbsolute, join, resolve, sep } from 'path'
 import { systemPath } from '../mcp/env'
-import { envForSkillFolder, withRuntimeEnv } from '../package/redact'
+import { sessionRuntimeEnv, withRuntimeEnv } from '../client'
 
 const maxReadBytes = 1 << 20
 const maxOutput = 64 * 1024
@@ -60,7 +60,7 @@ export async function runScript(
   const abs = resolveUnder(resolveSkillFolder(folder), script)
   const root = resolve(resolveSkillFolder(folder))
   const command = await scriptCommand(abs, args)
-  const env = envForSkillFolder(root)
+  const env = sessionRuntimeEnv()
   const searchPath = await systemPath()
   const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env, PATH: searchPath }
   // 父进程被当作 Node 调用时也会带这个开关，子进程不能无条件继承：

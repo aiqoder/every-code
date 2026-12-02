@@ -56,9 +56,9 @@ process.env.EVERYCODE_HOME = home
 process.env.EVERYCODE_CHANNEL = 'dev'
 
 // 本机额外装一个用户工具和一个插件工具，都不能进清单。
-await mkdir(join(home, 'capabilities', 'tools'), { recursive: true })
+await mkdir(join(home, 'tools'), { recursive: true })
 await writeFile(
-  join(home, 'capabilities', 'tools', 'echo_v2.js'),
+  join(home, 'tools', 'echo_v2.js'),
   `module.exports = {
   name: 'echo_v2',
   version: '2.1.0',

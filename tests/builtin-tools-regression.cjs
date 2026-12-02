@@ -77,7 +77,7 @@ try {
   console.log(`PASS inspectJsTools 首轮即返回 ${builtinTools.length} 个内置工具`)
 
   // 能力中心总目录里的 .js 照旧加载；同名时内置工具优先，用户那份被忽略。
-  const userDir = path.join(temporaryHome, 'capabilities', 'tools')
+  const userDir = path.join(temporaryHome, 'tools')
   fs.mkdirSync(userDir, { recursive: true })
   fs.writeFileSync(
     path.join(userDir, 'echo.js'),
@@ -114,11 +114,6 @@ try {
   )
   assert.equal(fs.readFileSync(path.join(workspace, 'a.txt'), 'utf8'), 'hello\nts\n')
   console.log('PASS read / write / edit 三个内置工具可直接执行')
-
-  // 已安装列表只来自索引文件，不再合并内置包。
-  const store = load('src/main/loop/package/store.ts')
-  assert.deepEqual(store.listRecords(), [])
-  console.log('PASS 已安装列表不再合并内置包')
 } finally {
   if (previousHome === undefined) delete process.env.EVERYCODE_HOME
   else process.env.EVERYCODE_HOME = previousHome

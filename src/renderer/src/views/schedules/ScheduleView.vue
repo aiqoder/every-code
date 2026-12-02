@@ -222,7 +222,7 @@ async function boot(): Promise<void> {
     spaceMissing.value = true
     tasks.value = []
     runs.value = []
-    loadError.value = '工作空间不存在或没有访问权限，请返回主窗口重试'
+    loadError.value = '分组不存在或没有访问权限，请返回主窗口重试'
     return
   }
   spaceMissing.value = false
@@ -269,8 +269,8 @@ async function onLegacyImported(result: LegacyImportResult): Promise<void> {
   const parts: string[] = []
   if (result.failed > 0) parts.push(`失败 ${result.failed} 个，可再次导入重试`)
   if (result.aborted) parts.push('账号已变更，其余任务未导入')
-  if (result.skipped > 0) parts.push(`跳过 ${result.skipped} 个不属于当前空间或缺少信息`)
-  if (result.duplicate > 0) parts.push(`${result.duplicate} 个当前空间已有同内容任务`)
+  if (result.skipped > 0) parts.push(`跳过 ${result.skipped} 个不属于当前分组或缺少信息`)
+  if (result.duplicate > 0) parts.push(`${result.duplicate} 个当前分组已有同内容任务`)
   if (result.runs > 0) parts.push(`旧运行记录 ${result.runs} 条仍保留在本机 ${result.filePath}`)
   if (parts.length > 0) message.warning(`旧任务导入：${parts.join('；')}`)
   // 全部处理完就不再提示；仍有失败时保留入口，方便重试。
@@ -619,7 +619,7 @@ function openRunConversation(run: ScheduleRun): void {
             ）
           </p>
           <p class="mt-0.5 text-[11px] leading-4 text-[var(--ec-fg-muted)]">
-            只会导入属于当前空间的任务，默认暂停；原文件不会被修改。
+            只会导入属于当前分组的任务，默认暂停；原文件不会被修改。
           </p>
           <button type="button" class="legacy-btn mt-1.5" @click="openLegacyImport">
             导入旧任务

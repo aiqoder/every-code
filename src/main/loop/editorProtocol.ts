@@ -72,9 +72,6 @@ export function registerEditorProtocol(next?: EditorAssets): void {
         return deny(405, '只读协议')
       }
       const url = new URL(request.url)
-      // 插件配置界面跑在 ecpkg:// 沙箱里，不允许它借这个协议读工作目录或内置资源。
-      const origin = (request as unknown as { initiatorOrigin?: string }).initiatorOrigin || ''
-      if (origin.startsWith('ecpkg://')) return deny(403, '无权访问')
       if (url.hostname === assetHost) return serveAsset(request, url)
       if (url.hostname !== fileHost) return deny(404, '文件不存在')
 

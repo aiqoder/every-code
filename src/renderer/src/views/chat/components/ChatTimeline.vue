@@ -351,12 +351,12 @@ function loadEarlier(): void {
 <template>
   <div class="px-6 py-6">
     <div v-if="items.length === 0" class="mx-auto mt-24 max-w-lg text-center">
-      <p class="text-xs tracking-[0.2em] text-[var(--ec-accent)] uppercase">Desk</p>
+      <p class="text-xs tracking-[0.2em] text-[var(--ec-accent)] ">YiGeChengZi Pro</p>
       <h2 class="mt-3 text-2xl font-semibold tracking-tight text-[var(--ec-fg)]">
-        把任务交给当前工作目录
+        把任务交给 Every Buddy
       </h2>
       <p class="mt-3 text-sm leading-6 text-[var(--ec-fg-muted)]">
-        消息直接发给服务端会话。读文件、改代码、跑命令和技能脚本在这台电脑上执行。
+        一个橙子pro 自研的智能助手，能够帮助你完成各种任务。
       </p>
     </div>
     <div v-else class="mx-auto flex max-w-3xl flex-col gap-4" @mouseleave="hoveredSeg = ''">

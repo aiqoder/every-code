@@ -165,7 +165,11 @@ interface DockRun {
 const LOCAL_GRACE = 3 * 60 * 1000
 
 /** 本机记录还有多久算「新鲜」：以最后一次已知动作为准，跑完的用 finishedAt。 */
-function localFresh(record: { status: RunStatus; startedAt: number; finishedAt: number | null }): boolean {
+function localFresh(record: {
+  status: RunStatus
+  startedAt: number
+  finishedAt: number | null
+}): boolean {
   const stamp = record.finishedAt ?? record.startedAt
   return Date.now() - stamp < LOCAL_GRACE
 }
@@ -251,33 +255,52 @@ function dueLabel(item: TodoItem): string {
   return item.dueAt ? formatDue(item.dueAt) : '无截止'
 }
 
-/** 目录路径 → 所属空间 id（待办和终端都用这套反查）。 */
+/**
+ * 目录路径 → 所属分组 id（待办和终端都用这套反查）。
+ * 返回 0 表示该目录在「未分组」里，null 表示本机没有这个目录的归属。
+ */
 async function workspaceIdForDir(dir: string): Promise<number | null> {
   if (!dir) return null
   if (!spaces.items.length) await spaces.load().catch(() => undefined)
   const currentId = currentWorkspaceId.value
   if (currentId && spaces.directories(currentId).includes(dir)) return currentId
-  return spaces.items.find((space) => spaces.directories(space.id).includes(dir))?.id ?? null
+  const grouped = spaces.items.find((space) => spaces.directories(space.id).includes(dir))
+  if (grouped) return grouped.id
+  if (spaces.ungroupedDirectories().includes(dir)) return 0
+  return null
+}
+
+/** 当前作用域是否已经是目标分组/未分组。 */
+function isCurrentScope(targetId: number): boolean {
+  return targetId === 0
+    ? currentWorkspaceId.value === undefined
+    : currentWorkspaceId.value === targetId
+}
+
+/** 跳到目标分组/未分组所在的对话页。 */
+function gotoScope(targetId: number): void {
+  const query: Record<string, string> =
+    targetId === 0 ? { ungrouped: '1' } : { workspaceId: String(targetId) }
+  void router.push({ name: 'chat', query })
 }
 
 /**
- * 待办的 workspace 字段存的是**目录路径**（不是空间 id），所以先反查它属于哪个空间：
- * 命中当前空间就直接在当前会话里展开，否则先跳过去，由 ChatView 挂载后取用待打开队列。
+ * 待办的 workspace 字段存的是**目录路径**（不是分组 id），所以先反查它属于哪个分组：
+ * 命中当前分组就直接在当前会话里展开，否则先跳过去，由 ChatView 挂载后取用待打开队列。
  */
 async function openTodo(item: TodoItem): Promise<void> {
   if (Date.now() < suppressClickUntil) return
   expanded.value = null
   const dir = item.workspace || ''
   const targetId = await workspaceIdForDir(dir)
-  if (!targetId) return
-  const currentId = currentWorkspaceId.value
+  if (targetId === null) return
 
   setPendingTodoOpen(item.id)
-  if (targetId === currentId) {
+  if (isCurrentScope(targetId)) {
     window.dispatchEvent(new CustomEvent('everycode:open-todo', { detail: { id: item.id } }))
     return
   }
-  void router.push({ name: 'chat', query: { workspaceId: String(targetId) } })
+  gotoScope(targetId)
 }
 
 /** 全部结束/全部完成后自动收起面板，别留一个空壳。 */
@@ -289,23 +312,24 @@ watch([terminalCount, todoCount, conversationCount], () => {
 
 /**
  * 点小坞里的后台会话：跳到它所在的目录，并把这个会话对应的页签展开。
- * 同目录直接发事件；跨空间/跨目录先记待打开意图，跳过去后由 ChatView 接。
+ * 同目录直接发事件；跨分组/跨目录先记待打开意图，跳过去后由 ChatView 接。
  */
 async function openTerminal(session: TerminalSessionInfo): Promise<void> {
   if (Date.now() < suppressClickUntil) return
   expanded.value = null
   const targetId = await workspaceIdForDir(session.cwd)
-  if (!targetId) return
-  // 空间下可能有多个目录，先把当前目录切到会话那一层，ChatView 进来才是对的 cwd。
-  spaces.setCurrentDirectory(targetId, session.cwd)
+  if (targetId === null) return
+  // 分组下可能有多个目录，先把当前目录切到会话那一层，ChatView 进来才是对的 cwd。
+  if (targetId === 0) spaces.setUngroupedCurrentDirectory(session.cwd)
+  else spaces.setCurrentDirectory(targetId, session.cwd)
 
   const detail = { sessionId: session.id, cwd: session.cwd, workspaceId: targetId }
-  if (currentWorkspaceId.value === targetId) {
+  if (isCurrentScope(targetId)) {
     window.dispatchEvent(new CustomEvent('everycode:open-terminal', { detail }))
     return
   }
   setPendingTerminalOpen(detail)
-  void router.push({ name: 'chat', query: { workspaceId: String(targetId) } })
+  gotoScope(targetId)
 }
 
 /**
@@ -317,17 +341,20 @@ async function openConversationRun(record: DockRun): Promise<void> {
   if (Date.now() < suppressClickUntil) return
   expanded.value = null
   const targetId = await workspaceIdForDir(record.workspace)
-  if (!targetId) return
+  if (targetId === null) return
   // 跳过去就算看过这条提示，绿点/红点顺手清掉；正在跑的保留 loading。
   if (record.status !== 'running') {
     runStore.acknowledge(record.conversationId)
     if (record.board) runBoard.acknowledge(record.board)
   }
-  if (record.workspace) spaces.setCurrentDirectory(targetId, record.workspace)
-  const query: Record<string, string> = {
-    workspaceId: String(targetId),
-    conversation: String(record.conversationId)
+  if (record.workspace) {
+    if (targetId === 0) spaces.setUngroupedCurrentDirectory(record.workspace)
+    else spaces.setCurrentDirectory(targetId, record.workspace)
   }
+  const query: Record<string, string> =
+    targetId === 0
+      ? { ungrouped: '1', conversation: String(record.conversationId) }
+      : { workspaceId: String(targetId), conversation: String(record.conversationId) }
   void router.push({ name: 'chat', query })
 }
 
@@ -381,7 +408,11 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="dock__todo"
-              :title="record.title ? `跳回会话 ${record.conversationId}：${record.title}` : `跳回会话 ${record.conversationId}`"
+              :title="
+                record.title
+                  ? `跳回会话 ${record.conversationId}：${record.title}`
+                  : `跳回会话 ${record.conversationId}`
+              "
               @click="openConversationRun(record)"
             >
               <span

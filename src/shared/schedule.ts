@@ -426,8 +426,8 @@ export function failureHint(error: string): string {
   const text = error.trim()
   if (!text) return '打开任务查看这次运行，确认提示词和智能体后再试一次。'
   if (text.includes('未登录') || text.includes('密钥')) return '先登录，再重新运行这条任务。'
-  if (text.includes('工作空间') || text.includes('工作目录')) {
-    return '编辑任务，选择一个工作空间后再运行。'
+  if (text.includes('分组') || text.includes('工作空间') || text.includes('工作目录')) {
+    return '编辑任务，选择一个分组后再运行。'
   }
   if (text.includes('模型')) return '编辑任务并选择模型，或先在对话里选定一个模型。'
   if (text.includes('智能体')) return '编辑任务，重新选择一个智能体。'

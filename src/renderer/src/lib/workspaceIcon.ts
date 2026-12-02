@@ -1,5 +1,5 @@
 /**
- * 工作空间图标：存服务端的是图标标识（如 folder），渲染交给 WorkspaceIcon 组件。
+ * 分组图标：存服务端的是图标标识（如 folder），渲染交给 WorkspaceIcon 组件。
  * 旧版本存的是 emoji，读取时统一换算成标识，避免历史数据变成空白图标。
  */
 export const WORKSPACE_ICONS = [

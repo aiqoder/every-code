@@ -1,23 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import UserIcon from '@/components/icons/UserIcon.vue'
-import XSmallIcon from '@/components/icons/XSmallIcon.vue'
 import { onClickOutside } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { useAnchoredPop } from '@/components/ui/useAnchoredPop'
 import UiAvatar from '@/components/ui/UiAvatar.vue'
-import WorkspaceIcon from '@/components/WorkspaceIcon.vue'
 import { useSessionStore } from '@/stores/sessionStore'
-import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { useWorkspaceTabsStore } from '@/stores/workspaceTabsStore'
 import { useProcessManagerStore } from '@/stores/processManagerStore'
 import { requestUpdateCheck } from '@/lib/updateCheck'
-import { routeWorkspaceId } from '@/api/workspaces'
 import brandIcon from '../../../../resources/icon.png'
 
 const session = useSessionStore()
-const spaces = useWorkspaceStore()
-const tabs = useWorkspaceTabsStore()
 const processManager = useProcessManagerStore()
 const route = useRoute()
 const router = useRouter()
@@ -32,43 +25,14 @@ const MAIN_TABS: Record<TabId, { name: 'home' | 'agents' | 'settings' }> = {
   settings: { name: 'settings' }
 }
 
-/** 空间页面（对话/任务）都归属当前打开的空间 tab。 */
-const WORKSPACE_ROUTES = new Set(['chat', 'schedules', 'schedule-detail'])
-const activeWorkspaceId = computed(() =>
-  WORKSPACE_ROUTES.has(String(route.name)) ? routeWorkspaceId(route.query.workspaceId) : undefined
-)
+/** 顶栏只剩固定页签：主窗口 / 能力中心 / 设置。分组在目录侧栏里切换，不再占顶栏。 */
+const navTabs = [
+  { key: 'home', id: 'home' as const, label: '主窗口' },
+  { key: 'agents', id: 'agents' as const, label: '能力中心' },
+  { key: 'settings', id: 'settings' as const, label: '设置' }
+] as const
 
-/** 打开过的空间 tab，名称和图标以服务端空间列表为准。 */
-const spaceTabs = computed(() =>
-  tabs.ids
-    .map((id) => spaces.items.find((item) => item.id === id))
-    .filter((item): item is NonNullable<typeof item> => Boolean(item))
-    .map((item) => ({
-      key: `space-${item.id}`,
-      label: item.name || `工作空间 #${item.id}`,
-      icon: item.icon,
-      workspaceId: item.id
-    }))
-)
-
-/**
- * 顶部页签：空间 tab 追加在「主窗口」之后，能力中心和设置仍在最后。
- * main 的页签走固定路由，工作空间 tab 带 workspaceId 回到对话页（空间内页签切换不丢归属）。
- */
-const navTabs = computed(() => [
-  { key: 'home', id: 'home' as const, label: '主窗口', main: true as const },
-  ...spaceTabs.value.map((item) => ({
-    key: item.key,
-    workspaceId: item.workspaceId,
-    icon: item.icon,
-    label: item.label,
-    main: false as const
-  })),
-  { key: 'agents', id: 'agents' as const, label: '能力中心', main: true as const },
-  { key: 'settings', id: 'settings' as const, label: '设置', main: true as const }
-])
-
-/** 空间内的对话、任务都归属当前打开的空间 tab，其余归属各自的固定页签。 */
+/** 空间内页面（对话/任务）都归「主窗口」高亮。 */
 const activeTab = computed<TabId>(() => {
   switch (route.name) {
     case 'agents':
@@ -80,31 +44,6 @@ const activeTab = computed<TabId>(() => {
       return 'home'
   }
 })
-const activeKey = computed(() =>
-  activeWorkspaceId.value ? `space-${activeWorkspaceId.value}` : activeTab.value
-)
-
-/**
- * 空间列表就绪后按可见空间裁掉失效 tab（空间被删除或换了账号）。
- * 列表还没读到时不裁，避免启动瞬间把本机记录清空。
- */
-watch(
-  () => [spaces.loading, spaces.error, spaces.items.map((item) => item.id)] as const,
-  ([loading, error, ids]) => {
-    if (!session.loggedIn || loading || error || !ids.length) return
-    tabs.prune(ids)
-  },
-  { immediate: true }
-)
-
-// 从任何入口进入空间（主窗口卡片、任务页跳转、旧深链接）都补上 tab。
-watch(
-  activeWorkspaceId,
-  (id) => {
-    if (id) tabs.open(id)
-  },
-  { immediate: true }
-)
 
 const accountLabel = computed(() => {
   try {
@@ -155,7 +94,7 @@ onMounted(() => {
 /** 顶部页签支持左右方向键移动焦点，回车/空格沿用按钮原生行为。 */
 function onTabKeydown(event: KeyboardEvent, index: number): void {
   let next = -1
-  const total = navTabs.value.length
+  const total = navTabs.length
   if (event.key === 'ArrowRight') next = (index + 1) % total
   else if (event.key === 'ArrowLeft') next = (index - 1 + total) % total
   else if (event.key === 'Home') next = 0
@@ -169,25 +108,6 @@ function onTabKeydown(event: KeyboardEvent, index: number): void {
 
 function openMain(id: TabId): void {
   void router.push({ name: MAIN_TABS[id].name })
-}
-
-/** 切到空间 tab：空间内页签保持原位置，从别的页面进来时进对话页。 */
-function openSpace(workspaceId: number): void {
-  if (activeWorkspaceId.value === workspaceId) return
-  void router.push({ name: 'chat', query: { workspaceId: String(workspaceId) } })
-}
-
-/** 关闭空间 tab：关的是当前空间时回主窗口；其余情况留在原页面。 */
-function closeSpace(workspaceId: number): void {
-  tabs.close(workspaceId)
-  if (activeWorkspaceId.value === workspaceId) void router.push({ name: 'home' })
-}
-
-function onTabCloseKeydown(event: KeyboardEvent, workspaceId: number): void {
-  if (event.key !== 'Enter' && event.key !== ' ') return
-  event.preventDefault()
-  event.stopPropagation()
-  closeSpace(workspaceId)
 }
 
 /** 退出登录后回到主窗口，避免停留在依赖账号的页面。 */
@@ -226,52 +146,19 @@ async function checkUpdate(): Promise<void> {
       aria-label="主导航"
       role="navigation"
     >
-      <template v-for="(tab, index) in navTabs" :key="tab.key">
-        <button
-          v-if="tab.main"
-          type="button"
-          class="top-tab shrink-0 rounded-lg px-3 py-1.5 text-sm"
-          :class="activeKey === tab.key ? 'is-active' : ''"
-          :aria-current="activeKey === tab.key ? 'page' : undefined"
-          :tabindex="0"
-          @keydown="onTabKeydown($event, index)"
-          @click="openMain(tab.id)"
-        >
-          {{ tab.label }}
-        </button>
-        <div
-          v-else
-          class="space-tab group flex shrink-0 items-center rounded-lg"
-          :class="activeKey === tab.key ? 'is-active' : ''"
-        >
-          <button
-            type="button"
-            class="top-tab flex min-w-0 items-center gap-1.5 rounded-lg py-1.5 pl-2.5 pr-1 text-sm"
-            :aria-current="activeKey === tab.key ? 'page' : undefined"
-            :title="tab.label"
-            :tabindex="0"
-            @keydown="onTabKeydown($event, index)"
-            @click="openSpace(tab.workspaceId)"
-          >
-            <WorkspaceIcon
-              :icon="tab.icon"
-              class="h-3.5 w-3.5 shrink-0 text-[var(--ec-fg-muted)]"
-            />
-            <span class="max-w-40 truncate">{{ tab.label }}</span>
-          </button>
-          <button
-            type="button"
-            class="close-btn grid h-5 w-5 shrink-0 place-items-center rounded-md text-[var(--ec-fg-muted)]"
-            :aria-label="`关闭 ${tab.label}`"
-            :title="`关闭 ${tab.label}`"
-            :tabindex="0"
-            @keydown="onTabCloseKeydown($event, tab.workspaceId)"
-            @click.stop="closeSpace(tab.workspaceId)"
-          >
-            <XSmallIcon class="h-3 w-3" />
-          </button>
-        </div>
-      </template>
+      <button
+        v-for="(tab, index) in navTabs"
+        :key="tab.key"
+        type="button"
+        class="top-tab shrink-0 rounded-lg px-3 py-1.5 text-sm"
+        :class="activeTab === tab.id ? 'is-active' : ''"
+        :aria-current="activeTab === tab.id ? 'page' : undefined"
+        :tabindex="0"
+        @keydown="onTabKeydown($event, index)"
+        @click="openMain(tab.id)"
+      >
+        {{ tab.label }}
+      </button>
     </nav>
 
     <div class="ml-auto flex shrink-0 items-center gap-1">
@@ -357,7 +244,6 @@ async function checkUpdate(): Promise<void> {
     color 0.14s ease;
 }
 
-/* 空间 tab 多了以后横向滚动，不显示滚动条免得顶栏变高。 */
 nav {
   scrollbar-width: none;
 }
@@ -375,60 +261,6 @@ nav::-webkit-scrollbar {
   background-color: var(--ec-rail-active);
   color: var(--ec-accent);
   font-weight: 600;
-}
-
-/* 工作空间 tab：整块是高亮单位，关闭按钮只在悬停或选中时露出。 */
-.space-tab {
-  color: var(--ec-fg-muted);
-  transition:
-    background-color 0.14s ease,
-    color 0.14s ease;
-}
-
-.space-tab:hover {
-  background-color: var(--ec-rail-active);
-  color: var(--ec-fg);
-}
-
-.space-tab.is-active {
-  background-color: var(--ec-rail-active);
-  color: var(--ec-accent);
-}
-
-.space-tab.is-active .top-tab {
-  font-weight: 600;
-}
-
-/* 内层按钮不再叠一层底色，悬停高亮交给外层整块。 */
-.space-tab .top-tab:hover {
-  background-color: transparent;
-}
-
-.close-btn {
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  opacity: 0;
-  transition:
-    opacity 0.14s ease,
-    background-color 0.14s ease,
-    color 0.14s ease;
-}
-
-.space-tab:hover .close-btn,
-.space-tab.is-active .close-btn,
-.close-btn:focus-visible {
-  opacity: 1;
-}
-
-.close-btn:hover {
-  background-color: color-mix(in srgb, var(--ec-fg) 14%, transparent);
-  color: var(--ec-fg);
-}
-
-.close-btn:focus-visible {
-  outline: 2px solid var(--ec-accent);
-  outline-offset: 1px;
 }
 
 .top-tab:focus-visible,

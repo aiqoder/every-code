@@ -43,6 +43,8 @@ export interface McpServerConfig {
   env?: Record<string, string>
   url?: string
   headers?: Record<string, string>
+  /** 勾选启用的工具名；缺省或空数组表示全部。 */
+  tools?: string[]
   enabled: boolean
 }
 
@@ -63,15 +65,13 @@ export interface LoopMessage {
   error?: string
 }
 
-export type LoopSkillSource = 'claude' | 'project' | 'agents' | 'package'
-
 /** 工作目录及用户给它起的显示名（空串表示用末级文件夹名）。 */
 export interface WorkspaceEntry {
   path: string
   name: string
 }
 
-export type LoopToolSource = 'builtin' | 'user' | 'package'
+export type LoopToolSource = 'builtin' | 'user'
 
 export interface LoopToolInfo {
   name: string
@@ -79,65 +79,6 @@ export interface LoopToolInfo {
   source: LoopToolSource
   /** 工具定义版本；服务端全局工具库按 name + 这个版本匹配。 */
   toolVersion: string
-  /** source=package 时所属插件 id。 */
-  packageId?: string
-  /** source=package 时插件版本。 */
-  version?: string
-}
-
-export interface LoopSkillInfo {
-  id: string
-  name: string
-  description: string
-  folder: string
-  source: LoopSkillSource
-}
-
-export interface LoopPackageSkill {
-  name: string
-  description: string
-  folder: string
-}
-
-export interface LoopPackageToolParam {
-  name: string
-  type: string
-  description: string
-  required: boolean
-}
-
-export interface LoopPackageTool {
-  name: string
-  description: string
-  /** 工具定义版本；包升级后工具参数变了就应当一起改。 */
-  version: string
-  parameters: LoopPackageToolParam[]
-}
-
-export interface LoopPackage {
-  id: string
-  name: string
-  description: string
-  version: string
-  author: string
-  avatar: string
-  systemPrompt: string
-  remoteId: number | null
-  /** store=智能体商店装的；local=本地 .cpk 导入的。商店页据此判断能不能检查更新。 */
-  source: 'store' | 'local'
-  skills: LoopPackageSkill[]
-  tools: LoopPackageTool[]
-  /** 包内带 ui/index.html：有自定义配置界面。 */
-  hasUi: boolean
-  /** 本机已保存过配置值。是否填全由插件界面自己判断。 */
-  configured: boolean
-  installDir: string
-}
-
-export interface LoopAgentHome {
-  toolsDir: string
-  packages: LoopPackage[]
-  toolNotes: string[]
 }
 
 /** 本机运行环境。同步给服务端，用于系统提示词首行，避免服务端猜平台。 */
@@ -145,14 +86,6 @@ export interface LoopSystemInfo {
   os: string
   osVersion: string
   arch: string
-}
-
-export interface LoopInventory {
-  toolsDir: string
-  tools: LoopToolInfo[]
-  skills: LoopSkillInfo[]
-  toolNotes: string[]
-  system: LoopSystemInfo
 }
 
 export const LoopType = {
@@ -182,7 +115,7 @@ export const LoopType = {
  * internal/agentdef/coding_tools.go 的 CodingToolNames 一一对应。
  *
  * client_inventory 只上报这些：服务端 handler.sanitizeInventory 也只认这些，
- * 其余名字会被丢弃并打日志。用户/插件的可见性由包同步与能力库负责，不走清单。
+ * 其余名字会被丢弃并打日志。用户工具的可见性由能力中心同步，不走清单。
  */
 export const CLIENT_TOOL_NAMES = [
   'read',
@@ -213,7 +146,7 @@ export interface ClientInventoryPayload {
 
 /**
  * 从本机可用工具名里挑出客户端执行类工具，去重并保持顺序。
- * 用「服务端定义的名单」做白名单，而不是过滤 source：插件和用户目录里的同名
+ * 用「服务端定义的名单」做白名单，而不是过滤 source：用户目录里的同名
  * 文件不会顶掉内置工具（见 jsTool.inspectJsTools 的同名先到先得），按名单判定最准。
  */
 export function clientToolNamesOf(available: readonly string[]): string[] {

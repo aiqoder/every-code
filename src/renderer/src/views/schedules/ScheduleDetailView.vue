@@ -446,7 +446,7 @@ function openRunConversation(run: ScheduleRun): void {
 
     <div ref="scroller" class="min-h-0 flex-1 overflow-auto px-5 py-4">
       <p v-if="spaceMissing" class="py-16 text-center text-sm text-[var(--ec-danger)]">
-        工作空间不存在或没有访问权限，请返回主窗口重试
+        分组不存在或没有访问权限，请返回主窗口重试
       </p>
       <p v-else-if="loadError" class="py-16 text-center text-sm text-[var(--ec-danger)]">
         {{ loadError }}

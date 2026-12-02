@@ -24,9 +24,9 @@ export const scheduleTemplates: ScheduleTemplate[] = [
   {
     id: 'weekly-report',
     name: '每周工作周报',
-    description: '周五下午根据工作空间里的改动生成本周周报',
+    description: '周五下午根据分组里的改动生成本周周报',
     prompt:
-      '根据当前工作空间里本周改动过的文件，生成本周工作周报。包含完成事项、进行中事项和风险。用条目列出，不要扩大到工作空间以外的内容。',
+      '根据当前分组里本周改动过的文件，生成本周工作周报。包含完成事项、进行中事项和风险。用条目列出，不要扩大到分组以外的内容。',
     rule: rule({ repeat: 'weekly', weekdays: [5], time: '17:00' })
   },
   {
@@ -34,7 +34,7 @@ export const scheduleTemplates: ScheduleTemplate[] = [
     name: '会议前准备',
     description: '周一早上整理待办、未完成修改和需要确认的问题',
     prompt:
-      '查看当前工作空间，整理今天可能要用的会议材料：待办、未完成修改和需要确认的问题。输出一份会前清单。',
+      '查看当前分组，整理今天可能要用的会议材料：待办、未完成修改和需要确认的问题。输出一份会前清单。',
     rule: rule({ repeat: 'weekly', weekdays: [1], time: '08:30' })
   }
 ]

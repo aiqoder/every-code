@@ -184,7 +184,7 @@ export async function beginScheduledRun(task: ScheduledTask): Promise<ManualRun>
     if (!modelId) throw new Error('没有可用的模型')
     const workspace = await resolveWorkspace(task)
     ensureAlive(token, task.id)
-    if (!workspace) throw new Error('未选择工作空间')
+    if (!workspace) throw new Error('未选择分组')
     const conversation = await createConversation({
       modelId,
       clientId: session.clientId,
@@ -412,7 +412,7 @@ async function execute(
     if (!modelId) throw new Error('没有可用的模型')
     const workspace = await resolveWorkspace(task)
     ensureAlive(token, task.id)
-    if (!workspace) throw new Error('未选择工作空间')
+    if (!workspace) throw new Error('未选择分组')
     const conversation = await createConversation({
       modelId,
       clientId: session.clientId,

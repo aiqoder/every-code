@@ -1,16 +1,15 @@
 import { createRequire } from 'module'
-import { existsSync, readdirSync, statSync } from 'fs'
+import { readdirSync, statSync } from 'fs'
 import { join } from 'path'
-import { agentDir, agentIdPattern, capabilityDir } from '../package/paths'
-import { sessionRuntimeEnv, withRuntimeEnv } from '../package/redact'
-import { findRecord, listRecords, packageEnv, recordRoot } from '../package/store'
+import { toolsDir } from '../paths'
+import { sessionRuntimeEnv, withRuntimeEnv } from '../client'
 import { builtinTools } from './builtin'
 import { DEFAULT_TOOL_VERSION } from '../../../shared/loop'
 import type { JsToolParam, ToolRunContext, ToolSource } from './types'
 
 /**
- * 工具分两路：内置工具在主进程里静态注册（见 ./builtin），用户和插件工具按下面的
- * .js 格式（CommonJS，一个文件一个工具）在运行期从磁盘加载：
+ * 工具分两路：内置工具在主进程里静态注册（见 ./builtin），用户工具按下面的
+ * .js 格式（CommonJS，一个文件一个工具）在运行期从 <数据根>/tools 加载：
  *
  * module.exports = {
  *   name: 'echo',
@@ -25,9 +24,7 @@ import type { JsToolParam, ToolRunContext, ToolSource } from './types'
  *
  * name：小写字母开头，只含小写字母、数字、下划线，最长 64。
  * parameters.type：string | number | integer | boolean。
- * ctx.workspace / ctx.env / ctx.agentId / ctx.packageDir。
- * ctx.env 只含本插件自己的配置值，别的插件看不到。工具不该去读配置文件本身，
- * 宿主也不会把配置文件的路径交给它。
+ * ctx.workspace / ctx.env / ctx.agentId。ctx.env 是本机登录态。
  * run 必须返回字符串，超时 150 秒。
  */
 
@@ -46,10 +43,8 @@ export interface JsTool {
   toolVersion: string
   description: string
   parameters: JsToolParam[]
-  /** builtin 来自主进程内置注册表，用户和插件都不能用同名工具替换。 */
+  /** builtin 来自主进程内置注册表，用户不能用同名工具替换。 */
   source: ToolSource
-  packageId: string
-  packageDir: string
   /** 内置工具记作 builtin:<name>，其余是磁盘上的文件路径。 */
   file: string
   run: (args: Record<string, unknown>, ctx: ToolRunContext) => Promise<unknown>
@@ -67,31 +62,16 @@ export interface JsToolScan {
 
 const cache = new Map<string, CacheEntry>()
 
-/** 安装前校验单个工具文件。非工具 .js（缺 name/description）返回 null 并忽略。不保留模块缓存。 */
-export function assertJsToolFile(file: string, taken: Set<string>): string | null {
-  const tool = readToolModule(file, { source: 'package', packageId: '', packageDir: '' })
-  if (!tool) return null
-  if (taken.has(tool.name) || reservedNames.has(tool.name)) {
-    throw new Error(`工具名称已被占用: ${tool.name}`)
-  }
-  forget(file)
-  return tool.name
-}
-
 /**
- * 扫描本机工具。不带 agentId 是全局清单（设置页、上报服务端的 client_inventory）：
- * 内置 → 能力中心总目录 → 各包自带的工具。
- * 带 agentId 是「这个智能体能用的工具」：内置 → 它目录里绑定的副本 → 它自己的包，
- * 再退回能力中心总目录——调用时副本已被取消也不会报「未知工具」。
- *
- * 同名先到先得，所以副本优先于总目录原件。
+ * 扫描本机工具：内置 → <数据根>/tools。
+ * 同名先到先得，内置工具先占住名字，用户目录里的同名文件只记一条 note。
+ * agentId 参数仅为兼容旧调用保留，工具不再按智能体复制。
  */
-export function inspectJsTools(agentId = ''): JsToolScan {
+export function inspectJsTools(_agentId = ''): JsToolScan {
   const notes: string[] = []
   const tools: JsTool[] = []
   const seen = new Map<string, string>()
   const live = new Set<string>()
-  // 内置工具先占住名字：用户和插件包里的同名文件只会被忽略并记一条 note。
   for (const def of builtinTools) {
     tools.push({
       name: def.name,
@@ -99,50 +79,44 @@ export function inspectJsTools(agentId = ''): JsToolScan {
       description: def.description,
       parameters: def.parameters,
       source: 'builtin',
-      packageId: '',
-      packageDir: '',
       file: `builtin:${def.name}`,
       run: async (args, ctx) => def.run(args, ctx)
     })
     seen.set(def.name, '内置工具')
   }
-  for (const source of sources(agentId.trim())) {
-    let entries
+  let entries
+  try {
+    entries = readdirSync(toolsDir(), { withFileTypes: true })
+  } catch {
+    entries = []
+  }
+  const names = entries.map((entry) => entry.name).sort((a, b) => a.localeCompare(b, 'zh'))
+  for (const name of names) {
+    const entry = entries.find((item) => item.name === name)
+    if (!entry) continue
+    const file = join(toolsDir(), name)
+    if (name === 'README.txt' || name.startsWith('.')) continue
+    if (!entry.isFile() || !name.endsWith('.js')) continue
+    live.add(file)
     try {
-      entries = readdirSync(source.dir, { withFileTypes: true })
-    } catch {
-      continue
-    }
-    const names = entries.map((entry) => entry.name).sort((a, b) => a.localeCompare(b, 'zh'))
-    for (const name of names) {
-      const entry = entries.find((item) => item.name === name)
-      if (!entry) continue
-      const file = join(source.dir, name)
-      if (name === 'README.txt') continue
-      if (entry.isDirectory()) continue
-      if (!entry.isFile()) continue
-      if (!name.endsWith('.js')) continue
-      live.add(file)
-      try {
-        const tool = loadCached(file, source)
-        if (!tool) {
-          notes.push(`已忽略 ${name}，缺少有效的 name / description`)
-          continue
-        }
-        const owner = seen.get(tool.name)
-        if (owner) {
-          notes.push(`工具 ${tool.name} 与 ${owner} 重名，已保留先加载的定义`)
-          continue
-        }
-        if (reservedNames.has(tool.name)) {
-          notes.push(`工具名称已被占用: ${tool.name}`)
-          continue
-        }
-        seen.set(tool.name, name)
-        tools.push(tool)
-      } catch (err) {
-        notes.push(err instanceof Error ? err.message : String(err))
+      const tool = loadCached(file)
+      if (!tool) {
+        notes.push(`已忽略 ${name}，缺少有效的 name / description`)
+        continue
       }
+      const owner = seen.get(tool.name)
+      if (owner) {
+        notes.push(`工具 ${tool.name} 与 ${owner} 重名，已保留先加载的定义`)
+        continue
+      }
+      if (reservedNames.has(tool.name)) {
+        notes.push(`工具名称已被占用: ${tool.name}`)
+        continue
+      }
+      seen.set(tool.name, name)
+      tools.push(tool)
+    } catch (err) {
+      notes.push(err instanceof Error ? err.message : String(err))
     }
   }
   for (const file of cache.keys()) {
@@ -151,8 +125,8 @@ export function inspectJsTools(agentId = ''): JsToolScan {
   return { tools, notes }
 }
 
-export function findJsTool(name: string, agentId = ''): JsTool | undefined {
-  return inspectJsTools(agentId).tools.find((tool) => tool.name === name)
+export function findJsTool(name: string): JsTool | undefined {
+  return inspectJsTools().tools.find((tool) => tool.name === name)
 }
 
 /**
@@ -165,7 +139,7 @@ export function describeToolFile(file: string): {
   description: string
   parameters: JsToolParam[]
 } {
-  const tool = readToolModule(file, { source: 'user', packageId: '', packageDir: '' })
+  const tool = readToolModule(file)
   if (!tool) throw new Error('缺少有效的 name / description')
   forget(file)
   return {
@@ -181,11 +155,7 @@ export async function callJsTool(
   args: Record<string, unknown>,
   ctx: ToolRunContext
 ): Promise<string> {
-  // 包工具另外拿到本机登录态（同样以 ctx.env 形式和进程环境注入），
-  // 以便配套工具直接调服务端，不必再要求用户手填接口地址与密钥。
-  const base = tool.packageId ? packageEnv(tool.packageId) : {}
-  const env = tool.packageId ? { ...base, ...sessionRuntimeEnv() } : {}
-  const record = tool.packageId ? findRecord(tool.packageId) : undefined
+  const env = sessionRuntimeEnv()
   const settled = await withRuntimeEnv(env, () =>
     withTimeout(
       Promise.resolve().then(() =>
@@ -193,7 +163,7 @@ export async function callJsTool(
           workspace: ctx.workspace,
           env: { ...env },
           agentId: ctx.agentId,
-          packageDir: record ? recordRoot(record) : ''
+          packageDir: ''
         })
       ),
       runTimeoutMs,
@@ -206,57 +176,19 @@ export async function callJsTool(
   return `${text.slice(0, maxResult)}\n…(输出已截断)`
 }
 
-interface ToolOrigin {
-  source: JsTool['source']
-  packageId: string
-  packageDir: string
-}
-
-interface SourceDir extends ToolOrigin {
-  dir: string
-}
-
-function sources(agentId: string): SourceDir[] {
-  const list: SourceDir[] = []
-  // agentId 来自服务端帧，必须先过包 id 字符集校验，否则可能拼出越界目录。
-  const id = agentIdPattern.test(agentId) ? agentId : ''
-  if (id) {
-    const bound = join(agentDir(id), 'tools')
-    if (existsSync(bound)) {
-      list.push({ dir: bound, source: 'user', packageId: '', packageDir: '' })
-    }
-  } else {
-    // 旧协议 / 定时任务没有智能体，才回落到能力中心总目录。
-    list.push({ dir: capabilityDir('tools'), source: 'user', packageId: '', packageDir: '' })
-  }
-  // 指定智能体时只加载它自己那个包；包没装（只有目录副本）就不再挂别的包，
-  // 避免「任一 agentId 都能用到全部已安装包的工具」。
-  const records = id ? (findRecord(id) ? [findRecord(id)!] : []) : listRecords()
-  for (const record of records) {
-    const root = recordRoot(record)
-    list.push({
-      dir: join(root, 'tools'),
-      source: 'package',
-      packageId: record.id,
-      packageDir: root
-    })
-  }
-  return list
-}
-
-function loadCached(file: string, source: ToolOrigin): JsTool | null {
+function loadCached(file: string): JsTool | null {
   const info = statSync(file)
   if (info.size > maxFileBytes) throw new Error(`${fileName(file)} 超过 1MB`)
   const prev = cache.get(file)
   if (prev && prev.mtimeMs === info.mtimeMs) return prev.tool
   cache.delete(file)
-  const tool = readToolModule(file, source)
+  const tool = readToolModule(file)
   if (!tool) return null
   cache.set(file, { mtimeMs: info.mtimeMs, tool })
   return tool
 }
 
-function readToolModule(file: string, source: ToolOrigin): JsTool | null {
+function readToolModule(file: string): JsTool | null {
   const info = statSync(file)
   if (info.size > maxFileBytes) throw new Error(`${fileName(file)} 超过 1MB`)
   forget(file)
@@ -289,9 +221,7 @@ function readToolModule(file: string, source: ToolOrigin): JsTool | null {
     toolVersion,
     description,
     parameters,
-    source: source.source,
-    packageId: source.packageId,
-    packageDir: source.packageDir,
+    source: 'user',
     file,
     run: record.run as JsTool['run']
   }

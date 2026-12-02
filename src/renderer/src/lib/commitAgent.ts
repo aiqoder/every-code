@@ -4,7 +4,7 @@ import { resolvePreferredAgent } from '@/lib/preferredAgent'
 /**
  * 提交说明智能体的本地选择。
  *
- * 智能体定义（名称、系统提示词）都在本机安装包里，客户端只记「用哪一个」。
+ * 智能体定义（名称、系统提示词）都在服务端，客户端只记「用哪一个」。
  * 没有手动选过时跟随「默认智能体」，再没有就取列表第一项。
  */
 const storageKey = 'everycode.commitAgentId'

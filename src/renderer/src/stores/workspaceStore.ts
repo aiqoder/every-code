@@ -4,7 +4,6 @@ import { getMe } from '@/api/auth'
 import {
   archiveWorkspace,
   createWorkspace,
-  importWorkspaceDirectories,
   listWorkspaceDirectories,
   listWorkspaces,
   setWorkspaceDirectories,
@@ -14,14 +13,14 @@ import {
   type WorkspaceInput
 } from '@/api/workspaces'
 import { useSessionStore } from './sessionStore'
-import { DEFAULT_WORKSPACE_ICON } from '@/lib/workspaceIcon'
 
 /**
- * 本机目录与工作空间的归属：
- * 工作空间在上，一个空间可以挂多个本机目录；目录只属于一个空间。
+ * 本机目录与分组（= 服务端的 workspace）的归属：
+ * 分组只是目录容器，一个分组可以挂多个本机目录；目录只属于一个分组，也可以不属于任何分组（未分组）。
  * 归属关系保存在服务端（workspace_directories，按用户 + 客户端隔离），
  * localStorage 只作离线缓存：登录加载时以服务端为准覆盖本地，
  * 本地未同步的旧数据/离线改动在加载时一次性上传；目录变更时双写。
+ * 「未分组」目录只存本机，其会话/任务归到服务的未分配（workspaceId = 0）。
  * 会话/任务的归属仍由服务端 workspaceId + 本机路径表达。
  */
 export const useWorkspaceStore = defineStore('workspaces', () => {
@@ -112,6 +111,39 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
   /** 目录路径 → Git 远端地址。只存本机，和目录绑定一样不上传服务端。 */
   function gitKey(id: number): string {
     return `everycode.workspace-git:${scopeKey()}:${id}`
+  }
+
+  /**
+   * 「未分组」目录：不属于任何分组的本机目录。
+   * 只存本机（不传服务端）；会话/任务归到服务的未分配（workspaceId = 0）。
+   */
+  function ungroupedKey(): string {
+    return `everycode.ungrouped-dirs:${scopeKey()}`
+  }
+
+  function readUngrouped(): string[] {
+    try {
+      return normalize(JSON.parse(localStorage.getItem(ungroupedKey()) || '[]'))
+    } catch {
+      // 存了坏数据时按没有未分组目录处理。
+      return []
+    }
+  }
+
+  function writeUngrouped(paths: string[]): string[] {
+    const list = normalize(paths)
+    try {
+      if (list.length) localStorage.setItem(ungroupedKey(), JSON.stringify(list))
+      else localStorage.removeItem(ungroupedKey())
+    } catch {
+      // localStorage 不可用时本次只在内存里生效。
+    }
+    return list
+  }
+
+  /** 未分组作用域下当前选中的目录。 */
+  function ungroupedCurrentKey(): string {
+    return `everycode.ungrouped-current:${scopeKey()}`
   }
 
   async function systemDefault(): Promise<string> {
@@ -338,6 +370,58 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
     return next
   }
 
+  /** 未分组目录列表（不属于任何分组）。 */
+  function ungroupedDirectories(): string[] {
+    return readUngrouped()
+  }
+
+  function addUngrouped(path: string): string[] {
+    return writeUngrouped([...readUngrouped(), path])
+  }
+
+  function removeUngrouped(path: string): string[] {
+    const target = path.trim()
+    const next = writeUngrouped(readUngrouped().filter((item) => item !== target))
+    if (ungroupedCurrentDirectory() === target) setUngroupedCurrentDirectory(next[0] || '')
+    return next
+  }
+
+  /** 未分组作用域当前目录；没选过/已失效时取第一个未分组目录。 */
+  function ungroupedCurrentDirectory(): string {
+    const saved = (localStorage.getItem(ungroupedCurrentKey()) || '').trim()
+    const dirs = readUngrouped()
+    if (saved && dirs.includes(saved)) return saved
+    return dirs[0] || ''
+  }
+
+  function setUngroupedCurrentDirectory(path: string): void {
+    try {
+      if (path.trim()) localStorage.setItem(ungroupedCurrentKey(), path.trim())
+      else localStorage.removeItem(ungroupedCurrentKey())
+    } catch {
+      // 忽略存储失败：本次仍按传入路径使用。
+    }
+  }
+
+  /**
+   * 把目录移到某个分组（toGroupId 非空）或移到未分组（toGroupId 为空）。
+   * 源分组/未分组里的旧登记一并清掉；两次目录覆盖都走 scheduleDirSync 串行排队，
+   * 服务端按空间整体覆盖，幂等。
+   */
+  function moveDirectory(path: string, fromGroupId: number | null, toGroupId: number | null): void {
+    const target = path.trim()
+    if (!target) return
+    if (toGroupId) {
+      addDirectory(toGroupId, target)
+      if (fromGroupId && fromGroupId !== toGroupId) removeDirectory(fromGroupId, target)
+      removeUngrouped(target)
+      void rememberGit(toGroupId, [target])
+      return
+    }
+    if (fromGroupId) removeDirectory(fromGroupId, target)
+    addUngrouped(target)
+  }
+
   /** 空间当前选中的目录；没选过时取列表第一项。 */
   function currentDirectory(id: number): string {
     const saved = (localStorage.getItem(currentKey(id)) || '').trim()
@@ -411,7 +495,7 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
         await syncDirectories(result, current)
       } catch (err) {
         if (current !== generation) return
-        error.value = err instanceof Error ? err.message : '读取工作空间失败'
+        error.value = err instanceof Error ? err.message : '读取分组失败'
         throw err
       } finally {
         if (current === generation) {
@@ -491,8 +575,9 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
   }
 
   /**
-   * 旧版本没有工作空间，只有本机目录。升级后把目录归入同一个空间
-   * （没有空间时先建一个默认空间），服务端按用户 + 客户端 + 目录保证幂等。
+   * 旧版本没有分组，只有本机目录。升级后把旧目录登记为「未分组」，
+   * 不再自动创建默认分组（系统内不保留任何默认分组）；
+   * 旧版本按目录保存的对话/任务归属本就是未分配（workspaceId = 0）。
    */
   async function importLegacy(): Promise<void> {
     if (!session.loggedIn || !window.api?.loop || legacyLoaded) return
@@ -504,7 +589,7 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
         if (current === generation) legacyLoaded = true
       } catch (err) {
         if (current === generation)
-          error.value = err instanceof Error ? err.message : '迁移旧工作空间失败'
+          error.value = err instanceof Error ? err.message : '迁移旧目录失败'
         throw err
       } finally {
         if (current === generation) importing = null
@@ -518,38 +603,19 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
     await load()
     if (current !== generation) return
     const entries = await window.api.loop.listWorkspaceEntries()
-    const fallback = await systemDefault()
     if (current !== generation) return
     const paths = normalize([...entries.map((entry) => entry.path), ...legacyDirectories()])
     if (!paths.length) return
-    // 空间已由用户创建时不再往任意空间里塞旧数据，交由用户在空间内导入。
-    if (items.value.length > 0) return
-    const target = await createWorkspace(
-      {
-        name: '默认工作空间',
-        description: '升级时自动建立，用于归置旧版本按目录保存的对话和任务',
-        icon: DEFAULT_WORKSPACE_ICON
-      },
-      session.clientId
-    )
-    if (current !== generation) return
-    items.value = [...items.value, target]
-    writeDirs(
-      target.id,
-      paths.filter((path) => path !== fallback || entries.some((entry) => entry.path === fallback))
-    )
-    setCurrentDirectory(target.id, paths[0] || fallback)
-    // 旧单目录键已经并进这次建立的空间目录列表，读一次就能清掉。
-    clearLegacyKeys()
-    const result = await importWorkspaceDirectories(target.id, session.clientId, paths)
-    if (current !== generation) return
-    await load()
-    if (current === generation) {
-      migrationWarning.value =
-        result.unassigned > 0
-          ? `仍有 ${result.unassigned} 条旧对话或任务未迁移，因无法确认所属客户端已保留原数据，请联系管理员确认归属。`
-          : ''
+    // 已经挂在某个分组下的目录不重复登记为未分组。
+    const grouped = new Set<string>()
+    for (const item of items.value) {
+      for (const path of readDirs(item.id)) grouped.add(path)
     }
+    const ungrouped = readUngrouped()
+    const toAdd = paths.filter((path) => !grouped.has(path) && !ungrouped.includes(path))
+    if (toAdd.length) writeUngrouped([...ungrouped, ...toAdd])
+    // 旧单目录键已经并入未分组列表，读一次就能清掉。
+    clearLegacyKeys()
   }
 
   return {
@@ -569,6 +635,12 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
     addDirectory,
     removeDirectory,
     setDirectories,
+    ungroupedDirectories,
+    addUngrouped,
+    removeUngrouped,
+    ungroupedCurrentDirectory,
+    setUngroupedCurrentDirectory,
+    moveDirectory,
     gitUrls,
     gitUrl,
     rememberGit,

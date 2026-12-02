@@ -5,7 +5,10 @@ import {
 } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { readFileSync, writeFileSync } from 'fs'
+import { join } from 'path'
 import type { McpCatalogResult, McpServerConfig } from '../../../shared/loop'
+import { mcpDir } from '../paths'
 import { buildStdioEnv } from './env'
 
 /**
@@ -30,6 +33,54 @@ interface Entry {
 
 const entries = new Map<string, Entry>()
 
+/**
+ * 服务端按名称派生 slug，可能与本机连接器文件名不同（中文名会退化成哈希）。
+ * 服务端下发工具调用时带的是它自己的 slug，这里保留一张「服务端 slug → 本机 slug」
+ * 的映射，执行时先还原再找连接。
+ */
+const remoteAliases = new Map<string, string>()
+
+function aliasesFile(): string {
+  return join(mcpDir(), '.aliases.json')
+}
+
+/** 启动时把上次登记的映射读回来，重启后服务端仍能路由到本机连接。 */
+function loadMcpAliases(): void {
+  try {
+    const raw = JSON.parse(readFileSync(aliasesFile(), 'utf8')) as Record<string, unknown>
+    for (const [remote, local] of Object.entries(raw)) {
+      const from = String(remote || '').trim()
+      const to = typeof local === 'string' ? local.trim() : ''
+      if (from && to && from !== to) remoteAliases.set(from, to)
+    }
+  } catch {
+    // 没有映射文件或内容损坏时按空映射处理
+  }
+}
+
+function saveMcpAliases(): void {
+  try {
+    writeFileSync(aliasesFile(), `${JSON.stringify(Object.fromEntries(remoteAliases), null, 2)}\n`, 'utf8')
+  } catch {
+    // 写不进去也不影响本次运行
+  }
+}
+
+/** 登记服务端 slug 到本机 slug 的映射；同名（或已一致）的忽略。 */
+export function registerMcpAliases(pairs: Record<string, string>): void {
+  let changed = false
+  for (const [remote, local] of Object.entries(pairs || {})) {
+    const from = remote.trim()
+    const to = local.trim()
+    if (!from || !to || from === to || remoteAliases.get(from) === to) continue
+    remoteAliases.set(from, to)
+    changed = true
+  }
+  if (changed) saveMcpAliases()
+}
+
+loadMcpAliases()
+
 function fingerprintOf(config: McpServerConfig): string {
   return JSON.stringify([
     config.transport,
@@ -37,7 +88,8 @@ function fingerprintOf(config: McpServerConfig): string {
     config.args || [],
     config.env || {},
     config.url || '',
-    config.headers || {}
+    config.headers || {},
+    config.tools || []
   ])
 }
 
@@ -79,12 +131,17 @@ async function connect(config: McpServerConfig): Promise<Entry> {
       CONNECT_TIMEOUT_MS,
       `读取 ${config.slug} 工具目录超时`
     )
+    // 连接器里勾选的工具白名单：空数组表示全部；不在白名单的不上报服务端。
+    const allowed = config.tools && config.tools.length ? new Set(config.tools) : null
     entry.client = client
-    entry.catalog.tools = (listed.tools || []).slice(0, MAX_TOOLS).map((tool) => ({
-      name: tool.name,
-      description: tool.description || '',
-      inputSchema: tool.inputSchema || { type: 'object', properties: {} }
-    }))
+    entry.catalog.tools = (listed.tools || [])
+      .filter((tool) => !allowed || allowed.has(tool.name))
+      .slice(0, MAX_TOOLS)
+      .map((tool) => ({
+        name: tool.name,
+        description: tool.description || '',
+        inputSchema: tool.inputSchema || { type: 'object', properties: {} }
+      }))
   } catch (err) {
     entry.catalog.error = describeError(err, config)
     await client.close().catch(() => {})
@@ -146,7 +203,9 @@ export async function callMcpTool(
   tool: string,
   args: Record<string, unknown>
 ): Promise<string> {
-  const entry = entries.get(slug)
+  // 上报过的连接器：服务端可能用派生 slug 调用，先还原成本机文件名。
+  const localSlug = remoteAliases.get(slug) ?? slug
+  const entry = entries.get(localSlug)
   if (!entry?.client) {
     const reason = entry?.catalog.error || '未连接，请在 MCP 服务页同步后重试'
     throw new Error(`MCP 服务 ${slug} 不可用：${reason}`)

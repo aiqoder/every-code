@@ -28,7 +28,8 @@ export interface ChatRunInput {
   /** 追加到时间轴的用户气泡；提交答案时留空 */
   prompt?: string
   content: string
-  agentId: string
+  /** 用户选用的智能体；留空表示跟随服务端默认智能体 */
+  agentId?: string
   /** 本轮使用的模型；客户端按会话记在本机，随请求带上去 */
   modelId?: number
   /** 随本轮一起发的图片 / 文件 */
@@ -50,8 +51,8 @@ export interface QueuedChat {
   title: string
   /** 入队时所在目录 */
   workspace: string
-  /** 入队时选中的本机智能体包 id；留空表示没有可用包 */
-  agentId: string
+  /** 入队时选用的智能体；留空表示跟随服务端默认智能体 */
+  agentId?: string
   /** 入队时选中的模型 */
   modelId?: number
   /** 入队时带的附件 */
@@ -401,7 +402,8 @@ export const useChatRunStore = defineStore('chatRuns', () => {
       const result = await chat.run({
         conversationId: id,
         content: input.content,
-        agentId: input.agentId,
+        // 没选智能体时不带 agentId，SDK 会把 body 里的 agentId 置空，由服务端用它自己的默认智能体。
+        agentId: input.agentId?.trim() || undefined,
         clientId: session.clientId,
         modelId: input.modelId,
         attachments: input.attachments,

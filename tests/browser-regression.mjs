@@ -46,7 +46,7 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}`)
 }
 
-function initPageScript({ apiBase, defaultDir, toolsDir, packages }) {
+function initPageScript({ apiBase, defaultDir, toolsDir }) {
   // 登录态与稳定的 clientId（mock 服务端按用户 + clientId 绑定目录）。
   try {
     localStorage.setItem('everycode.apiBase', apiBase)
@@ -120,32 +120,24 @@ function initPageScript({ apiBase, defaultDir, toolsDir, packages }) {
       return '/mock/picked'
     },
     isDirectory: async () => true,
-    listInventory: async () => {
-      note('listInventory')
-      return { toolsDir, tools: [], skills: [], toolNotes: [] }
+    // 执行通道在主进程：mock 里直接报告在线，避免发送前卡在「连接未就绪」。
+    executionStart: async () => 'open',
+    executionStop: async () => {},
+    onExecutionStatus: () => () => {}
+  }
+
+  // 本机能力目录：只读写磁盘，测试里给空目录。
+  const local = {
+    library: async () => {
+      note('local.library')
+      return { root: toolsDir, tools: [], skills: [], mcp: [], notes: [] }
     },
-    listAgentHome: async () => {
-      note('listAgentHome')
-      // 主进程会过滤内置包：内置智能体由服务端硬编码，客户端只保留工具执行代码。
-      return { toolsDir, packages, toolNotes: [] }
-    },
-    installPackage: async () => null,
-    uninstallPackage: async () => {
-      note('uninstallPackage')
-    },
-    getPackageEnv: async () => ({}),
-    savePackageEnv: async () => null,
-    clearPackageEnv: async () => null,
-    setPackageRemoteId: async (id, remoteId) => {
-      note(`setPackageRemoteId:${id}:${remoteId}`)
-      const found = packages.find((item) => item.id === id)
-      if (!found) return null
-      found.remoteId = remoteId
-      return { ...found }
-    },
-    openToolsDir: async () => {
-      note('openToolsDir')
-    }
+    syncMcp: async () => [],
+    readMcp: async () => null,
+    saveMcp: async (_slug, config) => config,
+    remove: async () => {},
+    openDir: async () => {},
+    saveAliases: async () => {}
   }
 
   // 旧版本任务摘要：默认没有旧文件；测试可通过 sessionStorage 注入 fixture。
@@ -172,6 +164,7 @@ function initPageScript({ apiBase, defaultDir, toolsDir, packages }) {
   // 只注入 window.api；window.electron 保持 undefined，页面通过可选链处理。
   window.api = {
     loop,
+    local,
     schedule,
     files: { pathForFile: () => '' },
     updater
@@ -222,45 +215,10 @@ async function main() {
   const browser = await chromium.launch({ channel: 'chromium', headless: true })
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
 
-  const packages = [
-    {
-      id: 'coding-agent',
-      name: '编程助手',
-      description: '随软件自带的内置编程智能体',
-      version: '1.0.0',
-      author: 'every-code',
-      avatar: '',
-      systemPrompt: 'you are a coding agent',
-      remoteId: 501,
-      skills: [],
-      tools: [],
-      hasUi: false,
-      configured: false,
-      installDir: '',
-      builtin: true
-    },
-    {
-      id: 'user-agent',
-      name: '用户插件',
-      description: '用户自己安装的智能体',
-      version: '0.2.0',
-      author: 'tester',
-      avatar: '',
-      systemPrompt: 'user agent',
-      remoteId: 502,
-      skills: [],
-      tools: [],
-      hasUi: false,
-      configured: false,
-      installDir: '/mock/packages/user-agent',
-      builtin: false
-    }
-  ]
   await context.addInitScript(initPageScript, {
     apiBase,
     defaultDir: '/mock/default',
-    toolsDir: '/mock/tools',
-    packages
+    toolsDir: '/mock/tools'
   })
 
   const page = await context.newPage()
@@ -338,10 +296,10 @@ async function main() {
     const nav = page.getByRole('navigation', { name: '主导航' })
     const tabTexts = await nav.getByRole('button').allTextContents()
     check(
-      '顶部导航为 主窗口/智能体/设置 三个页签',
+      '顶部导航为 主窗口/能力中心/设置 三个页签',
       tabTexts.length === 3 &&
         tabTexts[0].includes('主窗口') &&
-        tabTexts[1].includes('智能体') &&
+        tabTexts[1].includes('能力中心') &&
         tabTexts[2].includes('设置'),
       JSON.stringify(tabTexts)
     )
@@ -404,7 +362,10 @@ async function main() {
     // ------------------------------------------------------------- 进入空间 A
     await page.getByRole('button', { name: '进入工作空间 空间A' }).click()
     await page.waitForFunction(() => location.hash.includes('chat?workspaceId=1'))
-    await page.getByRole('navigation', { name: '空间导航' }).getByText('空间A').waitFor()
+    await page
+      .getByRole('navigation', { name: '空间导航' })
+      .getByRole('button', { name: '对话' })
+      .waitFor()
     check(
       '进入空间 A 后地址保留 workspaceId=1',
       (await hash()).includes('workspaceId=1'),
@@ -425,19 +386,19 @@ async function main() {
       dirTextA
     )
 
-    // 智能体全部来自本机安装包；会话内的选择只记在会话上，不再写全局「最近一次选择」。
-    await page.getByRole('button', { name: '新对话' }).click()
+    // 智能体来自服务端；会话内的选择只记在会话上，不再写全局「最近一次选择」。
+    await convSidebar().getByText('A 的对话').first().click()
     const agentMemory = await page.evaluate(() => ({
       legacy: localStorage.getItem('everycode.agentId'),
       preferred: localStorage.getItem('everycode.defaultAgent')
     }))
     check(
-      '新对话不沿用上一个会话的智能体',
+      '打开会话不写全局「最近一次选择」',
       agentMemory.legacy === null && agentMemory.preferred === null,
       JSON.stringify(agentMemory)
     )
     check(
-      '未选择智能体时输入框展示第一个本机包',
+      '未选择智能体时输入框展示默认智能体',
       (await page.locator('form').first().innerText()).includes('编程助手'),
       await page.locator('form').first().innerText()
     )
@@ -447,7 +408,7 @@ async function main() {
     await agentOptions.first().waitFor({ timeout: 10000 })
     const optionTexts = await agentOptions.allTextContents()
     check(
-      '对话页智能体下拉只列本机包，不再出现服务端智能体',
+      '对话页智能体下拉只列本客户端智能体，不出现共享智能体',
       optionTexts.some((text) => text.includes('用户插件')) &&
         !optionTexts.some((text) => text.includes('服务器智能体')),
       JSON.stringify(optionTexts)
@@ -471,7 +432,7 @@ async function main() {
     const agentOption = agentOptions.filter({ hasText: '用户插件' }).first()
     await agentOption.click()
     await page.waitForTimeout(200)
-    check('选择本机包后写回会话记录', (await storedConversationAgent()) === 'user-agent')
+    check('选择智能体后写回会话记录', (await storedConversationAgent()) === 'user-agent')
     await agentSelect.click()
     await agentOptions.filter({ hasText: '（默认）' }).first().click()
     await page.waitForTimeout(200)
@@ -552,34 +513,23 @@ async function main() {
     )
     await shot('05-space-b-tasks')
 
-    // ------------------------------------------------------------- 智能体页看不到内置智能体
+    // ------------------------------------------------------------- 智能体页读服务端数据
     await page.goto(`${origin}/#/agents`, { waitUntil: 'domcontentloaded' })
-    await page.getByRole('heading', { name: '智能体', exact: true }).waitFor()
-    const callsAgents = await readCalls()
-    check('智能体页读取本机插件列表', callsAgents.includes('listAgentHome'))
+    await page.getByText('全部智能体').first().waitFor()
+    const ownCard = page.locator('article').filter({ hasText: '用户插件' }).first()
+    await ownCard.waitFor()
     check(
-      '已安装分区不展示内置智能体',
-      (await page.getByText('编程助手').count()) === 0 &&
-        (await page.getByText('内置', { exact: true }).count()) === 0,
-      await pageText()
+      '本机智能体可删除',
+      (await ownCard.getByRole('button', { name: '删除智能体' }).count()) > 0
     )
-    const installedCard = page.locator('article').filter({ hasText: '用户插件' }).first()
-    await installedCard.waitFor()
+    const sharedCard = page.locator('article').filter({ hasText: '服务器智能体' }).first()
+    await sharedCard.waitFor()
+    check('共享智能体只读', (await sharedCard.innerText()).includes('只读'))
     check(
-      '用户安装的包有卸载按钮',
-      (await installedCard.getByRole('button', { name: '卸载' }).count()) > 0
+      '智能体列表不再出现安装包入口',
+      (await pageText()).includes('全部智能体') && !(await pageText()).includes('导入 .cpk')
     )
-    await page
-      .getByRole('navigation', { name: '智能体' })
-      .getByRole('button', { name: /服务器/ })
-      .click()
-    const serverAgentsText = await pageText()
-    check(
-      '服务器分区同样看不到内置智能体',
-      !serverAgentsText.includes('编程助手') && serverAgentsText.includes('服务器智能体'),
-      serverAgentsText
-    )
-    await shot('06-agents-no-builtin')
+    await shot('06-agents')
 
     await page
       .getByRole('navigation', { name: '主导航' })
@@ -670,7 +620,10 @@ async function main() {
     check('空间 A 的慢请求已发出并处于挂起状态', pendingA)
 
     // SPA 内切回主窗口再进空间 B，避免整页刷新把旧实例直接销毁。
-    await page.getByTitle('返回主窗口').click()
+    await page
+      .getByRole('navigation', { name: '主导航' })
+      .getByRole('button', { name: '主窗口' })
+      .click()
     await page.getByRole('heading', { name: '工作空间' }).waitFor()
     await page.getByRole('button', { name: '进入工作空间 空间B' }).click()
     await page.waitForFunction(() => location.hash.includes('chat?workspaceId=2'))
@@ -780,7 +733,7 @@ async function main() {
     await page.goto(`${origin}/#/chat?workspaceId=1`, { waitUntil: 'domcontentloaded' })
     await page.getByText('A 的历史回答').first().waitFor({ timeout: 15000 })
     // 已有活跃会话时先开新对话，避免时间线与后续断言混淆。
-    await page.getByRole('button', { name: '新对话' }).click()
+    await page.getByRole('button', { name: '在当前目录新建对话' }).click()
     await page.waitForTimeout(300)
 
     let releaseDetail = () => {}
@@ -857,16 +810,17 @@ async function main() {
       releaseStream = resolve
     })
     const streamHook = async (req) => {
-      if (req.method === 'POST' && req.path === '/conversations/101/chat') await streamGate
+      if (req.method === 'POST' && req.path === '/conversations/101/runs') await streamGate
     }
     mock.state.hooks.push(streamHook)
     mock.state.requests.length = 0
 
-    const composer = page.locator('form textarea').first()
-    await composer.fill('来自旧账号的消息')
-    await page.getByRole('button', { name: '发送' }).click()
+    const composer = page.locator('form .cm-content').first()
+    await composer.click()
+    await page.keyboard.type('来自旧账号的消息')
+    await page.getByRole('button', { name: '发送', exact: true }).click()
     const streamStarted = await waitForRequest(
-      (item) => item.method === 'POST' && item.path === '/conversations/101/chat',
+      (item) => item.method === 'POST' && item.path === '/conversations/101/runs',
       'stream-101'
     )
     check('旧账号聊天流式请求已发出并挂起', streamStarted)
@@ -884,7 +838,7 @@ async function main() {
     await page.waitForTimeout(1500)
     const lateStream = mock.state.completed
       .slice(streamCompletedBefore)
-      .filter((item) => item.path === '/conversations/101/chat')
+      .filter((item) => item.path === '/conversations/101/runs')
     check(
       '旧账号流式响应确实在新账号加载之后才完成',
       lateStream.length > 0,
@@ -901,7 +855,8 @@ async function main() {
       '换号后没有用旧会话 ID 发流式请求或补拉详情',
       findRequests(
         (item) =>
-          (item.path === '/conversations/101/chat' ||
+          (item.path === '/conversations/101/runs' ||
+            item.path === '/conversations/101/runs/events' ||
             (item.method === 'GET' && item.path === '/conversations/101')) &&
           mock.state.requests.indexOf(item) >= markAfterStreamLogin
       ).length === 0
@@ -922,7 +877,7 @@ async function main() {
     })
     let spaceGateUsed = false
     const spaceStreamHook = async (req) => {
-      if (req.method === 'POST' && req.path === '/conversations/101/chat') {
+      if (req.method === 'POST' && req.path === '/conversations/101/runs') {
         spaceGateUsed = true
         await spaceStreamGate
       }
@@ -930,21 +885,24 @@ async function main() {
     mock.state.hooks.push(spaceStreamHook)
     mock.state.requests.length = 0
 
-    await page.locator('form textarea').first().fill('A 空间运行中的问题')
-    await page.getByRole('button', { name: '发送' }).click()
+    await page.locator('form .cm-content').first().click()
+    await page.keyboard.type('A 空间运行中的问题')
+    await page.getByRole('button', { name: '发送', exact: true }).click()
     const spaceStreamStarted = await waitForRequest(
-      (item) => item.method === 'POST' && item.path === '/conversations/101/chat',
+      (item) => item.method === 'POST' && item.path === '/conversations/101/runs',
       'space-stream-101'
     )
     check('空间 A 的流式请求已发出并挂起', spaceStreamStarted)
 
     // SPA 内切到空间 B，让 A 的 ChatView 卸载。
-    await page.getByTitle('返回主窗口').click()
+    await page
+      .getByRole('navigation', { name: '主导航' })
+      .getByRole('button', { name: '主窗口' })
+      .click()
     await page.getByRole('heading', { name: '工作空间' }).waitFor()
     await page.getByRole('button', { name: '进入工作空间 空间B' }).click()
     await page.waitForFunction(() => location.hash.includes('chat?workspaceId=2'))
     await convSidebar().getByText('B 的对话').first().waitFor({ timeout: 15000 })
-    const markAfterSpaceSwitch = mock.state.requests.length
 
     const spaceCompletedBefore = mock.state.completed.length
     releaseSpaceStream()
@@ -952,7 +910,7 @@ async function main() {
     await page.waitForTimeout(1500)
     const lateSpaceStream = mock.state.completed
       .slice(spaceCompletedBefore)
-      .filter((item) => item.path === '/conversations/101/chat')
+      .filter((item) => item.path === '/conversations/101/runs')
     check(
       '空间 A 的流式响应确实在切到空间 B 之后才完成',
       lateSpaceStream.length > 0,
@@ -967,14 +925,13 @@ async function main() {
         (await page.getByText('A 空间运行中的问题').count()) === 0,
       await pageText()
     )
+    // A 的后台运行结束时 SDK 会刷新它自己的历史来结算这一轮（Suspension 会
+    // 故意保留运行中会话的订阅），但空间 B 的视图不能被它带走。
     check(
-      '切到空间 B 后没有对空间 A 的会话补拉详情',
-      findRequests(
-        (item) =>
-          item.method === 'GET' &&
-          item.path === '/conversations/101' &&
-          mock.state.requests.indexOf(item) >= markAfterSpaceSwitch
-      ).length === 0
+      '空间 A 的后台刷新没有把空间 B 的当前会话切走',
+      (await convSidebar().locator('.conv-row.is-active').getByText('B 的对话').count()) > 0 &&
+        (await convSidebar().getByText('A 的对话').count()) === 0,
+      await pageText()
     )
     check(
       '切空间后地址仍是 workspaceId=2',

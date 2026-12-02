@@ -1,4 +1,4 @@
-import { app, shell, BrowserWindow, ipcMain } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, screen } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
@@ -10,29 +10,34 @@ import { registerScheduleLegacy } from './schedule'
 import { registerTodo } from './todo'
 import { registerTerminal } from './terminal'
 import { registerProcessManager } from './processManager'
-import { registerUiProtocol, registerUiScheme } from './loop/package/uiProtocol'
 import { registerUpdater } from './updater'
 import { appUserModelId, prepareAppPaths } from './channel'
-import { readWindowState, trackWindowState } from './windowState'
 
 // 通道身份要在读 userData 和申请单实例锁之前定下来：
 // 开发版与正式版用不同的 app 名和 userData 目录，单实例锁因此互不干扰。
 prepareAppPaths()
 
-// 插件配置界面走自定义协议，特权声明必须在 app ready 之前完成。
-registerUiScheme()
-// 编辑器预览走 ecfile://，同样要在 ready 之前声明特权。
+// 编辑器预览走 ecfile://，需要在 ready 之前声明特权。
 registerEditorScheme()
 
+// 基准按 1920×1080 设计：默认与最小窗口都是 1024×650，其余屏幕按工作区等比缩放。
+const BASE_SCREEN = { width: 1920, height: 1080 }
+const BASE_WINDOW = { width: 1024, height: 650 }
+
+function windowScale(): number {
+  // getPrimaryDisplay().workArea 已排除任务栏/程序坞，比整屏尺寸更接近可用空间。
+  const { width, height } = screen.getPrimaryDisplay().workAreaSize
+  return Math.min(width / BASE_SCREEN.width, height / BASE_SCREEN.height)
+}
+
 function createWindow(): void {
-  const state = readWindowState()
+  const scale = windowScale()
   // Create the browser window.
   const mainWindow = new BrowserWindow({
-    ...(state.bounds ?? {}),
-    width: state.bounds?.width ?? 1440,
-    height: state.bounds?.height ?? 900,
-    minWidth: 1080,
-    minHeight: 560,
+    width: Math.round(BASE_WINDOW.width * scale),
+    height: Math.round(BASE_WINDOW.height * scale),
+    minWidth: Math.round(BASE_WINDOW.width * scale),
+    minHeight: Math.round(BASE_WINDOW.height * scale),
     show: false,
     autoHideMenuBar: true,
     title: 'Every Buddy',
@@ -50,12 +55,7 @@ function createWindow(): void {
     }
   })
 
-  // 主进程改动不会热重启（`npm run dev` 不带 --watch），重启都是用户主动做的，
-  // 所以窗口照常显示；位置沿用上一次。
-  trackWindowState(mainWindow)
-
   mainWindow.on('ready-to-show', () => {
-    if (state.maximized) mainWindow.maximize()
     mainWindow.show()
     mainWindow.focus()
   })
@@ -116,7 +116,6 @@ if (!hasSingleInstanceLock) {
     registerTodo()
     registerTerminal()
     registerProcessManager()
-    registerUiProtocol()
     // pdfjs 的中文 CMap 与标准字体随包分发：开发期在 node_modules，打包后在 resources/pdfjs。
     const pdfAssetRoot = app.isPackaged
       ? join(process.resourcesPath, 'pdfjs')

@@ -1,25 +1,11 @@
 import { ElectronAPI } from '@electron-toolkit/preload'
 import type {
-  AgentCapabilityState,
-  CapabilityConnectorItem,
-  CapabilityKind,
-  CapabilityLibraryResult,
-  CapabilitySelection,
-  CapabilitySkillItem,
-  CapabilityToolItem,
+  ConnectorCatalog,
   ConnectorConfig,
-  LocalAgentManifest,
-  SaveBindingsResult
-} from '../shared/capability'
-import type {
-  LoopAgentHome,
-  LoopExecutionStatus,
-  LoopInventory,
-  LoopPackage,
-  McpCatalogResult,
-  McpServerConfig,
-  WorkspaceEntry
-} from '../shared/loop'
+  LocalKind,
+  LocalLibrary
+} from '../shared/local'
+import type { LoopExecutionStatus, WorkspaceEntry } from '../shared/loop'
 import type { UpdateCheckResult, UpdateStatus } from '../shared/updater'
 import type { LegacyScheduleRead } from '../shared/schedule'
 import type { TodoReminderEntry } from '../shared/todo'
@@ -89,63 +75,21 @@ export interface DesktopApi {
     pickDirectory: () => Promise<string>
     isDirectory: (path: string) => Promise<boolean>
     gitRemote: (path: string) => Promise<string>
-    listInventory: () => Promise<LoopInventory>
     /** 本机主机名，连接服务端时作为设备名上报。 */
     hostname: () => Promise<string>
-    /** 把本机 MCP 配置交给主进程连接，返回各 Server 的工具目录/错误。 */
-    mcpSync: (configs: McpServerConfig[], force?: boolean) => Promise<McpCatalogResult[]>
-    listAgentHome: () => Promise<LoopAgentHome>
-    installPackage: (filePath?: string, extraReserved?: string[]) => Promise<LoopPackage | null>
-    uninstallPackage: (id: string) => Promise<void>
-    getPackageEnv: (id: string) => Promise<Record<string, string>>
-    savePackageEnv: (id: string, values: Record<string, string>) => Promise<LoopPackage>
-    clearPackageEnv: (id: string) => Promise<LoopPackage>
-    setPackageRemoteId: (id: string, remoteId: number) => Promise<LoopPackage>
-    openToolsDir: () => Promise<void>
-    /** 打开本机插件（智能体包）安装目录。 */
-    openPackagesDir: () => Promise<void>
-    /** 把已安装的包重新打成 .cpk 写到用户选的目录（默认下载目录），返回落盘路径；取消返回空串。 */
-    exportPackage: (id: string) => Promise<string>
-    /** 列出本机 Claude Code / OpenCode 的技能候选（source: 'claude' | 'opencode'）。 */
-    listExternalSkills: (source: 'claude' | 'opencode') => Promise<unknown[]>
-    /** 读取选中的外部技能目录文件，内容为 base64。 */
-    readExternalSkill: (
-      source: 'claude' | 'opencode',
-      name: string
-    ) => Promise<{ name: string; path: string; files: { relPath: string; base64: string }[] }>
   }
-  /** 能力中心：总目录 / 智能体绑定 / 商店安装，全部只落在本机磁盘。 */
-  capability: {
-    /** 总目录 + 各条目被哪些智能体使用；force 为 true 时重连全部连接器。 */
-    library: (force?: boolean) => Promise<CapabilityLibraryResult>
-    state: (agentId: string) => Promise<AgentCapabilityState>
-    save: (
-      agentId: string,
-      selection: CapabilitySelection,
-      version?: string
-    ) => Promise<SaveBindingsResult>
-    /** 发起对话前取这个智能体的运行时清单。 */
-    resolve: (agentId: string) => Promise<LocalAgentManifest>
-    importTool: (filePath?: string, id?: string) => Promise<CapabilityToolItem | null>
-    importSkillZip: (filePath?: string) => Promise<CapabilitySkillItem | null>
-    importSkillDir: (path?: string) => Promise<CapabilitySkillItem | null>
-    listExternalSkills: (source: 'claude' | 'opencode') => Promise<unknown[]>
-    importExternalSkill: (
-      source: 'claude' | 'opencode',
-      name: string
-    ) => Promise<CapabilitySkillItem | null>
-    /** 传 JSON 文件路径，或直接传配置对象（slug 必填）。 */
-    importConnector: (
-      input?: string | Record<string, unknown>,
-      slug?: string
-    ) => Promise<CapabilityConnectorItem | null>
-    readConnector: (slug: string) => Promise<ConnectorConfig>
-    saveConnector: (slug: string, config: ConnectorConfig) => Promise<ConnectorConfig>
-    remove: (kind: CapabilityKind, id: string) => Promise<void>
-    openAgentDir: (agentId: string) => Promise<void>
-    openCapabilityDir: (kind: CapabilityKind) => Promise<void>
-    /** 安装商店下载好的包（base64），主进程按 sha256 校验后再装。 */
-    installStore: (base64: string, sha256: string) => Promise<LoopPackage>
+  /** 本机能力目录：工具 / 技能 / MCP 配置，只读写磁盘。 */
+  local: {
+    library: () => Promise<LocalLibrary>
+    /** 连接所有启用的本机 MCP Server，返回工具目录。 */
+    syncMcp: (force?: boolean) => Promise<ConnectorCatalog[]>
+    readMcp: (slug: string) => Promise<ConnectorConfig | null>
+    saveMcp: (slug: string, config: ConnectorConfig) => Promise<ConnectorConfig>
+    /** 删除本机文件/目录；服务端条目由渲染层先行删除。 */
+    remove: (kind: LocalKind, id: string) => Promise<void>
+    openDir: (kind: LocalKind) => Promise<void>
+    /** 登记服务端 MCP slug → 本机 slug 的映射，供回调路由。 */
+    saveAliases: (pairs: Record<string, string>) => Promise<void>
   }
   files: {
     pathForFile: (file: File) => string

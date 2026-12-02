@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import ThemeSwitch from '@/components/ThemeSwitch.vue'
 import UiSelect from '@/components/ui/UiSelect.vue'
 import type { SelectOption } from '@/components/ui/types'
-import { listAgents, type AgentItem } from '@/api/catalog'
+import { listServerAgents, type AgentItem } from '@/api/catalog'
 import { readCommitAgentId, resolveCommitAgentId, saveCommitAgentId } from '@/lib/commitAgent'
 
 const agents = ref<AgentItem[]>([])
@@ -16,8 +16,8 @@ const agentOptions = computed<SelectOption[]>(() =>
 watch(commitAgentId, (value) => saveCommitAgentId(String(value || '')))
 
 onMounted(async () => {
-  agents.value = await listAgents().catch(() => [])
-  // 没手动选过时跟随「默认智能体」，再没有就取第一个本机包。
+  agents.value = await listServerAgents().catch(() => [])
+  // 没手动选过时跟随「默认智能体」，再没有就取服务端列表第一项。
   if (!commitAgentId.value) commitAgentId.value = resolveCommitAgentId(agents.value)
 })
 </script>
@@ -37,7 +37,7 @@ onMounted(async () => {
       <p class="text-sm">提交说明智能体</p>
       <p class="mt-1 text-xs leading-5 text-[var(--ec-fg-muted)]">
         提交框的生成按钮用它写 commit
-        message。提示词与工具都在本机智能体包内维护，这里只选择由哪个智能体负责。
+        message。提示词与工具在服务端智能体定义里维护，这里只选择由哪个智能体负责。
       </p>
       <div class="mt-3 flex flex-wrap items-center gap-3">
         <!-- UiSelect 自身是 width:100%，宽度由外层容器决定，别在组件上加 w-* -->
@@ -58,7 +58,7 @@ onMounted(async () => {
         </span>
       </div>
       <p v-if="!agentOptions.length" class="mt-2 text-xs text-[var(--ec-fg-muted)]">
-        还没有可用的智能体，请先在「能力中心」安装或导入一个智能体包。
+        还没有可用的智能体，请先在「能力中心」新建一个智能体。
       </p>
     </section>
   </div>

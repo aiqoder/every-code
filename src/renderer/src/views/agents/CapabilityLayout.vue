@@ -1,16 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useMessage } from '@/components/ui/feedback'
 import AgentIcon from '@/components/icons/AgentIcon.vue'
-import PlusIcon from '@/components/icons/PlusIcon.vue'
-import FolderIcon from '@/components/icons/FolderIcon.vue'
 import RefreshIcon from '@/components/icons/RefreshIcon.vue'
-import InstallPackagePanel from './components/InstallPackagePanel.vue'
 
 /**
- * 能力中心外壳：左侧只留两项——智能体 / 我的能力；智能体商店改为列表页上的弹窗。
- * 原来的「技能库」「MCP 服务」两个全局分区已经下线，能力改为按智能体绑定。
+ * 能力中心外壳：智能体 / 工具 / 技能 / 连接器 四个同级入口。
+ * 每页自己负责同步按钮与本地目录操作；外壳只提供导航和重挂刷新。
  */
 
 const route = useRoute()
@@ -20,7 +16,9 @@ const current = computed(() => String(route.name || ''))
 
 const items = computed(() => [
   { name: 'agents', label: '智能体', path: '/agents' },
-  { name: 'agents-library', label: '我的能力', path: '/agents/library' }
+  { name: 'agents-tools', label: '工具', path: '/agents/tools' },
+  { name: 'agents-skills', label: '技能', path: '/agents/skills' },
+  { name: 'agents-connectors', label: '连接器', path: '/agents/connectors' }
 ])
 
 function go(name: string, path: string): void {
@@ -28,60 +26,13 @@ function go(name: string, path: string): void {
   void router.push(path)
 }
 
-const message = useMessage()
-/** 重新同步：换 key 重挂当前页面，页面自己会重拉数据。 */
+/** 换 key 重挂当前页面，页面自己会重拉服务端与本地数据。 */
 const reloadVersion = ref(0)
 const reloading = ref(false)
-
-const installOpen = ref(false)
-const installing = ref(false)
-const installError = ref('')
-
-function openInstall(): void {
-  installError.value = ''
-  installOpen.value = true
-}
-
-async function onInstallFiles(files: File[]): Promise<void> {
-  const accepted = files.filter((file) => /\.(cpk|agent)$/i.test(file.name))
-  if (!accepted.length) {
-    installError.value = '请选择 .cpk 或 .agent 文件'
-    return
-  }
-  if (!window.api?.files?.pathForFile || !window.api.loop?.installPackage) {
-    installError.value = '只能在桌面端安装'
-    return
-  }
-  installing.value = true
-  installError.value = ''
-  try {
-    for (const file of accepted) {
-      const filePath = window.api.files.pathForFile(file)
-      if (!filePath) throw new Error('没有读到文件路径')
-      await window.api.loop.installPackage(filePath, [])
-    }
-    installOpen.value = false
-    reload()
-    message.success('已安装插件')
-  } catch (err) {
-    installError.value = err instanceof Error ? err.message : '安装失败'
-  } finally {
-    installing.value = false
-  }
-}
-
-async function openPackagesDir(): Promise<void> {
-  try {
-    await window.api?.loop?.openPackagesDir?.()
-  } catch (err) {
-    message.error(err instanceof Error ? err.message : '打开插件目录失败')
-  }
-}
 
 function reload(): void {
   reloading.value = true
   reloadVersion.value += 1
-  message.success('已重新同步')
   window.setTimeout(() => {
     reloading.value = false
   }, 600)
@@ -96,26 +47,8 @@ function reload(): void {
         <h1 class="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight">能力中心</h1>
         <button
           type="button"
-          title="安装插件"
-          aria-label="安装插件"
-          class="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[var(--ec-accent)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]"
-          @click="openInstall"
-        >
-          <PlusIcon class="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          title="打开本机插件目录"
-          aria-label="打开本机插件目录"
-          class="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
-          @click="openPackagesDir"
-        >
-          <FolderIcon class="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          title="重新同步智能体与技能库"
-          aria-label="重新同步"
+          title="刷新当前页面"
+          aria-label="刷新当前页面"
           class="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)] disabled:opacity-50"
           :disabled="reloading"
           @click="reload"
@@ -146,13 +79,5 @@ function reload(): void {
     <section class="ec-stage flex min-w-0 flex-1 flex-col">
       <router-view :key="reloadVersion" />
     </section>
-
-    <InstallPackagePanel
-      :show="installOpen"
-      :busy="installing"
-      :error="installError"
-      @close="installOpen = false"
-      @files="onInstallFiles"
-    />
   </div>
 </template>

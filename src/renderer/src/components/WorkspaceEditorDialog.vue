@@ -47,7 +47,7 @@ const saving = ref(false)
 const touched = ref(false)
 
 const editing = computed(() => Boolean(props.workspace))
-const title = computed(() => (editing.value ? '编辑工作空间' : '新建工作空间'))
+const title = computed(() => (editing.value ? '编辑分组' : '新建分组'))
 
 const nameError = computed(() => {
   const value = name.value.trim()
@@ -130,19 +130,19 @@ async function submit(): Promise<void> {
         before.length !== after.length || before.some((path, index) => path !== after[index])
       if (changed) store.setDirectories(saved.id, after)
       if (after.length) gitMap.value = await store.rememberGit(saved.id, after)
-      message.success('工作空间已更新')
+      message.success('分组已更新')
       emit('updated', saved)
     } else {
       const saved = await store.create(input, directories.value)
       if (directories.value.length) {
         gitMap.value = await store.rememberGit(saved.id, directories.value)
       }
-      message.success('工作空间已创建')
+      message.success('分组已创建')
       emit('created', saved)
     }
     emit('update:show', false)
   } catch (err) {
-    message.error(err instanceof Error ? err.message : '保存工作空间失败')
+    message.error(err instanceof Error ? err.message : '保存分组失败')
   } finally {
     saving.value = false
   }
@@ -210,7 +210,7 @@ async function submit(): Promise<void> {
           class="mt-1"
           :rows="4"
           :maxlength="DESCRIPTION_MAX"
-          placeholder="这个工作空间用来做什么（可选）"
+          placeholder="这个分组用来做什么（可选）"
         />
         <span v-if="touched && descriptionError" class="mt-1 block text-xs text-[var(--ec-danger)]">
           {{ descriptionError }}
@@ -229,7 +229,7 @@ async function submit(): Promise<void> {
         </button>
         <div v-if="advancedOpen" class="border-t border-[var(--ec-border)] px-3 py-2">
           <p v-if="directories.length === 0" class="py-1 text-xs text-[var(--ec-fg-muted)]">
-            还没有目录，新建对话时会使用默认目录。
+            还没有目录，可在下方添加本地目录。
           </p>
           <div v-for="path in directories" :key="path" class="flex items-center gap-2 py-1">
             <FolderIcon class="h-4 w-4 shrink-0 text-[var(--ec-fg-muted)]" />

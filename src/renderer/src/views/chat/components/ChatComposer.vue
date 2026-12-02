@@ -13,9 +13,8 @@ import SkillSlashMenu from './SkillSlashMenu.vue'
 import QuickSendPanel from './QuickSendPanel.vue'
 import type { SelectOption } from '@/components/ui/types'
 import type { EditorLineRef } from '@shared/editor'
-import { defaultAgentId, type AgentItem, type ModelItem } from '@/api/catalog'
+import { type AgentItem, type ModelItem } from '@/api/catalog'
 import type { ChatAttachmentInput } from '@/api/chat'
-import { resolvePreferredAgent } from '@/lib/preferredAgent'
 import type { QuickAction, SkillOption } from '../skillSlash'
 import { useSkillSlash } from '../useSkillSlash'
 
@@ -31,6 +30,10 @@ const props = defineProps<{
   seedKey?: number
   /** 当前智能体绑定的技能，输入「/」时供选择 */
   skills?: SkillOption[]
+  /** 智能体列表还在加载：无法选择，提示等列表回来 */
+  agentsLoading?: boolean
+  /** 智能体列表加载失败：给出重试入口 */
+  agentsError?: string
 }>()
 
 const emit = defineEmits<{
@@ -46,6 +49,8 @@ const emit = defineEmits<{
   'quick-action': [page: QuickAction['page']]
   /** 菜单刚打开：让上层静默刷新当前智能体绑定的技能（服务端可能刚改过绑定） */
   'refresh-skills': []
+  /** 重新拉取服务端智能体列表 */
+  'reload-agents': []
 }>()
 
 const message = useMessage()
@@ -61,25 +66,28 @@ watch(
   }
 )
 
-// 智能体全部来自本机安装包；「默认」是用户设的偏好，没设时第一个可用包就是默认项。
-const agentOptions = computed<SelectOption[]>(() => {
-  const usable = props.agents.filter((agent) => agent.agentId)
-  const preferred = resolvePreferredAgent(usable) || usable[0]?.agentId || ''
-  return usable.map((agent) => ({
-    label: agent.agentId === preferred ? `${agent.name}（默认）` : agent.name,
-    value: agent.agentId,
-    avatar: agent.avatar || ''
-  }))
-})
+/**
+ * 智能体全部来自服务端，客户端不设「默认智能体」：
+ * 用户没做任何选择时，请求里不带 agentId，由服务端用它自己配置的默认智能体。
+ */
+const agentOptions = computed<SelectOption[]>(() =>
+  props.agents
+    .filter((agent) => agent.agentId)
+    .map((agent) => ({
+      // 服务端标记的默认项，没选智能体时实际跑的就是它，列表里标出来。
+      label: agent.isDefault ? `${agent.name}（默认）` : agent.name,
+      value: agent.agentId,
+      avatar: agent.avatar || ''
+    }))
+)
 
 /**
- * 当前真正生效的智能体：没选或选中的已不存在时，服务端会退回默认项，
- * 这里用同一个口径，保证图标和名称显示的就是实际执行的智能体。
+ * 当前会话主动选中的智能体：只认仍在服务端列表里的 id。
+ * 为空表示「跟随服务端默认」，输入框里就显示一个「+」。
  */
-const effectiveAgentId = computed(() => {
+const selectedAgentId = computed(() => {
   const id = props.agentId.trim()
-  if (id && props.agents.some((agent) => agent.agentId === id)) return id
-  return resolvePreferredAgent(props.agents) || defaultAgentId(props.agents)
+  return id && props.agents.some((agent) => agent.agentId === id) ? id : ''
 })
 
 const modelOptions = computed<SelectOption[]>(() =>
@@ -300,6 +308,11 @@ function onAgentChange(value: string | number | null): void {
   if (typeof value === 'number') emit('update:agentId', String(value))
 }
 
+/** 清除已选智能体：回到「跟随服务端默认」。 */
+function onAgentClear(): void {
+  emit('update:agentId', '')
+}
+
 function onModelChange(value: string | number | null): void {
   const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
   if (Number.isFinite(parsed)) emit('update:modelId', parsed)
@@ -408,13 +421,28 @@ defineExpose({ insertText, focus })
         />
         <div class="mt-1 flex items-center gap-1">
           <div class="min-w-0 max-w-48 shrink">
+            <button
+              v-if="agentsError"
+              type="button"
+              class="flex h-7 max-w-full items-center gap-1 truncate rounded-md px-1.5 text-xs text-[var(--ec-danger)] hover:bg-[color-mix(in_srgb,var(--ec-danger)_10%,transparent)]"
+              title="智能体列表加载失败，点击重试"
+              @click="emit('reload-agents')"
+            >
+              智能体加载失败 · 重试
+            </button>
             <UiSelect
+              v-else
+              class="agent-select"
               variant="ghost"
               size="medium"
-              :model-value="effectiveAgentId || null"
+              compact-empty
+              :model-value="selectedAgentId || null"
               :options="agentOptions"
-              placeholder="默认智能体"
+              :disabled="agentOptions.length === 0"
+              :placeholder="agentsLoading ? '加载智能体…' : '选择智能体'"
+              clearable
               @update:model-value="onAgentChange"
+              @clear="onAgentClear"
             />
           </div>
           <button

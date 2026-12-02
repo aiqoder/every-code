@@ -4,18 +4,12 @@ import CheckSquareIcon from '@/components/icons/CheckSquareIcon.vue'
 import CodeIcon from '@/components/icons/CodeIcon.vue'
 import GitBranchIcon from '@/components/icons/GitBranchIcon.vue'
 import TerminalPromptIcon from '@/components/icons/TerminalPromptIcon.vue'
+import HistoryIcon from '@/components/icons/HistoryIcon.vue'
 import XIcon from '@/components/icons/XIcon.vue'
 import { useRoute, useRouter } from 'vue-router'
-import {
-  listAgents,
-  listModels,
-  usableAgentId,
-  type AgentItem,
-  type ModelItem
-} from '@/api/catalog'
+import { listModels, listServerAgents, type AgentItem, type ModelItem } from '@/api/catalog'
 import { answerQuestion } from '@/api/chat'
 import type { SkillOption } from './skillSlash'
-import { syncInstalledPackages } from '@/views/agents/syncInstalled'
 import {
   createConversation,
   deleteConversation,
@@ -25,23 +19,28 @@ import {
   listConversations,
   type Conversation
 } from '@/api/conversations'
-import { retainClientSocket, type SocketStatus } from '@/lib/clientSocket'
+import { retainClientSocket } from '@/lib/clientSocket'
 import type { ChatAttachmentInput } from '@/api/chat'
-import { resolvePreferredAgent } from '@/lib/preferredAgent'
 
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useChatRunStore } from '@/stores/chatRunStore'
 import { routeWorkspaceId } from '@/api/workspaces'
 import { useDialog, useMessage } from '@/components/ui/feedback'
+import UiDialog from '@/components/ui/UiDialog.vue'
+import UiButton from '@/components/ui/UiButton.vue'
+import UiSelect from '@/components/ui/UiSelect.vue'
+import type { SelectOption } from '@/components/ui/types'
 import WorkspaceDialog from '@/components/WorkspaceDialog.vue'
+import WorkspaceEditorDialog from '@/components/WorkspaceEditorDialog.vue'
+import type { Workspace } from '@/api/workspaces'
 import { finishScheduledRun, takePendingRun } from '@/views/schedules/runner'
 import { submitChatErrorFeedback } from '@/api/feedback'
 import { messagesToTimeline } from './applyEvent'
 import ChatComposer from './components/ChatComposer.vue'
 import RunErrorBanner from './components/RunErrorBanner.vue'
 import ChatTimeline from './components/ChatTimeline.vue'
-import ConversationSidebar from './components/ConversationSidebar.vue'
+import ConversationPopover from './components/ConversationPopover.vue'
 import DirectorySidebar from './components/DirectorySidebar.vue'
 import WorkspaceNav from '@/components/WorkspaceNav.vue'
 import RenameDialog from './components/RenameDialog.vue'
@@ -67,6 +66,9 @@ const message = useMessage()
 const route = useRoute()
 const router = useRouter()
 const agents = ref<AgentItem[]>([])
+/** 智能体列表加载态：加载中显示「加载智能体…」，失败给重试，别让下拉永远灰着。 */
+const agentsLoading = ref(false)
+const agentsError = ref('')
 const models = ref<ModelItem[]>([])
 /** 当前智能体绑定的技能，供输入框「/」选择。 */
 const agentSkills = ref<SkillOption[]>([])
@@ -116,24 +118,40 @@ function rememberConversationAgent(id: number | null, value: string): void {
   localStorage.setItem(conversationAgentStorageKey(), JSON.stringify(next))
 }
 
-/** 会话应使用的智能体：本会话记录过就用（已失效则回落默认），没记录时交给默认口径。 */
+/**
+ * 会话主动选用的智能体：本会话记录过、且仍在服务端列表里才用；
+ * 没记录或已失效时留空，表示跟随服务端配置的默认智能体。
+ */
 function agentForConversation(id: number | null): string {
   const stored = id ? conversationAgentIds.value[String(id)] || '' : ''
-  return stored ? usableAgentId(stored, agents.value) : ''
+  return stored && agents.value.some((agent) => agent.agentId === stored) ? stored : ''
 }
 
-/** 默认智能体的本机口径：用户设的偏好，没设时取第一个可用包。 */
-function defaultAgentChoice(): string {
-  return (
-    resolvePreferredAgent(agents.value) || agents.value.find((item) => item.agentId)?.agentId || ''
-  )
-}
-
-/** 真正要发给服务端的智能体：选中的仍在本机包里就用它，否则回落默认口径。 */
+/** 真正要发给服务端的智能体：用户选过且仍可用才带，否则留空交给服务端默认。 */
 function effectiveAgentId(): string {
   const current = agentId.value.trim()
-  if (current && agents.value.some((item) => item.agentId === current)) return current
-  return defaultAgentChoice()
+  return current && agents.value.some((agent) => agent.agentId === current) ? current : ''
+}
+
+/** 服务端标记的默认智能体：只用于在界面上展示其技能，不参与请求。 */
+function serverDefaultAgentId(): string {
+  return agents.value.find((agent) => agent.agentId && agent.isDefault)?.agentId || ''
+}
+
+/** 智能体列表失败后的重试：不动其它区域，只重拉列表。 */
+async function reloadAgents(): Promise<void> {
+  agentsLoading.value = true
+  agentsError.value = ''
+  try {
+    agents.value = await listServerAgents()
+    // 选中的智能体可能已不可见：清掉选择，回到跟随服务端默认。
+    if (!effectiveAgentId()) agentId.value = ''
+    loadAgentSkills(currentAgentDbId.value, true)
+  } catch (err) {
+    agentsError.value = err instanceof Error ? err.message : '智能体列表加载失败'
+  } finally {
+    agentsLoading.value = false
+  }
 }
 
 /** 输入框里选了智能体：记住到当前会话（新会话等落库后在发送时再记）。 */
@@ -152,6 +170,9 @@ const workspaceDialogOpen = ref(false)
 const workspaceDialogSeed = ref('')
 const workspaceDialogMode = ref<'create' | 'edit'>('create')
 const workspaceDialogName = ref('')
+/** 分组编辑器（新建/编辑分组）：分组只是目录容器。 */
+const groupDialogOpen = ref(false)
+const editingGroup = ref<Workspace | null>(null)
 const renameTarget = ref<Conversation | null>(null)
 const renameOpen = ref(false)
 const renaming = ref(false)
@@ -297,7 +318,6 @@ watch(runError, (value) => {
   const id = activeId.value
   reportSendError(value, id ? lastSendText.value[id] || '' : '', id)
 })
-const socketStatus = ref<SocketStatus>('idle')
 const scroller = ref<HTMLElement | null>(null)
 const composerSeed = ref('')
 const composerSeedKey = ref(0)
@@ -378,6 +398,10 @@ const rootRef = ref<HTMLElement | null>(null)
 const todoAnchor = ref<HTMLElement | null>(null)
 /** 终端弹窗开关，与待办共用同一个锚点，避免两套定位逻辑。 */
 const terminalOpen = ref(false)
+/** 会话浮层开关，锚点是工具条上的历史图标按钮。 */
+const conversationOpen = ref(false)
+/** 历史图标按钮的锚点：模板 ref 直接拿到元素，浮层按它的矩形定位。 */
+const conversationAnchor = ref<HTMLElement | null>(null)
 /** 从后台小坞点进来的会话：弹窗展开后要直接切到这一页签 */
 const terminalOpenSessionId = ref('')
 const todoStore = useTodoStore()
@@ -581,25 +605,47 @@ function onDevAddContext(blocks: EditorContextBlock[]): void {
 let releaseSocket: (() => void) | null = null
 const isChat = computed(() => route.name === 'chat')
 const workspaceId = computed(() => routeWorkspaceId(route.query.workspaceId))
+/** 当前分组作用域 id；null 表示未分组（无 workspaceId）。 */
+const activeGroupId = computed<number | null>(() => workspaceId.value ?? null)
 const spaceReady = ref(false)
 let disposed = false
 let bootGeneration = 0
 
-/** 空间下的全部会话（归属以服务端 workspaceId 为准）。 */
+/** 当前作用域 id：分组用其 id，未分组按服务端约定用 0。 */
+const scopeId = computed(() => workspaceId.value ?? 0)
+
+/** 当前作用域下的全部会话（归属以服务端 workspaceId 为准，未分组=0）。 */
 const spaceConversations = computed(() =>
-  conversations.value.filter((item) => item.workspaceId === workspaceId.value)
+  conversations.value.filter((item) => (item.workspaceId ?? 0) === scopeId.value)
 )
 
-/** 归一目录键：空路径等同系统默认目录。 */
+/** 归一目录键：空路径按空串处理（不再兜底到系统默认目录）。 */
 function directoryKey(path: string | undefined): string {
-  return (path || '').trim() || defaultWorkspace.value.trim()
+  return (path || '').trim()
 }
 
-/** 当前目录下的会话；目录只是空间内的分组。 */
+/** 当前目录下的会话；目录只是分组内的会话归属。 */
 const currentConversations = computed(() => {
   const target = directoryKey(workspace.value)
   return spaceConversations.value.filter((item) => directoryKey(item.workspace) === target)
 })
+
+/** 侧栏用的分组列表 + 未分组目录（分组只是目录容器，侧栏跨分组展示）。 */
+const sidebarGroups = computed(() =>
+  spaces.items.map((item) => ({
+    id: item.id,
+    name: item.name,
+    directories: spaces.directories(item.id)
+  }))
+)
+const ungroupedDirs = computed(() => spaces.ungroupedDirectories())
+/** 目录 → 所属分组 id（未分组为 null）。 */
+function groupIdOfDirectory(path: string): number | null {
+  const target = path.trim()
+  if (!target) return null
+  const hit = spaces.items.find((item) => spaces.directories(item.id).includes(target))
+  return hit ? hit.id : null
+}
 
 /**
  * 会话 → 模型 ID。服务端不保存「会话用了哪个模型」，选择只记在本机磁盘上；
@@ -659,9 +705,12 @@ watch(modelId, (value) => {
   rememberConversationModel(activeId.value, value)
 })
 
-/** 当前实际生效的本机包：优先当前选择，没有时按默认口径（偏好或第一个可用包）。 */
+/**
+ * 「/」技能挂在哪个智能体上：用户选过就用他的选择，
+ * 没选时用服务端标记的默认智能体（只为展示技能，不改请求里的 agentId）。
+ */
 const currentAgentDbId = computed(() => {
-  const wanted = effectiveAgentId()
+  const wanted = effectiveAgentId() || serverDefaultAgentId()
   return agents.value.find((item) => item.agentId === wanted)?.id ?? null
 })
 
@@ -674,10 +723,10 @@ watch(
 )
 
 /**
- * 「/」里可选的技能 = 这个智能体包自带的技能 + 用户在配置页绑定到它目录的技能。
- * 都在本机，按智能体缓存，force 时跳过缓存。
+ * 「/」里可选的技能 = 服务端智能体定义里的 skills（folder 是本机绝对路径）。
+ * 只读内存里的列表，按智能体主键缓存，force 时重算。
  */
-async function loadAgentSkills(id: number | null, force = false): Promise<void> {
+function loadAgentSkills(id: number | null, force = false): void {
   if (!id) {
     agentSkills.value = []
     return
@@ -687,28 +736,16 @@ async function loadAgentSkills(id: number | null, force = false): Promise<void> 
     agentSkills.value = cached
     return
   }
-  const api = window.api?.capability
-  if (!api?.resolve) {
-    agentSkills.value = []
-    return
-  }
-  try {
-    const manifest = await api.resolve(
-      String(agents.value.find((item) => item.id === id)?.agentId || '')
-    )
-    const seen = new Set<string>()
-    const list = manifest.skills.flatMap((skill) => {
-      const name = (skill.name ?? '').trim()
-      if (!name || seen.has(name)) return []
-      seen.add(name)
-      return [{ name, description: (skill.description ?? '').trim() }]
-    })
-    skillsCache.set(id, list)
-    if (currentAgentDbId.value === id) agentSkills.value = list
-  } catch {
-    // 强制刷新失败时保留现有列表：网络抖动不该让「/」里的技能凭空消失。
-    if (!force && currentAgentDbId.value === id) agentSkills.value = []
-  }
+  const agent = agents.value.find((item) => item.id === id)
+  const seen = new Set<string>()
+  const list = (agent?.skills || []).flatMap((skill) => {
+    const name = (skill.name ?? '').trim()
+    if (!name || seen.has(name)) return []
+    seen.add(name)
+    return [{ name, description: (skill.description ?? '').trim() }]
+  })
+  skillsCache.set(id, list)
+  if (currentAgentDbId.value === id) agentSkills.value = list
 }
 
 /** 菜单打开时静默刷新一次：改了绑定、更新了包之后缓存会滞后。 */
@@ -764,16 +801,13 @@ async function initialize(): Promise<void> {
   const generation = ++bootGeneration
   const current = (): boolean => !disposed && generation === bootGeneration
   try {
-    // 旧会话深链接先解析服务端归属，不把它误放进当前空间。
+    await spaces.load()
+    if (!current()) return
+    // 旧会话深链接先解析服务端归属：属于某个分组就带 workspaceId 跳过去。
     if (!workspaceId.value) {
       const id = Number(route.query.conversation)
       if (Number.isSafeInteger(id) && id > 0) {
-        let detail = await getConversation(id)
-        if (!current()) return
-        if (!detail.workspaceId) {
-          await spaces.importLegacy()
-          detail = await getConversation(id)
-        }
+        const detail = await getConversation(id)
         if (!current()) return
         if (detail.workspaceId) {
           await router.replace({
@@ -783,13 +817,9 @@ async function initialize(): Promise<void> {
           return
         }
       }
-      await router.replace({ name: 'home' })
-      return
-    }
-    await spaces.load()
-    if (!current()) return
-    if (!spaces.items.some((item) => item.id === workspaceId.value)) {
-      errorText.value = '工作空间不存在或没有访问权限，请返回主窗口重试'
+      // 解析不到分组：按「未分组」作用域继续，不再强制回主窗口。
+    } else if (!spaces.items.some((item) => item.id === workspaceId.value)) {
+      errorText.value = '分组不存在或没有访问权限，请返回主窗口重试'
       return
     }
     if (window.api?.loop) {
@@ -802,7 +832,7 @@ async function initialize(): Promise<void> {
     spaceReady.value = true
     await boot(generation)
   } catch (err) {
-    if (current()) errorText.value = err instanceof Error ? err.message : '打开工作空间失败'
+    if (current()) errorText.value = err instanceof Error ? err.message : '打开分组失败'
   }
 }
 
@@ -835,8 +865,8 @@ watch(
 
 function bindSocket(): void {
   releaseSocket?.()
-  releaseSocket = retainClientSocket(session.clientId, (status) => {
-    socketStatus.value = status
+  releaseSocket = retainClientSocket(session.clientId, () => {
+    // 连接状态不再在界面上展示（会话侧栏撤掉了），仍保留订阅以维持长连接。
   })
 }
 
@@ -845,37 +875,28 @@ async function boot(generation: number): Promise<void> {
   errorText.value = ''
   // 安装、更新、改绑定都会改动技能，缓存整体作废。
   skillsCache.clear()
+  agentsLoading.value = true
+  agentsError.value = ''
   const [agentList, modelList, conversationList] = await Promise.all([
-    listAgents().catch(() => []),
+    listServerAgents().catch((err: Error) => {
+      agentsError.value = err.message || '智能体列表加载失败'
+      return [] as AgentItem[]
+    }),
     listModels().catch(() => []),
-    listConversations(session.clientId, workspaceId.value).catch((err: Error) => {
+    listConversations(session.clientId, scopeId.value).catch((err: Error) => {
       errorText.value = err.message
       return [] as Conversation[]
     })
   ])
+  agentsLoading.value = false
   if (disposed || generation !== bootGeneration) return
   agents.value = agentList
-  // 本机包装的智能体在服务端是「投影」：技能/工具的库条目与绑定要跟着本机走。
-  // 不重新登记的话，服务端下发的 skill_call 只能看到旧编号，模型拿名称去调就会报
-  // 「技能 xxx 不在当前智能体中」。旧版本在进对话页时做这件事，改本地清单后被漏掉了。
-  if (session.loggedIn) {
-    try {
-      const synced = await syncInstalledPackages()
-      if (synced.error) errorText.value = synced.error
-      if (synced.changed) {
-        const refreshed = await listAgents().catch(() => agents.value)
-        agents.value = refreshed
-        await loadAgentSkills(currentAgentDbId.value, true)
-      }
-    } catch (err) {
-      errorText.value = err instanceof Error ? err.message : '同步智能体失败'
-    }
-  }
+  loadAgentSkills(currentAgentDbId.value, true)
   models.value = modelList
-  conversations.value = conversationList.filter((item) => item.workspaceId === workspaceId.value)
+  conversations.value = conversationList.filter((item) => (item.workspaceId ?? 0) === scopeId.value)
   if (disposed || generation !== bootGeneration) return
-  // 进页面时按当前会话恢复；此时还没打开会话，就保持在默认口径上。
-  agentId.value = agentForConversation(activeId.value) || defaultAgentChoice()
+  // 进页面时按当前会话恢复；没记录过就留空，交给服务端默认智能体。
+  agentId.value = agentForConversation(activeId.value)
   if (!modelId.value && modelList[0]) modelId.value = modelList[0].id
   if (typeof route.query.conversation !== 'string' && route.query.new !== '1') {
     const first = currentConversations.value[0]
@@ -915,8 +936,8 @@ async function resumeScheduledRun(runId: string): Promise<void> {
   if (!manual) return
   const task = manual.task
   if (task.workspaceId !== workspaceId.value) {
-    await finishScheduledRun(manual, { status: 'failed', error: '任务与当前工作空间不匹配' })
-    errorText.value = '任务与当前工作空间不匹配'
+    await finishScheduledRun(manual, { status: 'failed', error: '任务与当前分组不匹配' })
+    errorText.value = '任务与当前分组不匹配'
     return
   }
   activeId.value = manual.conversationId
@@ -982,12 +1003,12 @@ async function openConversation(id: number): Promise<void> {
   try {
     const detail = await getConversation(id)
     if (disposed || generation !== bootGeneration) return
-    if (detail.workspaceId !== workspaceId.value) {
-      throw new Error('此对话不属于当前工作空间，请从对应空间打开')
+    if ((detail.workspaceId ?? 0) !== scopeId.value) {
+      throw new Error('此对话不属于当前分组，请从对应分组打开')
     }
     activeId.value = id
-    // 恢复这条会话自己的智能体；没记录过的按默认口径。
-    agentId.value = agentForConversation(id) || defaultAgentChoice()
+    // 恢复这条会话自己选过的智能体；没记录过就留空，交给服务端默认。
+    agentId.value = agentForConversation(id)
     // 恢复这条会话自己的模型：选择记在本机，不同会话互不影响。
     // 本机没记过就用建会话时的模型；都已失效时回落到可用模型。
     const restoredModel = modelForConversation(id, detail.modelId)
@@ -1012,30 +1033,36 @@ async function openConversation(id: number): Promise<void> {
   }
 }
 
-/** 把路径记到当前空间下（已存在则不动），并更新当前目录。 */
+/** 把路径记到当前作用域下（已存在则不动），并更新当前目录。 */
 function directoryTouched(path: string, requested: string): void {
-  const id = workspaceId.value
-  if (!id) return
   workspace.value = path
   const key = directoryKey(requested)
-  spaces.setCurrentDirectory(id, key)
-  if (!spaces.directories(id).includes(key)) {
-    directories.value = spaces.addDirectory(id, key)
-    void spaces.rememberGit(id, [key])
-  } else {
-    directories.value = spaces.directories(id)
+  const id = workspaceId.value
+  if (id) {
+    spaces.setCurrentDirectory(id, key)
+    if (!spaces.directories(id).includes(key)) {
+      directories.value = spaces.addDirectory(id, key)
+      void spaces.rememberGit(id, [key])
+    } else {
+      directories.value = spaces.directories(id)
+    }
+    return
   }
+  // 未分组作用域：只记在本机未分组列表里。
+  spaces.setUngroupedCurrentDirectory(key)
+  if (key && !spaces.ungroupedDirectories().includes(key)) spaces.addUngrouped(key)
+  directories.value = spaces.ungroupedDirectories()
 }
 
-/** 进入空间时恢复上次目录；没有目录时回落到默认目录。 */
+/** 进入作用域时恢复上次目录；没有目录时用空串（不再自动兜底默认目录）。 */
 async function restoreDirectory(): Promise<string> {
   const id = workspaceId.value
-  const fallback = directoryKey(defaultWorkspace.value)
-  const saved = id ? spaces.currentDirectory(id) : ''
-  const target = saved || fallback
+  const saved = id ? spaces.currentDirectory(id) : spaces.ungroupedCurrentDirectory()
+  const target = saved || ''
   try {
-    const path = await window.api!.loop.setWorkspace(target || '')
+    const path = await window.api!.loop.setWorkspace(target)
     if (id) spaces.setCurrentDirectory(id, path)
+    else spaces.setUngroupedCurrentDirectory(path)
     return path
   } catch {
     return target
@@ -1043,34 +1070,42 @@ async function restoreDirectory(): Promise<string> {
 }
 
 /**
- * 空间下的目录：用户登记过的目录 + 默认目录兜底。
- * 空间在上、目录在下，首次进入一个没有目录的空间时至少能看到默认目录。
+ * 当前作用域下的目录列表：分组目录 / 未分组目录。
+ * 不再自动塞默认目录——分组只是目录容器，没有目录时由侧栏引导用户新增。
  */
 async function ensureDirectories(): Promise<string[]> {
   const id = workspaceId.value
-  if (!id) return []
+  if (!id) return spaces.ungroupedDirectories()
   const existing = spaces.directories(id)
   if (existing.length) {
     // 单目录时代的旧键在读取时已并入列表，这里写回一次把旧键清掉。
     spaces.setDirectories(id, existing)
-    return spaces.directories(id)
   }
-  const fallback = directoryKey(defaultWorkspace.value)
-  if (!fallback) return []
-  spaces.addDirectory(id, fallback)
-  spaces.setCurrentDirectory(id, fallback)
   return spaces.directories(id)
 }
 
-/** 切换当前目录（不改变空间归属）。 */
+/**
+ * 切换当前目录。若目标目录属于另一个分组（含未分组），改路由的 workspaceId
+ * 让页面按新作用域重挂载；同作用域内只切当前目录。
+ */
 async function selectDirectory(path: string): Promise<void> {
   if (!window.api?.loop) {
     errorText.value = '工作目录只能在桌面端切换'
     return
   }
+  const key = directoryKey(path)
+  const targetGroupId = groupIdOfDirectory(key)
+  if (targetGroupId !== activeGroupId.value) {
+    const query: Record<string, string> = { ...(route.query as Record<string, string>) }
+    delete query.workspaceId
+    delete query.ungrouped
+    if (targetGroupId) query.workspaceId = String(targetGroupId)
+    else query.ungrouped = '1'
+    await router.replace({ name: 'chat', query })
+    return
+  }
   const generation = bootGeneration
   const id = workspaceId.value
-  const key = directoryKey(path)
   try {
     const next = await window.api.loop.setWorkspace(key)
     if (disposed || generation !== bootGeneration) return
@@ -1078,6 +1113,9 @@ async function selectDirectory(path: string): Promise<void> {
     if (id) {
       directories.value = spaces.addDirectory(id, key)
       spaces.setCurrentDirectory(id, key)
+    } else {
+      spaces.setUngroupedCurrentDirectory(key)
+      directories.value = spaces.ungroupedDirectories()
     }
     await refreshWorkspaces()
   } catch (err) {
@@ -1119,9 +1157,40 @@ async function onOpenDirectory(path: string): Promise<void> {
   if (!res.ok) errorText.value = res.error ? `打开文件夹失败：${res.error}` : '打开文件夹失败'
 }
 
-/** 把目录加入当前空间（不切换空间）。 */
+/** 选择分组：-1=未分组，>=1=分组 id，undefined=取消。 */
+const groupPickOpen = ref(false)
+const groupPickPath = ref('')
+const groupPickValue = ref<string | number>(-1)
+let groupPickResolve: ((value: number | null | undefined) => void) | null = null
+const groupPickOptions = computed<SelectOption[]>(() => [
+  ...spaces.items.map((item) => ({ label: item.name || `分组 #${item.id}`, value: item.id })),
+  { label: '未分组', value: -1 }
+])
+
+function promptPickGroup(path: string): Promise<number | null | undefined> {
+  groupPickPath.value = path
+  groupPickValue.value = activeGroupId.value ?? -1
+  groupPickOpen.value = true
+  return new Promise((resolve) => {
+    groupPickResolve = resolve
+  })
+}
+
+function confirmGroupPick(): void {
+  const value = groupPickValue.value
+  groupPickResolve?.(value === -1 ? null : Number(value))
+  groupPickResolve = null
+  groupPickOpen.value = false
+}
+
+function cancelGroupPick(): void {
+  groupPickResolve?.(undefined)
+  groupPickResolve = null
+  groupPickOpen.value = false
+}
+
+/** 把目录加入某个分组（默认当前作用域）；未分组则记到本机未分组列表。 */
 async function onAddDirectory(seed = ''): Promise<void> {
-  if (!workspaceId.value) return
   if (!window.api?.loop) {
     errorText.value = '工作目录只能在桌面端添加'
     return
@@ -1134,21 +1203,30 @@ async function onAddDirectory(seed = ''): Promise<void> {
     errorText.value = '只能拖入文件夹'
     return
   }
-  directories.value = spaces.addDirectory(workspaceId.value, path)
-  // 新加入的目录如果是 Git 仓库，记下远端地址（只存本机）。
-  void spaces.rememberGit(workspaceId.value, [path])
+  const targetGroupId = await promptPickGroup(path)
+  if (targetGroupId === undefined) return
+  if (targetGroupId === null) {
+    spaces.addUngrouped(path)
+  } else {
+    spaces.moveDirectory(path, groupIdOfDirectory(path), targetGroupId)
+  }
   await refreshWorkspaces()
   await selectDirectory(path)
   startNew()
 }
 
-/** 从空间移除目录；只是取消登记，不会删除本机文件。 */
+/** 从所在分组/未分组移除目录；只是取消登记，不会删除本机文件。 */
 async function onDropDirectory(path: string): Promise<void> {
+  const key = directoryKey(path)
   const id = workspaceId.value
-  if (!id) return
-  directories.value = spaces.removeDirectory(id, path)
-  if (directoryKey(workspace.value) === directoryKey(path)) {
-    const next = spaces.currentDirectory(id)
+  if (id) {
+    directories.value = spaces.removeDirectory(id, path)
+  } else {
+    spaces.removeUngrouped(path)
+    directories.value = spaces.ungroupedDirectories()
+  }
+  if (directoryKey(workspace.value) === key) {
+    const next = id ? spaces.currentDirectory(id) : spaces.ungroupedCurrentDirectory()
     if (next) await selectDirectory(next)
     startNew()
   }
@@ -1156,8 +1234,8 @@ async function onDropDirectory(path: string): Promise<void> {
 
 function startNew(): void {
   activeId.value = null
-  // 新对话用默认口径：用户设的偏好，没设时第一个可用包。
-  agentId.value = defaultAgentChoice()
+  // 新对话不预设智能体：由用户选择，不选就交给服务端默认。
+  agentId.value = ''
   errorText.value = ''
 }
 
@@ -1274,17 +1352,45 @@ function openWorkspaceEdit(path: string): void {
   workspaceDialogOpen.value = true
 }
 
-/** 目录弹窗确认：已登记的目录只刷新名称，新目录再加入空间并切过去。 */
+/** 目录弹窗确认：已登记的目录只刷新名称，新目录再询问分组后加入并切过去。 */
 async function onWorkspaceCreated(entry: { path: string }): Promise<void> {
   await refreshWorkspaces()
-  const id = workspaceId.value
-  if (!id) return
-  if (spaces.directories(id).includes(entry.path)) {
+  const alreadyGrouped = groupIdOfDirectory(entry.path) !== null
+  const alreadyUngrouped = spaces.ungroupedDirectories().includes(entry.path)
+  if (alreadyGrouped || alreadyUngrouped) {
     // 编辑已有目录时顺手补一次 Git 地址，之前没探测到也不会被覆盖。
-    void spaces.rememberGit(id, [entry.path])
+    const id = groupIdOfDirectory(entry.path)
+    if (id) void spaces.rememberGit(id, [entry.path])
     return
   }
   await onAddDirectory(entry.path)
+}
+
+/** 打开新建分组弹窗。 */
+function openGroupCreate(): void {
+  editingGroup.value = null
+  groupDialogOpen.value = true
+}
+
+/** 分组创建成功：切到该分组。 */
+async function onGroupCreated(group: Workspace): Promise<void> {
+  await spaces.load()
+  await router.replace({ name: 'chat', query: { workspaceId: String(group.id) } })
+}
+
+/** 目录「移动到分组」：更新绑定，必要时把当前视图切到目标作用域。 */
+async function onMoveDirectory(
+  path: string,
+  toGroupId: number | null,
+  fromGroupId: number | null
+): Promise<void> {
+  spaces.moveDirectory(path, fromGroupId, toGroupId)
+  await refreshWorkspaces()
+  const active = directoryKey(workspace.value) === directoryKey(path)
+  if (active) {
+    // 当前目录被移走：跟着它进目标分组（或未分组）。
+    await selectDirectory(path)
+  }
 }
 
 async function send(text: string, attachments: ChatAttachmentInput[] = []): Promise<void> {
@@ -1296,8 +1402,8 @@ async function send(text: string, attachments: ChatAttachmentInput[] = []): Prom
   // 只发送输入框里仍然保留的引用；用户删掉 `path:行号` 后对应代码块不再混进消息。
   const contexts = composerContexts.value.filter((block) => text.includes(contextHeader(block)))
   if (!text && contexts.length === 0) return
-  if (!spaceReady.value || !workspaceId.value) {
-    errorText.value = '请先在主窗口打开一个工作空间'
+  if (!spaceReady.value) {
+    errorText.value = '请先在主窗口选择一个分组或目录'
     restoreComposer(text)
     return
   }
@@ -1316,7 +1422,7 @@ async function send(text: string, attachments: ChatAttachmentInput[] = []): Prom
   const content = inlineContexts(text, contexts)
   const title = text ? text.slice(0, 24) : `查看 ${contexts[0]?.name || '代码'}`
   const generation = bootGeneration
-  const selectedSpace = workspaceId.value
+  const selectedSpace = scopeId.value
 
   // 当前会话还在生成，或队里已有积压：排到队尾，按顺序发，不打断正在跑的那一轮。
   if (activeId.value) {
@@ -1573,20 +1679,23 @@ function numberOrNull(value: string | null): number | null {
 
 <template>
   <div ref="rootRef" class="flex h-full min-h-0 text-[var(--ec-fg)]">
-    <WorkspaceNav v-if="isChat" active="chat" />
+    <WorkspaceNav v-if="isChat" active="chat" :has-group="Boolean(activeGroupId)" />
     <DirectorySidebar
       v-if="isChat"
-      :conversations="spaceConversations"
-      :directories="directories"
+      :groups="sidebarGroups"
+      :ungrouped="ungroupedDirs"
       :workspace="workspace"
-      :default-workspace="defaultWorkspace"
+      :active-group-id="activeGroupId"
       :workspace-names="workspaceNames"
+      @create="createConversationFromNav(workspace)"
       @select="onSelectDirectory"
       @open="onOpenDirectory"
       @edit="openWorkspaceEdit"
       @add-directory="openWorkspaceDialog()"
       @add-folder="openWorkspaceDialog"
       @drop-directory="onDropDirectory"
+      @add-group="openGroupCreate"
+      @move-directory="onMoveDirectory"
     />
     <section class="ec-stage flex min-w-0 flex-1 flex-col">
       <header
@@ -1596,6 +1705,26 @@ function numberOrNull(value: string | null): number | null {
           {{ conversations.find((item) => item.id === activeId)?.title || '新对话' }}
         </p>
         <div class="flex shrink-0 items-center gap-1">
+          <button
+            ref="conversationAnchor"
+            type="button"
+            class="relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors"
+            :class="
+              conversationOpen
+                ? 'bg-[var(--ec-canvas-inset)] text-[var(--ec-fg)]'
+                : 'text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]'
+            "
+            title="会话列表（当前目录）"
+            aria-label="会话列表"
+            :aria-expanded="conversationOpen"
+            @click="conversationOpen = !conversationOpen"
+          >
+            <HistoryIcon width="16" height="16" />
+            <span
+              v-if="conversationOpen"
+              class="absolute -bottom-0.5 left-1/2 h-0.5 w-3 -translate-x-1/2 rounded-full bg-[var(--ec-accent)]"
+            />
+          </button>
           <button
             type="button"
             class="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ec-fg-muted)] transition-colors hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
@@ -1676,6 +1805,7 @@ function numberOrNull(value: string | null): number | null {
             :skill-names="agentSkills.map((skill) => skill.name)"
             :skills="agentSkills"
             @refresh-skills="onRefreshSkills"
+            @reload-agents="reloadAgents"
             @answer="onAnswerQuestion"
             @edit-send="editAndSend"
             @open-ref="openEditorAt"
@@ -1732,6 +1862,8 @@ function numberOrNull(value: string | null): number | null {
         :sending="sending"
         :stopping="stopping"
         :skills="agentSkills"
+        :agents-loading="agentsLoading"
+        :agents-error="agentsError"
         :seed="composerSeed"
         :seed-key="composerSeedKey"
         @send="send"
@@ -1741,16 +1873,17 @@ function numberOrNull(value: string | null): number | null {
         @open-ref="openEditorAt"
         @quick-action="onQuickAction"
         @refresh-skills="onRefreshSkills"
+        @reload-agents="reloadAgents"
       />
     </section>
-    <ConversationSidebar
+    <ConversationPopover
       v-if="isChat"
+      v-model:show="conversationOpen"
+      :anchor="conversationAnchor"
       :conversations="currentConversations"
       :active-id="activeId"
-      :socket-status="socketStatus"
       :workspace="workspace"
       :default-workspace="defaultWorkspace"
-      :workspace-id="workspaceId"
       :runs="runStore.runs"
       @select="selectConversation"
       @create="createConversationFromNav(workspace)"
@@ -1772,6 +1905,32 @@ function numberOrNull(value: string | null): number | null {
       :saving="renaming"
       @confirm="onRenameConfirm"
     />
+    <WorkspaceEditorDialog
+      v-model:show="groupDialogOpen"
+      :workspace="editingGroup"
+      @created="onGroupCreated"
+    />
+    <UiDialog
+      :show="groupPickOpen"
+      title="添加到分组"
+      width="26rem"
+      :mask-closable="true"
+      @update:show="cancelGroupPick"
+    >
+      <div class="flex flex-col gap-3">
+        <p class="truncate text-xs text-[var(--ec-fg-muted)]" :title="groupPickPath">
+          {{ groupPickPath }}
+        </p>
+        <label class="block">
+          <span class="text-xs text-[var(--ec-fg-muted)]">所属分组</span>
+          <UiSelect v-model="groupPickValue" class="mt-1" :options="groupPickOptions" />
+        </label>
+      </div>
+      <template #footer>
+        <UiButton @click="cancelGroupPick">取消</UiButton>
+        <UiButton type="primary" @click="confirmGroupPick">确定</UiButton>
+      </template>
+    </UiDialog>
     <DevOverlay
       ref="devOverlayRef"
       v-model:show="devOverlayShow"

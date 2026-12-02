@@ -20,7 +20,7 @@ const inWorkspace = computed(() => WORKSPACE_ROUTES.has(String(route.name)))
 
 /**
  * 一级分区 key：设置子页共享同一个 SettingsView，不能被重挂载。
- * 工作空间页面额外带上 workspaceId，切空间时重挂载；
+ * 分组页面额外带上 workspaceId，切分组（或进未分组）时重挂载；
  * 页面自己消费 draft/conversation/run 参数时 key 不变，不会被打断。
  */
 const viewKey = computed(() => {

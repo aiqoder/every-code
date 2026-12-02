@@ -56,6 +56,8 @@ export function createMockApi() {
       { id: 2, name: '空间B', description: '这是空间 B', icon: 'bulb' }
     ],
     nextWorkspaceId: 3,
+    /** 空间 ID → 本机目录绑定；服务端为准，客户端登录时会拉取覆盖本地缓存。 */
+    workspaceDirs: {},
     models: [
       {
         id: 11,
@@ -86,29 +88,41 @@ export function createMockApi() {
         editable: false
       }
     ],
-    // 智能体按服务端合同存完整详情：本机插件同步会 GET/PUT/POST /agents。
-    // 内置智能体由服务端硬编码，不在这个列表里（客户端也看不到）。
+    // 智能体全部在服务端；clientId 为空的是控制台共享项，客户端只读。
     agents: [
       {
-        id: 502,
-        agentId: 'server-agent',
-        name: '服务器智能体',
-        description: '只在服务器上',
-        systemPrompt: '',
+        id: 501,
+        agentId: 'coding-agent',
+        name: '编程助手',
+        description: '随软件自带的内置编程智能体',
+        systemPrompt: 'you are a coding agent',
         avatar: '',
-        // 管理员在后台设置的默认项：未指定智能体时服务端用它。
+        clientId: 'mock-client',
         isDefault: true,
         version: '1.0.0',
         tools: [],
         skills: []
       },
       {
+        id: 502,
+        agentId: 'user-agent',
+        name: '用户插件',
+        description: '用户自己安装的智能体',
+        systemPrompt: 'user agent',
+        avatar: '',
+        clientId: 'mock-client',
+        version: '0.2.0',
+        tools: [],
+        skills: []
+      },
+      {
         id: 503,
-        agentId: 'only-server',
-        name: '仅服务器可见',
-        description: '没有对应的本机插件',
+        agentId: 'server-agent',
+        name: '服务器智能体',
+        description: '只在服务器上',
         systemPrompt: '',
         avatar: '',
+        clientId: '',
         version: '1.0.0',
         tools: [],
         skills: []
@@ -209,8 +223,12 @@ export function createMockApi() {
     requests: [],
     /** 响应真正写完时记录，用于证明迟到响应确实在切换后才到达。 */
     completed: [],
-    /** 聊天 SSE 依次下发的事件；测试可在发送前改写。 */
+    /** 每轮运行按顺序下发的事件；测试可在发送前改写。 */
     chatEvents: [{ type: 'text_delta', text: '好的，已收到。' }],
+    /** 运行事件日志：每轮一个 run，帧带递增 seq，SSE 按 runId:seq 游标补发。 */
+    runs: [],
+    nextRunId: 7001,
+    runSubscribers: [],
     // 测试可挂异步钩子制造慢请求/竞态；钩子在记录请求之后、返回响应之前执行。
     hooks: []
   }
@@ -229,6 +247,77 @@ export function createMockApi() {
     const item = state.conversations.find((row) => row.id === id)
     if (!item) return null
     return { ...item, messages: item.messages || [] }
+  }
+
+  /** 真实 SDK 用 Authorization: Bearer 传密钥（SSE/WS 才用查询参数），两种都认。 */
+  function requestKey(req, params) {
+    const bearer = String(req.headers.authorization || '')
+      .replace(/^Bearer\s+/i, '')
+      .trim()
+    return params.api_key || bearer || 'mock-key'
+  }
+
+  /** 解析 `runId:seq` 游标；与 SDK 的 parseCursor 保持一致。 */
+  function parseRunCursor(raw) {
+    const text = String(raw || '').trim()
+    const idx = text.lastIndexOf(':')
+    if (idx <= 0) return null
+    const seq = Number(text.slice(idx + 1))
+    if (!Number.isFinite(seq)) return null
+    return { runId: text.slice(0, idx), seq }
+  }
+
+  /** 一帧写成 SSE：id 记录游标，event 是帧类型，idle 用同名事件。 */
+  function writeSse(res, frame) {
+    if (!res || res.destroyed || res.writableEnded) return
+    const event = frame.data?.type || 'message'
+    const cursor = frame.runId ? `${frame.runId}:${frame.seq}` : ''
+    let chunk = ''
+    if (cursor) chunk += `id: ${cursor}\n`
+    chunk += `event: ${event}\n`
+    chunk += `data: ${JSON.stringify(frame.data)}\n\n`
+    res.write(chunk)
+  }
+
+  /** 把一帧追加到本轮日志并推给该会话所有打开的订阅。 */
+  function publishRunFrame(run, event) {
+    run.seq += 1
+    const frame = { runId: run.runId, seq: run.seq, data: { ...event } }
+    run.frames.push(frame)
+    for (const sub of state.runSubscribers) {
+      if (sub.conversationId === run.conversationId) writeSse(sub.res, frame)
+    }
+    return frame
+  }
+
+  function subscribeRuns(conversationId, res, after) {
+    const subscriber = { conversationId, res }
+    state.runSubscribers.push(subscriber)
+    const release = () => {
+      state.runSubscribers = state.runSubscribers.filter((item) => item !== subscriber)
+    }
+    res.on('close', release)
+    res.on('error', release)
+
+    const active = state.runs.find((run) => run.conversationId === conversationId && !run.done)
+    const cursor = parseRunCursor(after)
+    if (cursor) {
+      // 断线续传：只补游标之后的帧；游标可能跨轮。
+      for (const run of state.runs) {
+        if (run.conversationId !== conversationId) continue
+        for (const frame of run.frames) {
+          const newer =
+            Number(run.runId) > Number(cursor.runId) ||
+            (run.runId === cursor.runId && frame.seq > cursor.seq)
+          if (newer) writeSse(res, frame)
+        }
+      }
+    } else if (active) {
+      // 没有游标但已经有一轮在跑：把这一轮已有的帧补上，避免订阅晚到丢内容。
+      for (const frame of active.frames) writeSse(res, frame)
+    } else {
+      writeSse(res, { data: { type: 'idle' } })
+    }
   }
 
   const server = http.createServer(async (req, res) => {
@@ -252,7 +341,7 @@ export function createMockApi() {
     }
 
     if (path === '/auth/me' && req.method === 'GET') {
-      const user = params.api_key === 'mock-key' ? state.user : state.otherUser
+      const user = requestKey(req, params) === 'mock-key' ? state.user : state.otherUser
       return send(res, { user })
     }
 
@@ -281,6 +370,24 @@ export function createMockApi() {
       found.description = String(body?.description ?? found.description)
       found.icon = String(body?.icon ?? found.icon)
       return send(res, found)
+    }
+
+    // 空间目录绑定：客户端登录时以服务端为准覆盖本机缓存，变更时上传。
+    if (path === '/workspaces/directories' && req.method === 'GET') {
+      const list = Object.entries(state.workspaceDirs).flatMap(([id, paths]) =>
+        paths.map((dir) => ({ workspaceId: Number(id), path: dir }))
+      )
+      return send(res, { list })
+    }
+
+    const wsDirsMatch = path.match(/^\/workspaces\/(\d+)\/directories$/)
+    if (wsDirsMatch && req.method === 'PUT') {
+      const id = Number(wsDirsMatch[1])
+      const paths = Array.isArray(body?.paths)
+        ? body.paths.map((item) => String(item || '').trim()).filter(Boolean)
+        : []
+      state.workspaceDirs[id] = paths
+      return send(res, { list: paths.map((dir) => ({ workspaceId: id, path: dir })) })
     }
 
     const wsImportMatch = path.match(/^\/workspaces\/(\d+)\/import$/)
@@ -320,7 +427,12 @@ export function createMockApi() {
         name: item.name,
         description: item.description,
         avatar: item.avatar || '',
-        isDefault: item.isDefault === true
+        clientId: item.clientId || '',
+        isDefault: item.isDefault === true,
+        isGlobal: false,
+        version: item.version || '',
+        tools: item.tools || [],
+        skills: item.skills || []
       }))
       return send(res, { list })
     }
@@ -371,7 +483,7 @@ export function createMockApi() {
 
     if (path === '/conversations' && req.method === 'GET') {
       const workspaceId = params.workspaceId ? Number(params.workspaceId) : undefined
-      const owner = params.api_key || 'mock-key'
+      const owner = requestKey(req, params)
       const list = state.conversations.filter(
         (item) =>
           item.owner === owner && (workspaceId === undefined || item.workspaceId === workspaceId)
@@ -388,7 +500,7 @@ export function createMockApi() {
         clientId: String(body?.clientId || ''),
         workspace: String(body?.workspace || ''),
         workspaceId: body?.workspaceId,
-        owner: params.api_key || 'mock-key',
+        owner: requestKey(req, params),
         createdAt: '2026-11-18T09:00:00.000Z',
         updatedAt: '2026-11-18T09:00:00.000Z'
       }
@@ -398,7 +510,7 @@ export function createMockApi() {
 
     const convMatch = path.match(/^\/conversations\/(\d+)$/)
     if (convMatch && req.method === 'GET') {
-      const owner = params.api_key || 'mock-key'
+      const owner = requestKey(req, params)
       const row = state.conversations.find((item) => item.id === Number(convMatch[1]))
       const detail = row && row.owner === owner ? conversationDetail(row.id) : null
       if (!detail) {
@@ -410,8 +522,8 @@ export function createMockApi() {
       return payload
     }
 
-    const chatMatch = path.match(/^\/conversations\/(\d+)\/chat$/)
-    if (chatMatch && req.method === 'POST') {
+    const runEventsMatch = path.match(/^\/conversations\/(\d+)\/runs\/events$/)
+    if (runEventsMatch && req.method === 'GET') {
       res.writeHead(200, {
         ...CORS,
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -419,8 +531,23 @@ export function createMockApi() {
         Connection: 'keep-alive'
       })
       res.on('error', () => {})
+      subscribeRuns(Number(runEventsMatch[1]), res, params.after)
+      return
+    }
+
+    const runStartMatch = path.match(/^\/conversations\/(\d+)\/runs$/)
+    if (runStartMatch && req.method === 'POST') {
+      const conversationId = Number(runStartMatch[1])
+      const run = {
+        runId: String(state.nextRunId++),
+        conversationId,
+        seq: 0,
+        frames: [],
+        done: false
+      }
+      state.runs.push(run)
       // 让对话详情能反映这轮流式内容，便于断言旧响应是否被误用。
-      const conversation = state.conversations.find((item) => item.id === Number(chatMatch[1]))
+      const conversation = state.conversations.find((item) => item.id === conversationId)
       if (conversation) {
         const reply = state.chatEvents
           .filter((event) => event.type === 'text_delta')
@@ -449,18 +576,31 @@ export function createMockApi() {
         }
         conversation.messages = messages
       }
-      for (const event of state.chatEvents) {
-        if (res.destroyed || res.writableEnded) break
-        res.write(`data: ${JSON.stringify(event)}\n\n`)
-      }
-      if (!res.destroyed && !res.writableEnded) res.end()
+      send(res, { runId: run.runId, conversationId })
       state.completed.push({
         path,
-        apiKey: params.api_key || 'mock-key',
+        apiKey: requestKey(req, params),
         method: 'POST',
         at: state.requests.length
       })
+      publishRunFrame(run, { type: 'run_started' })
+      for (const event of state.chatEvents) publishRunFrame(run, event)
+      publishRunFrame(run, { type: 'run_finished' })
+      run.done = true
+      publishRunFrame(run, { type: 'idle' })
       return
+    }
+
+    const runStopMatch = path.match(/^\/conversations\/(\d+)\/runs\/stop$/)
+    if (runStopMatch && req.method === 'POST') {
+      const conversationId = Number(runStopMatch[1])
+      const active = state.runs.find((run) => run.conversationId === conversationId && !run.done)
+      if (active) {
+        publishRunFrame(active, { type: 'run_stopped', text: '已停止' })
+        active.done = true
+        publishRunFrame(active, { type: 'idle' })
+      }
+      return send(res, { ok: true })
     }
 
     const convWorkspaceMatch = path.match(/^\/conversations\/(\d+)\/workspace$/)

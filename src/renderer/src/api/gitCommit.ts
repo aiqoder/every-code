@@ -15,11 +15,8 @@ export interface GitCommitMessageResult {
 
 interface CommitMessagePayload {
   modelId?: number
-  /** 后台配置的智能体标识，服务端用它的系统提示词。 */
+  /** 服务端智能体标识，服务端用它的系统提示词。 */
   agentId?: string
-  /** 本机智能体的提示词与名称：智能体只存在用户电脑上，服务端没有它的定义。 */
-  localPrompt?: string
-  localAgentName?: string
   branch?: string
   staged: boolean
   files: {
@@ -35,12 +32,9 @@ interface CommitMessagePayload {
 
 export async function generateCommitMessage(
   context: GitCommitContext,
-  options: { agentId: string; modelId: number; localPrompt?: string; localAgentName?: string }
+  options: { agentId: string; modelId: number }
 ): Promise<GitCommitMessageResult> {
-  const base = payloadOf(context, options.agentId, {
-    prompt: options.localPrompt || '',
-    name: options.localAgentName || ''
-  })
+  const base = payloadOf(context, options.agentId)
   try {
     return await postMessage(options.modelId > 0 ? { ...base, modelId: options.modelId } : base)
   } catch (err) {
@@ -51,15 +45,9 @@ export async function generateCommitMessage(
   }
 }
 
-function payloadOf(
-  context: GitCommitContext,
-  agentId: string,
-  local?: { prompt: string; name: string }
-): CommitMessagePayload {
+function payloadOf(context: GitCommitContext, agentId: string): CommitMessagePayload {
   return {
     agentId: agentId || undefined,
-    localPrompt: local?.prompt || undefined,
-    localAgentName: local?.name || undefined,
     branch: context.branch,
     staged: context.staged,
     files: context.files.map((file) => ({

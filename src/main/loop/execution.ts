@@ -13,7 +13,8 @@ import { readSession } from '../session'
 import { getWorkspace } from './agent/workspace'
 import { systemInfo } from './inventory'
 import { callMcpTool } from './mcp/manager'
-import { ensureClientId, envForSkillFolder, redactOutbound } from './package/redact'
+import { ensureClientId, redactOutbound, sessionRuntimeEnv } from './client'
+import { ensureLocalMcp } from './local/mcp'
 import { callJsTool, inspectJsTools } from './tool/jsTool'
 
 /**
@@ -45,6 +46,10 @@ async function start(legacyClientId: string): Promise<LoopExecutionStatus> {
     return 'idle'
   }
   const key = `${session.apiBase}\n${session.apiKey}\n${clientId}`
+  // 连接本机 MCP；失败不阻塞执行通道，页面上的「同步」会再试一次。
+  void ensureLocalMcp().catch((err) => {
+    console.warn('[execution] 本机 MCP 连接失败：', err instanceof Error ? err.message : String(err))
+  })
   if (agent && agentKey === key) {
     if (!agent.isOpen) await agent.start().catch(() => undefined)
     return agent.status
@@ -68,7 +73,7 @@ async function start(legacyClientId: string): Promise<LoopExecutionStatus> {
     callMcp: (server, tool, args) => callMcpTool(server, tool, args),
     systemInfo,
     redactResult: redactOutbound,
-    skillEnv: (folder) => envForSkillFolder(folder),
+    skillEnv: () => sessionRuntimeEnv(),
     skillTimeoutMs: 120_000,
     toolCallTimeoutMs: 150_000,
     syncMcpOnStart: false,
@@ -106,9 +111,8 @@ export function updateExecutionWorkspace(workspace: string): void {
  * 按调用方智能体解析工具：内置工具、能力中心工具与各包自带的 .js 工具都在这里，
  * 所以不需要预先把每个智能体的工具注册进 SDK 的静态注册表。
  */
-function resolveLocalTool(name: string, meta: CallMetadata): ToolDefinition | undefined {
-  const agentId = String(meta.agentId || '').trim()
-  const tool = inspectJsTools(agentId).tools.find((item) => item.name === name)
+function resolveLocalTool(name: string, _meta: CallMetadata): ToolDefinition | undefined {
+  const tool = inspectJsTools().tools.find((item) => item.name === name)
   if (!tool) return undefined
   return {
     name: tool.name,
@@ -120,7 +124,7 @@ function resolveLocalTool(name: string, meta: CallMetadata): ToolDefinition | un
         workspace: workspaceOf(ctx.workspace),
         env: {},
         agentId: String(ctx.agentId || '').trim(),
-        packageDir: tool.packageDir
+        packageDir: ''
       })
   }
 }

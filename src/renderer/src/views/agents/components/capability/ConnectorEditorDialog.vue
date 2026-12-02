@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import UiDialog from '@/components/ui/UiDialog.vue'
 import { useMessage } from '@/components/ui/feedback'
-import type { ConnectorConfig } from '@shared/capability'
+import type { ConnectorConfig } from '@shared/local'
 
 const props = defineProps<{
   show: boolean
@@ -95,8 +95,8 @@ async function load(): Promise<void> {
   loading.value = true
   jsonError.value = ''
   try {
-    const config = await window.api.capability.readConnector(props.slug)
-    applyConfig({ ...emptyConfig(), ...config })
+    const config = await window.api.local.readMcp(props.slug)
+    applyConfig({ ...emptyConfig(), ...(config || {}) })
   } catch (err) {
     message.error(err instanceof Error ? err.message : '读取连接器失败')
   } finally {
@@ -178,7 +178,7 @@ async function save(): Promise<void> {
     // IPC 只能传结构化克隆得动的纯对象；表单里的 ref/数组是响应式代理，直接传会报
     // 「An object could not be cloned.」，所以保存前先深拷贝成普通对象。
     const payload = JSON.parse(JSON.stringify(config)) as ConnectorConfig
-    const saved = await window.api.capability.saveConnector(target, payload)
+    const saved = await window.api.local.saveMcp(target, payload)
     message.success('已保存连接器配置')
     emit('saved', saved)
     emit('update:show', false)

@@ -19,7 +19,7 @@ import SlidersSpaceIcon from '@/components/icons/workspace/SlidersSpaceIcon.vue'
 import SparkleSpaceIcon from '@/components/icons/workspace/SparkleSpaceIcon.vue'
 
 /**
- * 工作空间图标：把标识映射到对应的单图标组件，统一 16×16 线性 SVG，颜色跟随 currentColor。
+ * 分组图标：把标识映射到对应的单图标组件，统一 16×16 线性 SVG，颜色跟随 currentColor。
  * icon 可以传标识，也可以传旧版本的 emoji，未知值回落到默认文件夹。
  */
 const props = withDefaults(defineProps<{ icon?: string | null }>(), { icon: '' })

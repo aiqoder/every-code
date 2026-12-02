@@ -1,4 +1,4 @@
-import { listServerAgents, listModels, type AgentItem, type ModelItem } from '@/api/catalog'
+import { listAgents, listModels, type AgentItem, type ModelItem } from '@/api/catalog'
 import { useSessionStore } from '@/stores/sessionStore'
 
 interface TaskCatalog {
@@ -8,14 +8,14 @@ interface TaskCatalog {
 }
 
 /**
- * 定时任务在服务端到点执行，那时用户的电脑不一定在线，所以任务页用的是服务端智能体，
- * 不是本机安装的那一份。
+ * 定时任务在服务端到点执行。只用本机 clientId 的智能体：
+ * 共享智能体的技能目录属于别的客户端，本机不一定读得到。
  */
 export async function loadTaskCatalog(): Promise<TaskCatalog> {
   const session = useSessionStore()
   if (!session.loggedIn) return { agents: [], models: [], error: '' }
   const [agents, models] = await Promise.all([
-    listServerAgents().catch(() => []),
+    listAgents().catch(() => []),
     listModels().catch(() => [])
   ])
   return { agents, models, error: '' }

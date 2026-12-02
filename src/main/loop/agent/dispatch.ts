@@ -1,6 +1,6 @@
 import { LoopMessage, LoopType } from '../../../shared/loop'
 import { callMcpTool } from '../mcp/manager'
-import { redactOutbound } from '../package/redact'
+import { redactOutbound } from '../client'
 import { readMarkdown, runScript } from '../skill/host'
 import { runTool } from '../tool'
 

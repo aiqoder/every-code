@@ -40,11 +40,11 @@ const workspace = join(root, 'workspace')
 process.env.EVERYCODE_HOME = home
 process.env.EVERYCODE_CHANNEL = 'dev'
 
-await mkdir(join(home, 'capabilities', 'tools'), { recursive: true })
+await mkdir(join(home, 'tools'), { recursive: true })
 await mkdir(workspace, { recursive: true })
 await writeFile(join(workspace, 'hello.txt'), '你好\n', 'utf8')
 await writeFile(
-  join(home, 'capabilities', 'tools', 'echo_v2.js'),
+  join(home, 'tools', 'echo_v2.js'),
   `module.exports = {
   name: 'echo_v2',
   version: '2.1.0',
@@ -56,7 +56,7 @@ await writeFile(
   'utf8'
 )
 await writeFile(
-  join(home, 'capabilities', 'tools', 'bad_version.js'),
+  join(home, 'tools', 'bad_version.js'),
   `module.exports = {
   name: 'bad_version',
   version: 'v1',
@@ -91,7 +91,7 @@ await withMainModules(
     })
 
     await check('用户工具显式版本能读出', () => {
-      const parsed = jsTool.describeToolFile(join(home, 'capabilities', 'tools', 'echo_v2.js'))
+      const parsed = jsTool.describeToolFile(join(home, 'tools', 'echo_v2.js'))
       assert(parsed.toolVersion === '2.1.0', `实际 ${parsed.toolVersion}`)
     })
 
@@ -141,7 +141,7 @@ await withMainModules(
     await check('非法 version 在加载时直接报错', () => {
       let message = ''
       try {
-        jsTool.describeToolFile(join(home, 'capabilities', 'tools', 'bad_version.js'))
+        jsTool.describeToolFile(join(home, 'tools', 'bad_version.js'))
       } catch (err) {
         message = err instanceof Error ? err.message : String(err)
       }

@@ -1,6 +1,8 @@
+import type { AgentView } from 'chengzi-agent-sdk'
 import { listAllLlmModels } from '@/api/llm'
+import { listVisibleAgents } from '@/api/agents'
+import { ensureClientId } from '@/lib/clientId'
 import { isProviderEnabled } from '@/lib/providerEnabled'
-import { sdkCall } from '@/lib/sdk'
 import { DEFAULT_AGENT_LABEL, isLegacyBuiltinKey } from '@shared/builtinAgent'
 
 export { DEFAULT_AGENT_LABEL }
@@ -13,20 +15,31 @@ export function agentLabel(agents: AgentItem[], agentId: string): string {
   return hit?.name || DEFAULT_AGENT_LABEL
 }
 
-/** 兜底智能体：没有用户偏好时取列表第一项（本机智能体没有服务端默认项）。 */
+/** 兜底智能体：没有用户偏好时取列表第一项。 */
 export function defaultAgentId(agents: AgentItem[]): string {
   return agents.find((item) => item.agentId)?.agentId || ''
 }
 
+/** 服务端下发的技能：folder 是本机绝对路径，运行时直接读。 */
+export interface AgentSkillItem {
+  name: string
+  description: string
+  folder: string
+}
+
 export interface AgentItem {
-  /** 列表内的数字标识，只用于前端 key 与缓存：本机包是数组序号，服务端列表是记录主键，都不参与业务判断。 */
+  /** 服务端记录主键，编辑/删除/绑定都用它。 */
   id: number
-  /** 包 id，聊天请求、本机能力解析都用这个。 */
+  /** 智能体业务标识，聊天请求与定时任务用这个。 */
   agentId: string
   name: string
   description: string
-  /** 头像 URL 或 data URI，包内没有头像时为空。 */
   avatar?: string
+  /** 归属客户端；为空表示控制台共享智能体。 */
+  clientId: string
+  isDefault: boolean
+  isGlobal: boolean
+  skills: AgentSkillItem[]
 }
 
 export interface ModelItem {
@@ -38,46 +51,43 @@ export interface ModelItem {
   attachment?: boolean
 }
 
-/**
- * 聊天可选的智能体 = 本机已安装的智能体（包）。
- * 服务端不再下发全局智能体；提示词、工具、技能都从本机目录读，随请求带给服务端。
- */
-export async function listAgents(): Promise<AgentItem[]> {
-  const home = await window.api?.loop?.listAgentHome?.()
-  const packages = Array.isArray(home?.packages) ? home.packages : []
-  return packages.map((pkg, index) => ({
-    id: index + 1,
-    agentId: pkg.id,
-    name: pkg.name || pkg.id,
-    description: pkg.description || '',
-    avatar: pkg.avatar || ''
-  }))
+function toAgentItem(agent: AgentView): AgentItem {
+  return {
+    id: agent.id,
+    agentId: typeof agent.agentId === 'string' ? agent.agentId.trim() : '',
+    name: agent.name || '',
+    description: agent.description || '',
+    avatar: typeof agent.avatar === 'string' ? agent.avatar.trim() : '',
+    clientId: typeof agent.clientId === 'string' ? agent.clientId : '',
+    isDefault: agent.isDefault === true,
+    isGlobal: agent.isGlobal === true,
+    skills: (Array.isArray(agent.skills) ? agent.skills : []).map((skill) => ({
+      name: skill.name || '',
+      description: skill.description || '',
+      folder: typeof skill.folder === 'string' ? skill.folder : ''
+    }))
+  }
 }
 
 /**
- * 服务端上的智能体（只剩给定时任务用的那部分）。
- * 智能体定义在本机包里，服务端只保留一份执行用的投影。
+ * 定时任务可选的智能体 = 本机 clientId 的智能体。
+ * 共享智能体可能引用别的客户端的技能目录，本机不一定能读。
+ * 聊天页不限制：它直接选服务端下发的全部智能体（listServerAgents）。
  */
-export function listServerAgents(): Promise<AgentItem[]> {
-  return sdkCall((client) => client.agents.list()).then((list) =>
-    list.flatMap((item) => {
-      if (!item || typeof item.id !== 'number') return []
-      return [
-        {
-          id: item.id,
-          agentId: typeof item.agentId === 'string' ? item.agentId.trim() : '',
-          name: item.name || '',
-          description: item.description || '',
-          avatar: typeof item.avatar === 'string' ? item.avatar.trim() : ''
-        }
-      ]
-    })
-  )
+export async function listAgents(): Promise<AgentItem[]> {
+  const clientId = ensureClientId()
+  const list = await listVisibleAgents()
+  return list.filter((agent) => (agent.clientId ?? '') === clientId).map(toAgentItem)
+}
+
+/** 服务端下发的全部可见智能体（自有 + 共享），聊天选择器和设置页用。 */
+export async function listServerAgents(): Promise<AgentItem[]> {
+  const list = await listVisibleAgents()
+  return list.map(toAgentItem)
 }
 
 /**
  * 本地记住的标识仍可用就保留，否则退回列表第一项。
- * 智能体全部来自本机安装包，不再有服务端内置或全局兜底。
  */
 export function usableAgentId(stored: string, agents: AgentItem[]): string {
   const current = resolveAgentKey(stored, agents)
@@ -86,8 +96,8 @@ export function usableAgentId(stored: string, agents: AgentItem[]): string {
 }
 
 /**
- * 把本地缓存换算成包 id。旧缓存里的数字主键、旧版内置标识一律作废：
- * 数字是服务端主键，和本机包序号没有对应关系，硬映射会选中不相干的智能体。
+ * 把本地缓存换算成业务标识。旧缓存里的数字主键、旧版内置标识一律作废：
+ * 数字是服务端主键，和 agentId 没有对应关系，硬映射会选中不相干的智能体。
  */
 export function resolveAgentKey(stored: string, agents: AgentItem[]): string {
   const current = stored.trim()

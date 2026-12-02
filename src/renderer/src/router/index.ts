@@ -51,15 +51,29 @@ const router = createRouter({
               name: 'agents',
               component: () => import('@/views/agents/AgentListView.vue')
             },
-            // 智能体商店已改为列表页上的弹窗，旧链接回到智能体列表。
+            // 旧链接（商店 / 我的能力）回到智能体列表或对应分区。
             {
               path: 'store',
               redirect: '/agents'
             },
             {
               path: 'library',
-              name: 'agents-library',
-              component: () => import('@/views/agents/LibraryView.vue')
+              redirect: '/agents/tools'
+            },
+            {
+              path: 'tools',
+              name: 'agents-tools',
+              component: () => import('@/views/agents/ToolsView.vue')
+            },
+            {
+              path: 'skills',
+              name: 'agents-skills',
+              component: () => import('@/views/agents/SkillsView.vue')
+            },
+            {
+              path: 'connectors',
+              name: 'agents-connectors',
+              component: () => import('@/views/agents/ConnectorsView.vue')
             }
           ]
         },
@@ -114,14 +128,20 @@ router.beforeEach(async (to) => {
     replace: true
   })
 
+  // 显式进入「未分组」作用域（query.ungrouped=1）：不继承来源分组。
+  const explicitUngrouped = to.query.ungrouped === '1'
+
   // 内部跳转没带 workspaceId（如任务页跳对话页）时直接沿用来源空间，不发请求。
-  if (!targetId && fromId) return redirect(fromId)
+  if (!targetId && fromId && !explicitUngrouped) return redirect(fromId)
 
   if (!targetId) {
     // 旧深链接：会话/定时任务运行归 ChatView 解析，解析不到时它会把普通 /chat 转回主窗口。
     const hasConversationIntent =
       typeof to.query.conversation === 'string' || typeof to.query.run === 'string'
     if (to.name === 'chat' && hasConversationIntent) return true
+    // 无 workspaceId 的 /chat 表示「未分组」作用域：分组只是目录容器，允许没有分组。
+    if (to.name === 'chat') return true
+    // 任务必须归属某个分组，没有 workspaceId 的 tasks / schedule-detail 回主窗口。
     return { name: 'home' }
   }
 

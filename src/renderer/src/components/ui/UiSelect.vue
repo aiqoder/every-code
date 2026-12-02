@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import CheckMarkIcon from '@/components/icons/CheckMarkIcon.vue'
 import ChevronDownIcon from '@/components/icons/ChevronDownIcon.vue'
+import PlusIcon from '@/components/icons/PlusIcon.vue'
 import XIcon from '@/components/icons/XIcon.vue'
 import { onClickOutside } from '@vueuse/core'
 import type { SelectOption } from './types'
@@ -17,13 +18,19 @@ const props = withDefaults(
     size?: 'small' | 'medium'
     variant?: 'field' | 'ghost'
     clearable?: boolean
+    /**
+     * 未选中时只显示一个「+」，不显示占位文字、也不显示下拉箭头。
+     * 用于「+ 选智能体」这类入口：默认状态保持极简，点开才选。
+     */
+    compactEmpty?: boolean
   }>(),
   {
     placeholder: '请选择',
     disabled: false,
     size: 'medium',
     variant: 'field',
-    clearable: false
+    clearable: false,
+    compactEmpty: false
   }
 )
 
@@ -55,6 +62,8 @@ const selected = computed(
   () => props.options.find((option) => option.value === props.modelValue) ?? null
 )
 const showClear = computed(() => props.clearable && selected.value !== null && !props.disabled)
+/** 极简空态：只有「+」，不摆占位文字和箭头。 */
+const iconOnly = computed(() => props.compactEmpty && selected.value === null)
 
 watch(unavailable, (value) => {
   if (value) open.value = false
@@ -83,22 +92,28 @@ function onClear(): void {
     <button
       type="button"
       class="trigger"
-      :class="{ 'has-clear': showClear }"
+      :class="{ 'has-clear': showClear, 'icon-only': iconOnly }"
       :disabled="unavailable"
-      :title="selected?.title || selected?.label || undefined"
+      :title="iconOnly ? placeholder : selected?.title || selected?.label || undefined"
+      :aria-label="iconOnly ? placeholder : undefined"
       :aria-expanded="open"
       aria-haspopup="listbox"
       @click="toggle"
     >
-      <span class="label" :class="{ placeholder: !selected }">
-        <UiAvatar
-          v-if="selected && selected.avatar !== undefined"
-          :name="selected.label"
-          :image="selected.avatar"
-        />
-        <span class="label-text">{{ selected?.label || placeholder }}</span>
-      </span>
-      <ChevronDownIcon class="chevron" />
+      <template v-if="iconOnly">
+        <PlusIcon class="plus" />
+      </template>
+      <template v-else>
+        <span class="label" :class="{ placeholder: !selected }">
+          <UiAvatar
+            v-if="selected && selected.avatar !== undefined"
+            :name="selected.label"
+            :image="selected.avatar"
+          />
+          <span class="label-text">{{ selected?.label || placeholder }}</span>
+        </span>
+        <ChevronDownIcon class="chevron" />
+      </template>
     </button>
     <button
       v-if="showClear"
@@ -245,6 +260,21 @@ function onClear(): void {
 
 .trigger.has-clear .label {
   margin-right: 22px;
+}
+
+/* 极简空态：只有一个「+」，和同一行里的图标按钮同尺寸便于对齐。
+   选择器要压过 .ui-select.ghost.medium .trigger 的 min-height/padding。 */
+.ui-select.ghost.medium .trigger.icon-only {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
+.trigger.icon-only .plus {
+  width: 18px;
+  height: 18px;
 }
 
 .clear {

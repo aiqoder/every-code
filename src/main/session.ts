@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { dataRoot } from './loop/package/paths'
+import { dataRoot } from './loop/paths'
 
 /**
  * 登录态落盘。以前存渲染层 localStorage（Chromium 的 LevelDB），插件和脚本

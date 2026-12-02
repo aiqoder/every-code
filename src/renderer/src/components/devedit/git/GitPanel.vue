@@ -28,7 +28,7 @@ import {
 } from '@/lib/gitHidden'
 import { resolveCommitAgentId } from '@/lib/commitAgent'
 import { generateCommitMessage } from '@/api/gitCommit'
-import { listAgents } from '@/api/catalog'
+import { listServerAgents } from '@/api/catalog'
 import { useDialog, useMessage } from '@/components/ui/feedback'
 import GitChangeList from './GitChangeList.vue'
 import GitDiffView from './GitDiffView.vue'
@@ -370,32 +370,17 @@ async function generateMessage(): Promise<void> {
       message.error(context.error || '没有可生成说明的改动')
       return
     }
-    // 智能体装在本机，本地只记用哪个；没选过时跟随默认智能体。
-    const agents = await listAgents().catch(() => [])
+    // 智能体定义在服务端，本地只记用哪个；没选过时跟随默认智能体。
+    const agents = await listServerAgents().catch(() => [])
     const agentId = resolveCommitAgentId(agents)
     if (!agentId) {
-      message.error(
-        '还没有可用的提交说明智能体，请先在能力中心安装智能体，再到「设置 - 通用」里选择'
-      )
-      return
-    }
-    // 智能体的提示词在本机包里，服务端没有，生成时要一起带过去。
-    const pkg = (await window.api?.loop?.listAgentHome?.().catch(() => null))?.packages?.find(
-      (item) => item.id === agentId
-    )
-    if (!pkg?.systemPrompt) {
-      message.error('没有读到这个智能体的提示词，请在能力中心重新安装后再试')
+      message.error('还没有可用的提交说明智能体，请先在能力中心新建一个，再到「设置 - 通用」里选择')
       return
     }
     // 沿用聊天里选过的模型；没有时交给服务端取该账号第一个可用模型。
     const remembered = Number(localStorage.getItem('everycode.modelId'))
     const modelId = Number.isFinite(remembered) && remembered > 0 ? remembered : 0
-    const result = await generateCommitMessage(context, {
-      agentId,
-      modelId,
-      localPrompt: pkg.systemPrompt,
-      localAgentName: pkg.name
-    })
+    const result = await generateCommitMessage(context, { agentId, modelId })
     commitBox.value?.fill(result.message)
     const scope = context.staged ? '暂存区' : '未提交改动'
     message.success(

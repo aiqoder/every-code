@@ -2,11 +2,11 @@
 export interface ToolRunContext {
   /** 本次调用的工作目录。 */
   workspace: string
-  /** 本插件自己的配置值；内置工具和用户工具为空对象。 */
+  /** 本机登录态环境变量；内置工具也可见。 */
   env: Record<string, string>
   /** 本次调用的智能体编号。 */
   agentId: string
-  /** 插件目录；内置工具和用户工具为空字符串。 */
+  /** 旧字段，保留给已有用户工具；现在始终为空字符串。 */
   packageDir: string
 }
 
@@ -17,11 +17,11 @@ export interface JsToolParam {
   required: boolean
 }
 
-export type ToolSource = 'builtin' | 'user' | 'package'
+export type ToolSource = 'builtin' | 'user'
 
 /**
  * 内置工具的定义。随主进程一起编译进 out/main，不读磁盘、不 require 外部文件。
- * 用户和插件工具仍是运行期加载的 CommonJS，定义结构保持一致。
+ * 用户工具仍是运行期加载的 CommonJS，定义结构保持一致。
  */
 export interface BuiltinToolDefinition {
   name: string

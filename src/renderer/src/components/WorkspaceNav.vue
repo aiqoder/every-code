@@ -12,6 +12,8 @@ import ClockIcon from '@/components/icons/ClockIcon.vue'
 const props = defineProps<{
   /** 当前所在页面，用于高亮和避免重复跳转。 */
   active: 'chat' | 'schedules'
+  /** 是否存在分组；未分组作用域下不提供任务入口。 */
+  hasGroup?: boolean
 }>()
 
 const route = useRoute()
@@ -24,9 +26,14 @@ const items = [
   { id: 'schedules', label: '任务', icon: ClockIcon }
 ] as const
 
-/** 跳转时始终带上当前空间，切页签不丢归属。 */
+/** 任务必须归属某个分组；未分组时禁用任务入口。 */
+function disabled(target: 'chat' | 'schedules'): boolean {
+  return target === 'schedules' && !props.hasGroup
+}
+
+/** 跳转时始终带上当前分组，切页签不丢归属。 */
 function open(target: 'chat' | 'schedules'): void {
-  if (props.active === target) return
+  if (props.active === target || disabled(target)) return
   const query = workspaceId.value ? { workspaceId: String(workspaceId.value) } : {}
   void router.push({ name: target, query })
 }
@@ -34,22 +41,22 @@ function open(target: 'chat' | 'schedules'): void {
 
 <template>
   <nav
-    class="flex w-14 shrink-0 flex-col items-center gap-1 border-r border-[var(--ec-border)] bg-[var(--ec-rail)] px-1.5 py-2"
-    aria-label="空间导航"
+    class="flex w-11 shrink-0 flex-col items-center gap-2 border-r border-[var(--ec-border)] bg-[var(--ec-rail)] py-3"
+    aria-label="导航"
   >
     <button
       v-for="item in items"
       :key="item.id"
       type="button"
-      class="rail-item flex w-full flex-col items-center gap-1 rounded-lg px-1 py-2 text-[10px] leading-none"
+      class="rail-item flex h-9 w-9 items-center justify-center rounded-[8px] disabled:cursor-not-allowed disabled:opacity-35"
       :class="active === item.id ? 'is-active' : ''"
       :aria-current="active === item.id ? 'page' : undefined"
       :aria-label="item.label"
-      :title="item.label"
+      :title="disabled(item.id) ? '未分组目录不支持任务' : item.label"
+      :disabled="disabled(item.id)"
       @click="open(item.id)"
     >
       <component :is="item.icon" class="h-[18px] w-[18px] shrink-0" />
-      <span>{{ item.label }}</span>
     </button>
   </nav>
 </template>
@@ -72,9 +79,14 @@ function open(target: 'chat' | 'schedules'): void {
 }
 
 .rail-item.is-active {
-  background: color-mix(in srgb, var(--ec-accent) 14%, transparent);
+  background: var(--ec-rail-active);
   color: var(--ec-accent);
-  font-weight: 600;
+}
+
+/* 亮色主题下图标栏是浅灰，选中块用纯白才立得起来 */
+html[data-theme='github-light'] .rail-item.is-active {
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(17, 17, 19, 0.08);
 }
 
 .rail-item:focus-visible {
