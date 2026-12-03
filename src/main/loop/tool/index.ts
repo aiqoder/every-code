@@ -1,6 +1,6 @@
 import { resolve } from 'path'
 import { getWorkspace } from '../agent/workspace'
-import { callJsTool, inspectJsTools } from './jsTool'
+import { callJsTool, inspectJsTools, loadJsToolAt } from './jsTool'
 import type { LoopToolInfo } from '../../../shared/loop'
 
 /** 读文件、改代码和执行命令由随软件发布的内置工具与 <数据根>/tools 提供。 */
@@ -20,11 +20,18 @@ export function listToolCatalog(): LoopToolInfo[] {
 export async function runTool(
   name: string,
   args: Record<string, unknown>,
-  meta?: { agentId?: string; workspace?: unknown; toolVersion?: string }
+  meta?: { agentId?: string; workspace?: unknown; toolVersion?: string; folder?: string }
 ): Promise<string> {
   const key = name.trim()
-  const tool = inspectJsTools().tools.find((item) => item.name === key)
+  const folder = (meta?.folder || '').trim()
+  // 帧上带路径就按路径加载：同名工具分属不同来源时，名字不足以定位到具体实现。
+  const tool = folder
+    ? loadJsToolAt(folder)
+    : inspectJsTools().tools.find((item) => item.name === key)
   if (!tool) throw new Error(`未知工具: ${name}`)
+  if (folder && tool.name !== key) {
+    throw new Error(`工具文件 ${folder} 注册的是 ${tool.name}，与调用的 ${key} 不一致`)
+  }
   // 服务端按全局工具库里的定义版本调用；本机实现必须同版本，否则宁可报错也不跑错语义。
   // 旧服务端帧上没有 toolVersion，按兼容处理，不做校验。
   const want = (meta?.toolVersion || '').trim()

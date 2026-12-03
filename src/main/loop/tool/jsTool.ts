@@ -1,6 +1,6 @@
 import { createRequire } from 'module'
-import { readdirSync, statSync } from 'fs'
-import { join } from 'path'
+import { existsSync, readdirSync, realpathSync, statSync } from 'fs'
+import { join, resolve, sep } from 'path'
 import { toolsDir } from '../paths'
 import { sessionRuntimeEnv, withRuntimeEnv } from '../client'
 import { builtinTools } from './builtin'
@@ -127,6 +127,45 @@ export function inspectJsTools(_agentId = ''): JsToolScan {
 
 export function findJsTool(name: string): JsTool | undefined {
   return inspectJsTools().tools.find((tool) => tool.name === name)
+}
+
+/**
+ * 按绝对路径加载一个工具，服务端下发的 tool_call 帧带 folder 时走这里。
+ * 只允许 <数据根>/tools 下的 .js：帧来自控制面，但脚本执行在本机，
+ * 不能凭一个路径参数去 require 磁盘上任意位置的代码。
+ */
+export function loadJsToolAt(file: string): JsTool {
+  const abs = toolFilePath(file)
+  const tool = loadCached(abs)
+  if (!tool) throw new Error(`${fileName(abs)} 缺少有效的 name / description / run`)
+  return tool
+}
+
+/**
+ * 校验并规范化帧上下发的工具路径。做三件事：
+ * 1. 后缀必须是 .js，必须已存在且是普通文件；
+ * 2. 用 realpath 解开软链后再比，避免目录里放一条指向外部的链接绕过检查；
+ * 3. 必须落在 <数据根>/tools 内；Windows 路径按大小写不敏感比较。
+ */
+export function toolFilePath(file: string): string {
+  const raw = typeof file === 'string' ? file.trim() : ''
+  if (!raw) throw new Error('工具路径为空')
+  const abs = resolve(raw)
+  if (!abs.toLowerCase().endsWith('.js')) throw new Error(`工具文件必须是 .js: ${raw}`)
+  if (!existsSync(abs)) throw new Error(`工具文件不存在: ${raw}`)
+  const real = realpathSync(abs)
+  const root = realpathSync(resolve(toolsDir()))
+  if (!isUnder(real, root)) throw new Error(`工具路径不在本机工具目录内: ${raw}`)
+  if (!statSync(real).isFile()) throw new Error(`工具路径不是文件: ${raw}`)
+  return real
+}
+
+function isUnder(file: string, root: string): boolean {
+  const normalize = (value: string): string =>
+    process.platform === 'win32' ? value.toLowerCase() : value
+  const target = normalize(file)
+  const base = normalize(root)
+  return target === base || target.startsWith(base.endsWith(sep) ? base : base + sep)
 }
 
 /**

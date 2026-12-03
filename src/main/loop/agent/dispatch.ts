@@ -28,7 +28,9 @@ export async function dispatch(message: LoopMessage): Promise<LoopMessage> {
             // 后台任务交错执行时不会串到别的目录。
             workspace: message.metadata?.workspace,
             // 服务端按全局工具库里的定义版本调用；版本对不上就报错，不静默跑旧实现。
-            toolVersion: message.metadata?.toolVersion
+            toolVersion: message.metadata?.toolVersion,
+            // 工具库条目带的本机路径：有就按路径加载，空串退回按名字查找。
+            folder: (message.metadata?.folder || '').trim()
           })
         )
       }

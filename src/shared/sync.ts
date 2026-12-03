@@ -17,6 +17,8 @@ export interface ToolSyncInput {
   name: string
   description: string
   protocol: 'websocket'
+  /** 本机工具脚本的绝对路径；服务端执行时原样下发，客户端据此定位文件。 */
+  folder: string
   parameters: ParamSyncInput[]
   clientId: string
 }
@@ -57,6 +59,7 @@ export function toolSyncInput(item: LocalToolItem, clientId: string): ToolSyncIn
     description: item.description,
     protocol: 'websocket',
     clientId,
+    folder: item.path,
     parameters: (item.parameters || []).map((param) => ({
       name: param.name,
       paramType: param.type,

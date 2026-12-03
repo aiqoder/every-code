@@ -98,6 +98,8 @@ await withMainModules({ sync: '/src/shared/sync.ts' }, async ({ sync }) => {
     const param = input.parameters[0]
     assert(param.paramType === 'string', `paramType ${param.paramType}`)
     assert(param.isRequired === true, 'isRequired 丢失')
+    // 工具也要带本机绝对路径：服务端执行时按路径下发，客户端据此定位脚本文件。
+    assert(input.folder === '/tmp/tools/echo.js', `folder ${input.folder}`)
   })
 
   await check('工具跳过错误条目与同名条目', () => {
