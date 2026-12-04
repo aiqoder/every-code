@@ -113,6 +113,14 @@ function onQuickPick(rel: string, line?: number): void {
   void editorRef.value?.openFile(rel, line ? { line } : undefined)
 }
 
+/** Git 面板右键「跳转到原文件」：切到编辑器视图，再在编辑器里打开这个文件。 */
+function onGitOpenFile(rel: string): void {
+  if (!rel) return
+  searching.value = false
+  view.value = 'editor'
+  void nextTick(() => editorRef.value?.openFile(rel))
+}
+
 function hasDirty(): boolean {
   return !!editorRef.value?.hasDirty()
 }
@@ -304,7 +312,12 @@ defineExpose({
               @quick-open="onQuickPick"
             />
           </div>
-          <GitPanel v-if="view === 'git'" :dir="dir" class="min-w-0 flex-1" />
+          <GitPanel
+            v-if="view === 'git'"
+            :dir="dir"
+            class="min-w-0 flex-1"
+            @open-file="onGitOpenFile"
+          />
           <div v-if="view === 'todo'" class="relative min-w-0 flex-1">
             <TodoView ref="todoRef" :dir="dir" @fill="emit('fill-chat', $event)" />
           </div>

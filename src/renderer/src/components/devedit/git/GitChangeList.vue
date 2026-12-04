@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CheckLineIcon from '@/components/icons/CheckLineIcon.vue'
 import ChevronRightLineIcon from '@/components/icons/ChevronRightLineIcon.vue'
+import CodeIcon from '@/components/icons/CodeIcon.vue'
 import EyeIcon from '@/components/icons/EyeIcon.vue'
 import EyeOffIcon from '@/components/icons/EyeOffIcon.vue'
 import MinusIcon from '@/components/icons/MinusIcon.vue'
@@ -16,6 +17,8 @@ import FileIcon from '../FileIcon.vue'
  * 行内动作只在悬停时露出；目录行可折叠，折叠状态按 rel 记录，
  * 列表刷新时只新增新目录、不打断用户已折叠的目录。
  * 只有一个子目录且自身不含文件的目录链会压成 `a.b` 一行，少占纵向空间。
+ *
+ * 右键菜单承载「跳转到原文件」与「忽略」：忽略这类不常用动作不再占悬停行宽。
  */
 const props = defineProps<{
   staged: GitFileStatus[]
@@ -34,6 +37,8 @@ const emit = defineEmits<{
   /** 在变更列表里忽略某个文件（isDir=false）或整个目录（isDir=true）。 */
   hide: [rel: string, isDir: boolean]
   unhide: [entry: string]
+  /** 在代码编辑器里打开这个文件（右键菜单「跳转到原文件」）。 */
+  'open-file': [rel: string]
   'unhide-all': []
   'stage-all': []
   'unstage-all': []
@@ -285,12 +290,70 @@ function unstageRow(row: Row, event: MouseEvent): void {
 }
 
 /** 忽略这个文件 / 整个目录：只是不在变更列表显示，仓库里的忽略规则不动。 */
-function hideRow(row: Row, event: MouseEvent): void {
-  event.stopPropagation()
-  const target = row.file ? row.file.rel : row.rel
-  if (!target) return
-  emit('hide', target, row.dir)
+/**
+ * 右键菜单：挂在窗口坐标系上（fixed），打开时收到窗口的点击 / Esc / 滚动就收起。
+ * 只有一行两三个动作，用不着单独的浮层组件。
+ */
+const menu = ref<{ x: number; y: number; row: Row; canHide: boolean } | null>(null)
+
+function closeMenu(): void {
+  menu.value = null
 }
+
+function onRowContextMenu(row: Row, canHide: boolean, event: MouseEvent): void {
+  event.preventDefault()
+  event.stopPropagation()
+  const width = 208
+  const height = canHide ? 84 : 48
+  menu.value = {
+    x: Math.min(event.clientX, window.innerWidth - width - 8),
+    y: Math.min(event.clientY, window.innerHeight - height - 8),
+    row,
+    canHide
+  }
+}
+
+/** 跳转到原文件：文件行才有意义，目录行不给这个动作。 */
+function menuOpenFile(): void {
+  const current = menu.value
+  if (!current?.row.file) return
+  const rel = current.row.file.rel
+  closeMenu()
+  emit('open-file', rel)
+}
+
+function menuHide(): void {
+  const current = menu.value
+  if (!current?.canHide) return
+  const target = current.row.file ? current.row.file.rel : current.row.rel
+  const isDir = current.row.dir
+  closeMenu()
+  if (target) emit('hide', target, isDir)
+}
+
+function onWindowClick(): void {
+  if (menu.value) closeMenu()
+}
+
+function onWindowKey(event: KeyboardEvent): void {
+  if (menu.value && event.key === 'Escape') {
+    event.stopPropagation()
+    closeMenu()
+  }
+}
+
+onMounted(() => {
+  // 用冒泡阶段：菜单按钮自己先处理点击再关闭，capture 阶段会在按钮收到 click 之前把菜单卸掉。
+  window.addEventListener('click', onWindowClick)
+  window.addEventListener('resize', onWindowClick)
+  window.addEventListener('keydown', onWindowKey, true)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('click', onWindowClick)
+  window.removeEventListener('resize', onWindowClick)
+  window.removeEventListener('keydown', onWindowKey, true)
+})
 
 function hiddenLabel(entry: string): string {
   return entry.replace(/\/+$/, '')
@@ -343,6 +406,7 @@ function hiddenIsDir(entry: string): boolean {
           :style="{ paddingLeft: `${12 + row.depth * 12}px` }"
           :title="row.rel"
           @click="onRowClick(row)"
+          @contextmenu="onRowContextMenu(row, false, $event)"
         >
           <ChevronRightLineIcon
             v-if="row.dir"
@@ -391,6 +455,7 @@ function hiddenIsDir(entry: string): boolean {
           :style="{ paddingLeft: `${12 + row.depth * 12}px` }"
           :title="row.rel"
           @click="onRowClick(row)"
+          @contextmenu="onRowContextMenu(row, false, $event)"
         >
           <ChevronRightLineIcon
             v-if="row.dir"
@@ -441,6 +506,7 @@ function hiddenIsDir(entry: string): boolean {
           :style="{ paddingLeft: `${12 + row.depth * 12}px` }"
           :title="row.rel"
           @click="onRowClick(row)"
+          @contextmenu="onRowContextMenu(row, true, $event)"
         >
           <ChevronRightLineIcon
             v-if="row.dir"
@@ -479,19 +545,6 @@ function hiddenIsDir(entry: string): boolean {
               @click="discardOne(row.file, $event)"
             >
               <UndoIcon width="13" height="13" />
-            </button>
-            <button
-              type="button"
-              class="rounded p-1 text-[var(--ec-fg-muted)] hover:bg-[var(--ec-border)] hover:text-[var(--ec-fg)]"
-              :title="
-                row.dir
-                  ? '在变更列表里忽略这个目录（不写入 .gitignore）'
-                  : '在变更列表里忽略此文件（不写入 .gitignore）'
-              "
-              aria-label="忽略"
-              @click="hideRow(row, $event)"
-            >
-              <EyeOffIcon width="13" height="13" />
             </button>
           </span>
         </li>
@@ -540,5 +593,36 @@ function hiddenIsDir(entry: string): boolean {
         </li>
       </ul>
     </section>
+
+    <!-- 右键菜单：跳转到原文件 / 忽略 -->
+    <div
+      v-if="menu"
+      class="fixed z-[70] w-52 overflow-hidden rounded-xl border border-[var(--ec-border)] bg-[var(--ec-canvas)] p-1 text-[var(--ec-fg)] shadow-2xl"
+      :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
+      @click.stop
+      @contextmenu.prevent.stop
+    >
+      <div class="truncate px-2.5 py-1.5 text-[11px] text-[var(--ec-fg-muted)]">
+        {{ menu.row.file ? menu.row.file.rel : menu.row.rel }}
+      </div>
+      <button
+        v-if="menu.row.file"
+        type="button"
+        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--ec-canvas-inset)]"
+        @click="menuOpenFile"
+      >
+        <CodeIcon width="13" height="13" class="shrink-0 text-[var(--ec-fg-muted)]" />
+        跳转到原文件
+      </button>
+      <button
+        v-if="menu.canHide"
+        type="button"
+        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--ec-canvas-inset)]"
+        @click="menuHide"
+      >
+        <EyeOffIcon width="13" height="13" class="shrink-0 text-[var(--ec-fg-muted)]" />
+        {{ menu.row.dir ? '忽略这个目录' : '忽略此文件' }}
+      </button>
+    </div>
   </div>
 </template>

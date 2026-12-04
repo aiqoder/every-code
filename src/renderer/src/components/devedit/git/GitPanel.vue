@@ -48,6 +48,11 @@ import GitPullDialog from './GitPullDialog.vue'
  */
 const props = defineProps<{ dir: string }>()
 
+const emit = defineEmits<{
+  /** 右键「跳转到原文件」：交给浮窗切到编辑器并打开这个文件。 */
+  'open-file': [rel: string]
+}>()
+
 type Tab = 'changes' | 'history' | 'branches' | 'stash'
 
 const message = useMessage()
@@ -829,6 +834,7 @@ defineExpose({
             @unstage="unstageFiles"
             @discard="discardFiles"
             @hide="hidePath"
+            @open-file="emit('open-file', $event)"
             @unhide="unhidePath"
             @unhide-all="unhideAll"
             @stage-all="stageFiles([...unstaged, ...conflicted])"
