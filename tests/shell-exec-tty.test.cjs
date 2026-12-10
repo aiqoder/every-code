@@ -73,6 +73,21 @@ async function main() {
   assert.equal(color.output, 'red\n', `应剥掉 ANSI，实际：${JSON.stringify(color.output)}`)
   console.log('PASS 输出已剥离 ANSI 控制符')
 
+  // 3.1 颜色开关只对「模型读到的内容」剥，pty 本身必须允许彩色输出：
+  // 后台会话会镜像成前端终端页签，NO_COLOR 一开页签就是一片灰。
+  const colorEnv = JSON.parse(
+    await shellExec(
+      { command: 'printf "%s|%s|%s" "${COLORTERM-unset}" "${NO_COLOR-unset}" "${CLICOLOR-unset}"' },
+      workspace
+    )
+  )
+  assert.equal(
+    colorEnv.output,
+    'truecolor|unset|1',
+    `pty 环境应允许彩色：${JSON.stringify(colorEnv.output)}`
+  )
+  console.log('PASS pty 打开颜色（前端镜像页签有色彩）')
+
   // 4. 退出码透传
   const failed = JSON.parse(await shellExec({ command: 'false' }, workspace))
   assert.equal(failed.exit_code, 1)

@@ -248,9 +248,124 @@ final     = `${agentSlug}_${toolName}`        // 总长 >64 时先缩 toolName�
 
 **已知取舍**：
 
-- 路径只允许 `tools/` 下。将来若恢复「包目录自带的工具」，需要把允许根扩到 `packages/`，并同步调整这条校验。
+- 路径允许 `<数据根>/tools` 与 `<数据根>/packages` 两处：包内工具按包目录里的真实文件执行，不再复制到 `tools/`。
 - 工具改名会留下「旧名 + 旧路径」的服务端条目。**不做同步期清理**，改为在卸载智能体时一并回收：`agentRepository.Delete` 删掉该智能体独占的工具条目（同用户、同 client、`origin=custom`、非只读、且没有别的绑定引用），参数与 HTTP 配置一起级联删除；共享条目（`client_id=''`）、预定义条目和仍被其它智能体绑定的条目一律保留。
 - `chengzi-agent-sdk` 的 `LibraryToolInput.folder` / `LibraryToolView.folder` 已加到 0.1.9。every-code 的 `package.json` 仍写 `^0.1.7`（范围包含 0.1.9），发布后跑一次 `npm install chengzi-agent-sdk@0.1.9` 刷新锁文件即可。
+
+### 4.9 安装入口（已实现）
+
+**入口**：智能体列表页 → 「安装包」。选 `.cpk` / `.agent` / `.zip`，不回到整包运行时。
+
+**流程**（`src/main/loop/local/agentPackage.ts`）：
+
+1. 读 zip（`local/zip.ts`，只支持 store/deflate、不加密、单包 ≤32MB、解压 ≤64MB、≤4000 个文件）；
+2. 找 `manifest.yaml`，允许包根或单层目录包裹；校验 `id`（`^[a-z0-9][a-z0-9._-]{0,63}$`）、名称、版本；
+3. 整包原样写进 `<数据根>/packages/.staging-<pid>-<ts>/`（去掉外层目录，其余文件一个不裁）；
+4. 工具先在暂存区 `require` 一次校验导出，并检查导出名没被别的包或本机工具占用，失败当场拒绝；
+5. `rename` 成 `<数据根>/packages/<id>/<版本>/`；同版本已存在时先挪到 `.bak-<时间>`，失败按备份回滚；
+6. 成功后删掉同 id 的其他版本目录与 `.bak`。
+
+**落盘结构**（包目录是唯一事实来源，没有注册表文件）：
+
+```
+<数据根>/packages/<id>/<版本>/
+├─ manifest.yaml
+├─ prompt.md
+├─ icon.png
+├─ skills/<目录>/SKILL.md
+├─ tools/<文件>.js
+└─ ui/index.html
+```
+
+| 文件 | 用途 |
+| --- | --- |
+| `prompt.md` | 建智能体时写进 `systemPrompt` |
+| `icon.png` | 上传成服务端头像；`manifest.avatar` 只接受 ≤4 字符的短表情 |
+| `ui/index.html` | 包自带配置界面；没有这个文件时 `hasUi=false`，设置弹窗的「用户设置」置灰 |
+
+**读取**（`local/packagePaths.ts`）：`packageVersions(id)` 扫 `<id>/` 下带 `manifest.yaml` 的目录并按版本号排序，`packageDir(id)` 取最高版本；`getAgentPackage` / `listAgentPackages` 每次都从目录读 manifest、技能、工具、`ui/index.html` 是否存在。旧版本装的包、手工拷进来的包都能直接识别。
+
+**注册**（`src/renderer/src/api/packages.ts`）：落盘后依次 `syncTools()` / `syncSkills()`（能力中心会扫包内 `skills/`、`tools/`），按 `(name, clientId)` 取回条目 id，再 `agents.create`（已存在同 id 的智能体则 `agents.update`）并带上 `toolIds` / `skillIds`。任一步失败会把刚落盘的包目录撤掉，不留半套。
+
+**冲突**：
+
+- 别的包导出同名工具 → 拒绝，报占用方；
+- 与本机 `<数据根>/tools` 里的用户工具重名 → 拒绝；
+- 同一个包重复安装 → 覆盖同版本目录、清掉其他版本。
+
+**卸载**：删智能体时，如果 `agentId` 对应到包目录，整目录删掉，同时删 `agent-config/<id>.json`（配置里有用户填的密钥，不清空而是整份删除）；服务端独占工具由 `agentRepository.Delete` 回收。列表页与配置页的删除都走 `removeAgentAndPackage`，两边行为一致。技能的服务端条目目前不自动删，未绑定的会留在技能库。
+
+**不支持的包内内容**：`predefinedTools`（内置工具统一提供）。包级 `env` 不再由宿主提供表单，改为包自己的 `ui/index.html` 写入 `agent-config/<id>.json`。
+
+### 4.10 包自带配置界面（已实现）
+
+旧包的 `ui/index.html` 原样可用：协议没变，落点也回到了包目录里。
+
+**加载通道**：`ecpkg://ui/<包id>/...` → `<数据根>/packages/<包id>/<版本>/ui/...`（多版本时取最高版本）
+- scheme 在 app ready 前注册（`registerPackageUiScheme`），ready 后 `protocol.handle`；
+- 只允许读该包自己的 ui 目录，`..`、空字节、跨包路径一律 404，单文件 ≤4MB；
+- HTML 响应会把桥接脚本注入到 `<head>` 最前面，包自己的脚本执行时 `window.ecpkg` 已就绪；
+- 渲染层 CSP 增加 `frame-src ecpkg:`。
+
+**桥接**（`local/uiSdk.ts`，与旧版逐字一致）：`info / getEnv / setEnv / clearEnv / notify / close / theme / onTheme / onSave`，全部走 `postMessage`，iframe 里没有 Node、没有 preload。
+
+**宿主**：列表页点「配置」直接开 `AgentSettingsDialog.vue`（980px，68vh），两页：
+- 「用户设置」= `PackageConfigPanel.vue`（沙箱 iframe + 主题同步 + 「保存 / 清空本机配置」）；智能体不是安装包来的、或包没带 `ui/index.html` 时，这个页签置灰并提示原因；
+- 「智能体配置」= `AgentConfigView.vue` 的嵌入模式（`embedded`），名称/头像/提示词/工具/连接器/技能绑定全都在，顶部只保留「保存」。
+
+两页都保持挂载，来回切换不会丢填了一半的内容。单独的配置页 `/agents/:id/config` 仍在（直接输 URL 可用），页头保留「包配置」按钮与删除。包内 `ecpkg.close()` 或弹窗关闭按钮都会收起弹窗。
+
+**配置存储**：`<数据根>/agent-config/<包id>.json`
+- 键名 `^[A-Za-z_][A-Za-z0-9_]{0,63}$`，最多 64 项，单值 ≤16KB，总量 ≤128KB；
+- 权限 600，先写临时文件再改名；
+- 首次读取时自动迁移旧的 `<数据根>/env/<id>.json`。
+
+**工具怎么拿到配置**：`runTool` 按脚本路径反查所属安装包（`agentPackageOfTool`），把该包的配置合并进 `ctx.env`，同时 `ctx.packageDir` 指向包目录 `<数据根>/packages/<id>/<版本>`。用户自建工具拿不到任何包配置。执行通道的 `resolveToolForFrame` 也走同一套逻辑，不另写一份。
+
+**执行链路的两个坑（已修）**：
+- 帧上带 `folder` 时必须按路径加载，且 `ctx.packageDir` 要真的透传（此前 `callJsTool` 写死空串）；
+- 服务端 `HasTool` 只应校验**内置客户端工具**：客户端 inventory 只上报 read/write/... 这批名字，包内工具不在清单里，曾经因此永远挂不到模型上。
+
+**差异提醒**：旧版有弹窗（`PackageUiDialog`）和内嵌面板两种形态；现在只保留弹窗，行为与旧版一致——点「保存」由包自己收集字段并 `setEnv`，`ecpkg.close()` 收起弹窗。
+
+### 4.11 包图标存到服务端（已实现）
+
+装包后本机只有包目录里的 `icon.png`，换台电脑就看不到这张图。现在安装时会把图标上传，成为智能体在服务端的头像。
+
+**服务端**
+- `POST /api/agents/:id/avatar`：multipart 的 `file`，PNG/JPEG/WebP/GIF，≤512KB（内容嗅探，不看扩展名）；落盘 `data/avatars/agent-<id>.<ext>`，同时把 `agents.avatar` 改成 `/api/agents/<id>/avatar?v=<时间戳>`，换图能立刻刷掉缓存。
+- `GET /api/agents/:id/avatar`：`http.ServeFile`，鉴权接受 `api_key` 查询参数，可直接当 `<img src>`。
+- 头像换回 emoji 时删除旧文件；智能体被删时连带删除。
+- 一个智能体只保留一张图，换格式会清掉旧扩展名。
+
+**客户端**
+- 安装/升级包成功后读 `icon.png`（IPC `local:package-icon`，返回 data URL），转 Blob 上传；失败只记一条警告，不阻断安装。
+- 配置页头像区：没上传过时显示 emoji 输入框 +「上传图片」；已经是图片时显示「已使用上传的图片」+「更换图片」/「改用表情」。
+- 显示走 `resolveAvatarUrl()`：`avatar` 可能是 emoji，也可能是 `/api/agents/...`；后者补接口前缀与 `api_key`（前缀自带 `/api`，拼接时去重一次）。
+- 渲染层 CSP 的 `img-src` 放开 `http: https: blob:`，否则服务端图片会被拦掉。
+
+### 4.12 取消注册表：包目录即事实来源（已实现，取代 P1 的注册表方案）
+
+P1 当初引入 `agent-assets.json` + 前缀改名 + 摊平复制，目的是解决「归属」和「重名」。实际跑下来代价是：
+
+- 旧包（`packages/<id>/<版本>/`）全部识别不到，设置弹窗的「用户设置」永远置灰；
+- 同一个包的内容存在两处，升级/卸载要维护两份状态；
+- 注册表损坏或被手工改动后，磁盘上有文件也查不到。
+
+现在的规则：
+
+| 事项 | 规则 |
+| --- | --- |
+| 落点 | `<数据根>/packages/<id>/<版本>/`，整包原样，不摊平、不改名 |
+| 归属 | 路径在 `packages/<id>/` 下就属于这个包，反查用 `packageIdOfPath` |
+| 生效版本 | 同 id 下版本号最高的目录；安装成功后只保留这一个 |
+| 列出技能/工具 | 直接扫包内 `skills/*/SKILL.md`、`tools/*.js`；与用户目录同名时用户目录优先 |
+| 删除单条 | 包内条目 `readonly=true`，能力中心隐藏删除按钮；单独调用会报「请卸载或升级该安装包」 |
+| 卸载 | 删 `packages/<id>/` 整目录 + `agent-config/<id>.json`，没有其它簿记 |
+| 配置 | 仍是 `agent-config/<id>.json`，按包 id 存；工具执行时按 `folder` 反查包目录注入 |
+| 工具执行 | 允许根从 `<数据根>/tools` 扩到 `<数据根>/tools` + `<数据根>/packages`，仍做 realpath 与后缀校验 |
+
+`agent-assets.json`、`agent-assets/` 不再读写；历史遗留文件留在磁盘上不影响运行，可手工删除。
 
 ---
 
@@ -268,14 +383,14 @@ final     = `${agentSlug}_${toolName}`        // 总长 >64 时先缩 toolName�
 
 ## 六、验收用例
 
-1. 装一个含 2 技能 1 工具的包 → `skills/coding-helper_a|b`、`tools/coding-helper_echo.js` 存在，`agent-assets.json` 记录 3 条。
+1. 装一个含 2 技能 1 工具的包 → `packages/coding-helper/<版本>/` 下有 `skills/a|b`、`tools/echo.js`，能力中心能看到 3 条只读条目。
 2. 用户自建 `coding-helper_echo.js` 后再装同名包 → 安装被拒，报错点出占用方。
 3. 装第二个包，技能目录名相同 → 两者各自带自己的前缀，互不覆盖，服务端出现两条不同 `name` 的条目。
 4. 更新包，改了技能内容 → 备份到 `.backup`，覆盖，`hash` 更新；删掉一个技能 → 对应目录被删、绑定被摘。
 5. 卸载 → 只清本 agent 的条目，用户自建资产与服务端他人绑定不受影响。
 6. 断网安装 → 本地落盘成功、同步失败可重试，注册表标记 `pending`，不出现半套绑定。
 7. 旧 `packages/` 数据跑一次迁移 → 每个包都变成「一个智能体 + N 个前缀条目」，`prompt.md`、头像、版本号都对上。
-8. `node --experimental-strip-types tests/agent-assets.test.mjs`：名字清洗、截断、冲突判定、注册表增删的纯函数回归。
+8. `node --experimental-strip-types tests/{cpk-install,package-library,package-ui}.test.mjs`：落盘结构、目录扫描、只读条目、配置读写与 ecpkg 路径解析。
 
 ---
 

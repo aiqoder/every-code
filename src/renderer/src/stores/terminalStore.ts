@@ -13,12 +13,15 @@ export const useTerminalStore = defineStore('terminal', () => {
   const sessions = ref<TerminalSessionInfo[]>([])
   const ready = ref(false)
 
-  const count = computed(() => sessions.value.length)
+  /** 还活着的会话：已退出的 AI 镜像页签仍可查看，但不计入「后台运行中」的角标/数量。 */
+  const activeSessions = computed(() => sessions.value.filter((session) => !session.exited))
+
+  const count = computed(() => activeSessions.value.length)
 
   /** 每个目录的会话数，供对话页的终端按钮角标使用。 */
   const countByCwd = computed(() => {
     const map = new Map<string, number>()
-    for (const session of sessions.value) {
+    for (const session of activeSessions.value) {
       map.set(session.cwd, (map.get(session.cwd) || 0) + 1)
     }
     return map
@@ -42,7 +45,7 @@ export const useTerminalStore = defineStore('terminal', () => {
   }
 
   function countIn(cwd?: string): number {
-    if (!cwd) return sessions.value.length
+    if (!cwd) return activeSessions.value.length
     return countByCwd.value.get(cwd) || 0
   }
 
@@ -55,9 +58,11 @@ export const useTerminalStore = defineStore('terminal', () => {
   async function killAll(): Promise<void> {
     const api = window.api?.terminal
     if (!api) return
-    await Promise.all(sessions.value.map((session) => api.kill(session.id).catch(() => undefined)))
+    await Promise.all(
+      activeSessions.value.map((session) => api.kill(session.id).catch(() => undefined))
+    )
     await refresh()
   }
 
-  return { sessions, count, countByCwd, init, refresh, countIn, kill, killAll }
+  return { sessions, activeSessions, count, countByCwd, init, refresh, countIn, kill, killAll }
 })

@@ -10,9 +10,11 @@ import ChevronIcon from '@/components/icons/ChevronIcon.vue'
 import MarkdownBody from './MarkdownBody.vue'
 import ReasoningBlock from './ReasoningBlock.vue'
 import TaskCard from './TaskCard.vue'
+import SubAgentSection from './SubAgentSection.vue'
 import TodoWriterCard from './TodoWriterCard.vue'
 import CopyIcon from '@/components/icons/CopyIcon.vue'
 import EditIcon from '@/components/icons/EditIcon.vue'
+import { stripMentionMarkup } from '../agentMention'
 import {
   refLabel,
   splitMessageSegments,
@@ -59,9 +61,12 @@ const emit = defineEmits<{
   'load-earlier': []
 }>()
 
-/** 用户消息按「文本 / 代码引用 / 技能」切片，发出去之后保持和输入框一样的胶囊形态；围栏代码块只在气泡里回显胶囊，不回显原始代码。 */
+/**
+ * 用户消息按「文本 / 代码引用 / 技能」切片，发出去之后保持和输入框一样的胶囊形态。
+ * 围栏代码块只在气泡里回显胶囊，不回显原始代码；@ 召唤机器标记只给模型看，气泡里去掉。
+ */
 function segments(text: string): MessageSegment[] {
-  return splitMessageSegments(stripFencedCode(text), props.skillNames)
+  return splitMessageSegments(stripFencedCode(stripMentionMarkup(text)), props.skillNames)
 }
 
 const openTools = ref<Record<string, boolean>>({})
@@ -191,7 +196,7 @@ function toggleTool(id: string): void {
 }
 
 /** 这些工具自带卡片（任务计划 / 子代理 / 提问），不并入工具统计 */
-const CARD_TOOL_NAMES = new Set(['todowriter', 'Task', 'AskQuestion'])
+const CARD_TOOL_NAMES = new Set(['todowriter', 'Task', 'AskQuestion', 'invoke_agent'])
 
 const openGroups = ref<Record<string, boolean>>({})
 
@@ -211,6 +216,29 @@ type TimelineRow = { seg: string } & (
   | { type: 'capsule'; key: string; tools: ToolTimelineItem[] }
   | { type: 'copy'; key: string; text: string }
 )
+
+/**
+ * 子智能体的回答已经作为一条消息直接展示在时间轴上，主智能体偶尔还会把同一句话
+ * 再说一遍（例如只回「站得住。」）。这里按归一化文本比对，纯重复的正文不再重复占位。
+ * 只做完全相等的判定，稍有不同的补充说明照常显示。
+ */
+const DUP_STRIP = /[\s，。！？、；：,.!?;:""''（）()【】[\]—…]/g
+function normReply(text: string): string {
+  return text.replace(DUP_STRIP, '')
+}
+
+/** 子智能体已经展示过的回答：只看 invoke_agent 的 toolResult，运行过程不再有实时镜像。 */
+function subReplyText(item: ToolTimelineItem): string {
+  const raw = (item.result || '').trim()
+  if (!raw) return ''
+  try {
+    const value = JSON.parse(raw) as { summary?: unknown }
+    return typeof value.summary === 'string' ? normReply(value.summary) : ''
+  } catch {
+    return normReply(raw)
+  }
+}
+
 
 /**
  * 生成期间只保留最新一个正在执行的工具行，避免刷屏；
@@ -243,10 +271,22 @@ const rows = computed<TimelineRow[]>(() => {
     const seg = `seg-${from}`
     const tools: ToolTimelineItem[] = []
     let latestTool = -1
+    // 本轮被召唤的子智能体已经显示过的回答：主智能体再原样说一遍就不重复占位
+    const subReplies: string[] = []
+    for (let cursor = from; cursor < to; cursor += 1) {
+      const item = items[cursor]
+      if (item?.kind === 'tool' && item.name === 'invoke_agent') {
+        const reply = subReplyText(item)
+        if (reply) subReplies.push(reply)
+      }
+    }
     const texts: string[] = []
     for (let cursor = from; cursor < to; cursor += 1) {
       const item = items[cursor]
-      if (item?.kind === 'assistant' && item.text.trim()) texts.push(item.text.trim())
+      if (item?.kind === 'assistant' && item.text.trim()) {
+        const text = item.text.trim()
+        if (!subReplies.includes(normReply(text))) texts.push(text)
+      }
       if (item?.kind === 'tool' && !CARD_TOOL_NAMES.has(item.name)) {
         tools.push(item)
         latestTool = cursor
@@ -285,6 +325,8 @@ const rows = computed<TimelineRow[]>(() => {
       }
       // 思考块结束后（此刻既没有正文也不在思考）整条助手消息不再占位
       if (item.kind === 'assistant' && !item.text.trim() && !assistantStreaming(cursor)) continue
+      // 子智能体已经展示过同样的回答，不再重复一遍
+      if (item.kind === 'assistant' && subReplies.includes(normReply(item.text.trim()))) continue
       out.push({ type: 'item', seg, key: item.id, item, index: cursor })
     }
     pushCapsule()
@@ -351,7 +393,7 @@ function loadEarlier(): void {
 <template>
   <div class="px-6 py-6">
     <div v-if="items.length === 0" class="mx-auto mt-24 max-w-lg text-center">
-      <p class="text-xs tracking-[0.2em] text-[var(--ec-accent)] ">YiGeChengZi Pro</p>
+      <p class="text-xs tracking-[0.2em] text-[var(--ec-accent)]">YiGeChengZi Pro</p>
       <h2 class="mt-3 text-2xl font-semibold tracking-tight text-[var(--ec-fg)]">
         把任务交给 Every Buddy
       </h2>
@@ -598,6 +640,11 @@ function loadEarlier(): void {
             v-else-if="row.item.kind === 'tool' && row.item.name === 'AskQuestion'"
             :item="row.item"
             @answer="emit('answer', $event)"
+          />
+          <SubAgentSection
+            v-else-if="row.item.kind === 'tool' && row.item.name === 'invoke_agent'"
+            :item="row.item"
+            :data-sub-agent="row.item.id"
           />
           <div v-else-if="row.item.kind === 'tool'">
             <button

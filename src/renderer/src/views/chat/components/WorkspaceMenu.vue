@@ -11,8 +11,6 @@ const props = defineProps<{
   directories?: string[]
   /** 会话中出现过的其他目录 */
   recentWorkspaces: string[]
-  /** 系统默认目录，显示为「默认目录」 */
-  defaultWorkspace?: string
   /** 用户自定义的目录名称，key 为目录路径 */
   workspaceNames?: Record<string, string>
 }>()
@@ -23,51 +21,40 @@ const emit = defineEmits<{
   create: []
 }>()
 
-/** 下拉里两个特殊动作项，避免和真实路径冲突。 */
-const DEFAULT_VALUE = '__ec-default-workspace__'
+/** 下拉里的特殊动作项，避免和真实路径冲突。 */
 const CREATE_VALUE = '__ec-create-workspace__'
 
 function label(path: string): string {
-  return folderLabel(path, props.defaultWorkspace || '', (props.workspaceNames || {})[path] || '')
+  return folderLabel(path, (props.workspaceNames || {})[path] || '')
 }
 
 const options = computed<SelectOption[]>(() => {
-  const fallback = (props.defaultWorkspace || '').trim()
   const current = (props.workspace || '').trim()
   const paths: string[] = []
   const push = (path: string): void => {
-    if (!path || path === fallback || paths.includes(path)) return
+    if (!path || paths.includes(path)) return
     paths.push(path)
   }
-  // 空间下的目录优先列出，其次是会话里出现过但未登记的目录。
+  // 空间下的项目优先列出，其次是会话里出现过但未登记的目录。
   for (const path of props.directories || []) push((path || '').trim())
   push(current)
   for (const path of props.recentWorkspaces) push((path || '').trim())
   return [
-    { label: '默认目录', value: DEFAULT_VALUE, title: fallback },
     ...paths.map((path) => ({ label: label(path), value: path, title: path })),
     {
-      label: '选择其他目录…',
+      label: '选择其他文件夹…',
       value: CREATE_VALUE,
       divided: true
     }
   ]
 })
 
-/** 空目录等同默认目录，下拉里统一显示为「默认目录」。 */
-const selected = computed(() => {
-  const value = (props.workspace || '').trim()
-  const fallback = (props.defaultWorkspace || '').trim()
-  return !value || value === fallback ? DEFAULT_VALUE : value
-})
+/** 没有项目目录时留空，由占位文案提示「新项目」。 */
+const selected = computed(() => (props.workspace || '').trim())
 
 function onSelect(value: string | number): void {
   if (value === CREATE_VALUE) {
     emit('create')
-    return
-  }
-  if (value === DEFAULT_VALUE) {
-    emit('clear')
     return
   }
   emit('change', String(value))
@@ -81,7 +68,7 @@ function onSelect(value: string | number): void {
       size="medium"
       :model-value="selected"
       :options="options"
-      placeholder="工作目录"
+      placeholder="新项目"
       @update:model-value="onSelect"
     />
   </div>

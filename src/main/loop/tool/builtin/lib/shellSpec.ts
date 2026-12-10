@@ -98,12 +98,24 @@ export function resolveShell(): ShellSpec {
   return homedir()
 }
 
-/**
- * 子进程环境变量。
- * @param term 终端类型名；pty 模式和面板都给 xterm-256color
- * @param color 是否允许彩色输出。AI 的 tty 工具关掉，免得 ANSI 塞满上下文
- */
-export function buildShellEnv(term = 'xterm-256color', color = true): Record<string, string> {
+export interface ShellEnvOptions {
+  /** 终端类型名；pty 模式和面板都给 xterm-256color */
+  term?: string
+  /**
+   * 是否允许彩色输出，默认开。
+   * 注意这是「给谁看」的开关，不是「模型读什么」的开关：AI 的 pty 也要开，
+   * 镜像出来的终端页签才有颜色；返回给模型前由 normalizeTtyOutput 统一剥掉 ANSI。
+   */
+  color?: boolean
+  /**
+   * 非交互（AI 跑命令）：有 tty 之后 git log / man 会拉起分页器，等人按 q 才结束。
+   * 没人按键，强制走 cat。
+   */
+  noPager?: boolean
+}
+
+export function buildShellEnv(options: ShellEnvOptions = {}): Record<string, string> {
+  const { term = 'xterm-256color', color = true, noPager = false } = options
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined) env[key] = value
@@ -111,12 +123,21 @@ export function buildShellEnv(term = 'xterm-256color', color = true): Record<str
   env.TERM = term
   if (color) {
     env.COLORTERM = 'truecolor'
+    // 父进程带下来的关闭开关会一路压掉颜色（GUI 启动环境里可能残留），终端页签要看得见。
+    delete env.NO_COLOR
+    if (env.CLICOLOR === '0') delete env.CLICOLOR
+    if (env.CLICOLOR_FORCE === '0') delete env.CLICOLOR_FORCE
+    if (env.FORCE_COLOR === '0') delete env.FORCE_COLOR
+    // macOS 自带 ls 默认不上色（要 -G 或 CLICOLOR）；AI 的登录 shell 不读 .zshrc，
+    // 拿不到用户 alias，这里补一个默认开关，用户自己设过的值不覆盖。
+    if (!env.CLICOLOR && !env.NO_COLOR) env.CLICOLOR = '1'
   } else {
     env.NO_COLOR = '1'
     env.CLICOLOR = '0'
     env.CLICOLOR_FORCE = '0'
-    // 有 tty 之后 git log / man 会去拉起分页器，等用户按 q 才能结束。
-    // AI 跑命令没人按键，这里强制走 cat。
+    env.FORCE_COLOR = '0'
+  }
+  if (noPager) {
     env.PAGER = 'cat'
     env.GIT_PAGER = 'cat'
     env.SYSTEMD_PAGER = 'cat'

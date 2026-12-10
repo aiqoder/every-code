@@ -1,12 +1,30 @@
-import { readdirSync, rmSync, statSync } from 'fs'
+import { existsSync, readdirSync, rmSync, statSync } from 'fs'
 import { join, resolve, sep } from 'path'
 import type { LocalSkillItem } from '../../../shared/local'
 import { skillsDir } from '../paths'
+import { installedPackageIds, packageDir } from './packagePaths'
 import { readSkillMeta } from '../skill/meta'
 
-/** 扫描 <数据根>/skills 下的一级目录；根目录必须有 SKILL.md。 */
+/**
+ * 本机技能：<数据根>/skills 的一级目录 + 安装包内的 skills/。
+ * 包里的条目只读，随包目录一起安装/卸载，不允许单独删。
+ */
 export function listLocalSkills(): LocalSkillItem[] {
-  const root = skillsDir()
+  const items = scanSkillRoot(skillsDir(), '')
+  const seen = new Set(items.map((item) => item.name))
+  for (const id of installedPackageIds()) {
+    const dir = packageDir(id)
+    if (!dir) continue
+    for (const item of scanSkillRoot(join(dir, 'skills'), id)) {
+      if (seen.has(item.name)) continue
+      seen.add(item.name)
+      items.push(item)
+    }
+  }
+  return items
+}
+
+function scanSkillRoot(root: string, packageId: string): LocalSkillItem[] {
   let entries
   try {
     entries = readdirSync(root, { withFileTypes: true })
@@ -35,7 +53,8 @@ export function listLocalSkills(): LocalSkillItem[] {
         fileCount: measured.files,
         size: measured.size,
         modifiedAt: measured.modifiedAt,
-        error: ''
+        error: '',
+        ...(packageId ? { readonly: true, packageId } : {})
       })
     } catch {
       // 没有 SKILL.md 或刚好被删掉，不当成技能目录
@@ -49,6 +68,10 @@ export function removeLocalSkill(id: string): void {
   const name = safeName(id)
   const folder = resolve(join(skillsDir(), name))
   if (!isUnder(folder, resolve(skillsDir()))) throw new Error('技能路径越界')
+  const owner = installedPackageIds().find(
+    (pkgId) => Boolean(packageDir(pkgId)) && existsSync(join(packageDir(pkgId), 'skills', name))
+  )
+  if (owner) throw new Error(`技能「${name}」来自安装包 ${owner}，请卸载或升级该安装包`)
   rmSync(folder, { recursive: true, force: true })
 }
 

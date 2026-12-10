@@ -3,6 +3,9 @@ import { existsSync, readdirSync } from 'fs'
 import { homedir } from 'os'
 import { basename, delimiter, join } from 'path'
 
+/** 内置 agent-browser 目录：由 browser/bin.ts 在启动时写入，避免这里反向依赖 electron。 */
+const AGENT_BROWSER_BIN_DIR_ENV = 'EVERYCODE_AGENT_BROWSER_BIN_DIR'
+
 /**
  * MCP stdio 子进程的 PATH。
  *
@@ -112,7 +115,12 @@ export function systemPath(): Promise<string> {
   if (!cached) {
     cached = (async () => {
       const base = process.env.PATH || ''
-      if (process.platform === 'win32') return existingPath(mergePath([base, ...commonBinDirs()]))
+      // 内置 agent-browser 的目录排在 PATH 最前面：AI shell / MCP 连接器里写
+      // `agent-browser` 时命中应用自带的那份，用户机上装没装、装什么版本都不影响。
+      const bundled = (process.env[AGENT_BROWSER_BIN_DIR_ENV] || '').trim()
+      if (process.platform === 'win32') {
+        return existingPath(mergePath([bundled, base, ...commonBinDirs()]))
+      }
       const shell = (process.env.SHELL || '/bin/zsh').trim() || '/bin/zsh'
       let shellPath = ''
       try {
@@ -121,7 +129,7 @@ export function systemPath(): Promise<string> {
         // 登录 shell 起不来（配置报错、超时）就当没拿到，靠下面的常见目录兜底。
       }
       // 终端 PATH 在前（nvm 切版本后指到的那份优先），再补常见目录和进程自带的。
-      return existingPath(mergePath([shellPath, ...commonBinDirs(), base]))
+      return existingPath(mergePath([bundled, shellPath, ...commonBinDirs(), base]))
     })()
   }
   return cached
@@ -145,5 +153,19 @@ export async function buildStdioEnv(
   const env: Record<string, string> = { ...defaults, ...(configEnv || {}) }
   const userPath = (configEnv?.PATH || '').trim()
   env.PATH = userPath || (await systemPath())
+  // 应用把内嵌浏览器的 CDP 出口放在主进程环境里：agent-browser 的 stdio 连接器
+  // 也继承过去，才会连当前浏览器而不是自己再起一个 Chrome。显式配置优先。
+  // 当前标签的 targetId 会随用户切页变化，不能走环境变量（连接器进程常驻会读到旧值），
+  // 以状态文件 EVERYCODE_BROWSER_CDP_FILE 为准。
+  for (const key of [
+    'AGENT_BROWSER_CDP',
+    'AGENT_BROWSER_SESSION',
+    'AGENT_BROWSER_PIN_TAB',
+    'EVERYCODE_BROWSER_CDP_PORT',
+    'EVERYCODE_BROWSER_CDP_FILE'
+  ]) {
+    const value = process.env[key]
+    if (value && !env[key]) env[key] = value
+  }
   return env
 }

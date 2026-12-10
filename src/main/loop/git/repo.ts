@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { GitError, isGitRepo, runGit } from './runner'
+import { GitError, hasGit, isGitRepo, runGit } from './runner'
 import type { GitIgnoredResult, GitMutationResult, GitRepoInfo } from '../../../shared/git'
 
 /** 读取一行；命令失败返回空串。 */
@@ -44,6 +44,26 @@ export async function initRepo(root: string): Promise<GitMutationResult> {
       error: err instanceof Error ? err.message : String(err)
     }
   }
+}
+
+/**
+ * 确保新项目是一个 Git 仓库。
+ *
+ * 只做尽力而为：本机没装 git 时直接跳过，项目目录照常可用；初始化失败也不影响
+ * 用户继续写代码，只是没有版本历史可用。调用方不需要处理错误。
+ */
+export async function ensureRepo(root: string): Promise<void> {
+  if (!root) return
+  if (!(await hasGit())) return
+  const repoRoot = resolve(root)
+  try {
+    const info = await stat(repoRoot)
+    if (!info.isDirectory()) return
+  } catch {
+    return
+  }
+  if (await isGitRepo(repoRoot)) return
+  await initRepo(repoRoot).catch(() => undefined)
 }
 
 /** 探测仓库信息。目录不在仓库内时返回 `isRepo=false`，不抛错。 */

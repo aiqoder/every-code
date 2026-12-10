@@ -1,7 +1,5 @@
-import { execFile } from 'child_process'
 import { promises as fs, type Dirent } from 'fs'
 import { join, resolve } from 'path'
-import { promisify } from 'util'
 import type {
   EditorContentHit,
   EditorContentSearch,
@@ -21,12 +19,6 @@ import { hasIgnoredSegment, IGNORED_DIRS } from './editorFs'
  * 三份数据各自带 TTL 缓存，首次访问凉启动，之后都是内存命中。
  */
 
-const execFileAsync = promisify(execFile) as unknown as (
-  bin: string,
-  args: string[],
-  options: { cwd: string; maxBuffer: number; timeout: number }
-) => Promise<{ stdout: string; stderr: string }>
-
 const INDEX_TTL = 30_000
 const SYMBOL_TTL = 60_000
 /** 单仓库索引上限：超过就截断，避免超大仓库把内存吃满。 */
@@ -35,6 +27,9 @@ const MAX_HITS = 200
 const MAX_HITS_PER_FILE = 5
 /** 文本/符号索引只读小文件，超过这个体积跳过。 */
 const MAX_INDEX_FILE_BYTES = 512 * 1024
+/** 内容搜索：并发读几个文件、单文件多大以后跳过（生成物/压缩产物不参与）。 */
+const SEARCH_CONCURRENCY = 8
+const MAX_SEARCH_FILE_BYTES = 4 * 1024 * 1024
 const MAX_SYMBOL_FILES = 8_000
 const MAX_SYMBOLS = 120_000
 const MAX_DECL_PER_FILE = 300
@@ -62,23 +57,7 @@ function cacheKey(root: string): string {
   return resolve(root)
 }
 
-/** 给 rg 用的目录排除参数，避免把 node_modules 这类大目录真的走一遍。 */
-function rgGlobs(): string[] {
-  const globs: string[] = []
-  for (const dir of IGNORED_DIRS) globs.push('-g', `!${dir}/**`)
-  return globs
-}
-
-async function listWithRg(root: string): Promise<string[]> {
-  const { stdout } = await execFileAsync('rg', ['--files', '--hidden', ...rgGlobs()], {
-    cwd: root,
-    maxBuffer: 32 * 1024 * 1024,
-    timeout: 8000
-  })
-  return stdout.split('\n').filter(Boolean)
-}
-
-/** rg 不可用时的兜底：按目录广度优先，每批 8 个目录并发。 */
+/** 目录广度优先，每批 8 个目录并发；忽略目录直接跳过，不依赖任何外部命令。 */
 async function listByWalk(root: string): Promise<string[]> {
   const out: string[] = []
   const queue: string[] = ['']
@@ -110,12 +89,7 @@ async function listByWalk(root: string): Promise<string[]> {
 }
 
 async function buildFileIndex(root: string): Promise<FileIndex> {
-  let rels: string[]
-  try {
-    rels = await listWithRg(root)
-  } catch {
-    rels = await listByWalk(root)
-  }
+  const rels = await listByWalk(root)
   const items: EditorFileHit[] = []
   let truncated = false
   for (const raw of rels) {
@@ -170,22 +144,84 @@ export async function searchFiles(
   }
 }
 
-interface RgJsonLine {
-  type: string
-  data?: {
-    path?: { text?: string }
-    line_number?: number
-    submatches?: { start?: number; end?: number }[]
-    lines?: { text?: string }
-  }
-}
-
 function clipLine(text: string): string {
   const line = text.replace(/[\r\n]+$/, '')
   return line.length > 240 ? `${line.slice(0, 240)}…` : line
 }
 
-/** 内容搜索：优先 rg --json，没有 rg 就按文件索引逐个读。 */
+/** 把 0-9A-Za-z 之外的字节原样保留，只折叠 ASCII 大小写；长度不变，字节偏移可直接复用。 */
+function foldAscii(buf: Buffer): Buffer {
+  const out = Buffer.allocUnsafe(buf.length)
+  for (let i = 0; i < buf.length; i += 1) {
+    const byte = buf[i]
+    out[i] = byte >= 65 && byte <= 90 ? byte + 32 : byte
+  }
+  return out
+}
+
+/** 一次扫完文件，把命中偏移换算成行号/列号/整行文本。 */
+function describeHits(
+  buf: Buffer,
+  offsets: number[]
+): { line: number; col: number; text: string }[] {
+  const out: { line: number; col: number; text: string }[] = []
+  let line = 1
+  let lineStart = 0
+  let scan = 0
+  for (const offset of offsets) {
+    for (; scan < offset; scan += 1) {
+      if (buf[scan] === 10) {
+        line += 1
+        lineStart = scan + 1
+      }
+    }
+    let lineEnd = buf.indexOf(10, offset)
+    if (lineEnd < 0) lineEnd = buf.length
+    out.push({
+      line,
+      col: buf.slice(lineStart, offset).toString('utf8').length,
+      text: clipLine(buf.slice(lineStart, lineEnd).toString('utf8'))
+    })
+  }
+  return out
+}
+
+function scanLiteral(
+  buf: Buffer,
+  needle: Buffer,
+  fold: boolean
+): { line: number; col: number; text: string }[] {
+  const hay = fold ? foldAscii(buf) : buf
+  const offsets: number[] = []
+  let from = 0
+  while (offsets.length < MAX_HITS_PER_FILE) {
+    const at = hay.indexOf(needle, from)
+    if (at < 0) break
+    offsets.push(at)
+    from = at + Math.max(1, needle.length)
+  }
+  return describeHits(buf, offsets)
+}
+
+function scanRegex(buf: Buffer, re: RegExp): { line: number; col: number; text: string }[] {
+  const out: { line: number; col: number; text: string }[] = []
+  const lines = buf.toString('utf8').split('\n')
+  for (let i = 0; i < lines.length; i += 1) {
+    if (out.length >= MAX_HITS_PER_FILE) break
+    re.lastIndex = 0
+    const match = re.exec(lines[i])
+    if (!match) continue
+    out.push({ line: i + 1, col: match.index, text: clipLine(lines[i]) })
+  }
+  return out
+}
+
+/**
+ * 内容搜索：纯 Node 遍历，不调用 rg 之类的本机命令。
+ *
+ * 跨平台一致性放在第一位——从桌面启动时几乎没有 PATH，靠外部命令等于随机失效。
+ * 固定字符串走 Buffer.indexOf（比逐行正则快一个量级），只有正则模式才解码成文本。
+ */
 export async function searchContent(
   root: string,
   query: string,
@@ -194,122 +230,68 @@ export async function searchContent(
   const key = cacheKey(root)
   if (!query.trim()) return { ok: true, items: [] }
   try {
-    const items = await contentWithRg(key, query, options)
+    const items = await contentByWalk(key, query, options)
     return { ok: true, items, truncated: items.length >= MAX_HITS }
-  } catch {
-    try {
-      const items = await contentByWalk(key, query, options)
-      return { ok: true, items, truncated: items.length >= MAX_HITS }
-    } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-        items: []
-      }
-    }
-  }
-}
-
-async function contentWithRg(
-  root: string,
-  query: string,
-  options: EditorSearchOptions
-): Promise<EditorContentHit[]> {
-  const args = ['--json', '--max-count', String(MAX_HITS_PER_FILE), '--max-columns', '300']
-  if (options.ignoreCase) args.push('-i')
-  if (!options.regex) args.push('-F')
-  if (options.glob) args.push('-g', options.glob)
-  args.push('--', query, '.')
-  let stdout: string
-  try {
-    stdout = (
-      await execFileAsync('rg', args, {
-        cwd: root,
-        maxBuffer: 16 * 1024 * 1024,
-        timeout: 8000
-      })
-    ).stdout
   } catch (err) {
-    // rg 没有命中时退出码是 1，输出照常要解析；其它错误（ENOENT、超时）才走兜底。
-    const failure = err as { code?: number; stdout?: string }
-    if (failure.code !== 1 || !failure.stdout) throw err
-    stdout = failure.stdout
-  }
-  const items: EditorContentHit[] = []
-  for (const line of stdout.split('\n')) {
-    if (items.length >= MAX_HITS) break
-    if (!line.startsWith('{')) continue
-    let event: RgJsonLine
-    try {
-      event = JSON.parse(line) as RgJsonLine
-    } catch {
-      continue
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      items: []
     }
-    if (event.type !== 'match' || !event.data) continue
-    const rel = (event.data.path?.text || '').replace(/\\/g, '/').replace(/^\.\//, '')
-    const sub = event.data.submatches?.[0]
-    if (!rel || !sub) continue
-    items.push({
-      rel,
-      line: event.data.line_number || 1,
-      col: sub.start || 0,
-      length: Math.max(1, (sub.end || 0) - (sub.start || 0)),
-      text: clipLine(event.data.lines?.text || '')
-    })
   }
-  return items
 }
 
-/** rg 缺失时的兜底：只扫文本类文件，按文件索引顺序，凑够 200 条就停。 */
 async function contentByWalk(
   root: string,
   query: string,
   options: EditorSearchOptions
 ): Promise<EditorContentHit[]> {
   const index = await getFileIndex(root)
-  const re = options.regex
-    ? new RegExp(query, options.ignoreCase ? 'gi' : 'g')
-    : new RegExp(escapeRegExp(query), options.ignoreCase ? 'gi' : 'g')
+  const ignoreCase = options.ignoreCase !== false
+  const literal = !options.regex
+  const needle = Buffer.from(query, 'utf8')
+  // 查询里没有 ASCII 字母时大小写无关没有意义，省掉整份文件的小写副本。
+  const fold = literal && ignoreCase && /[A-Za-z]/.test(query)
+  const foldedNeedle = fold ? foldAscii(needle) : needle
+  const re = literal ? null : new RegExp(query, ignoreCase ? 'gi' : 'g')
   const items: EditorContentHit[] = []
-  const cache = new Set<string>()
-  for (const hit of index.items) {
-    if (items.length >= MAX_HITS) break
-    if (cache.size >= 600) break
-    cache.add(hit.rel)
-    if (looksBinaryExt(hit.rel)) continue
-    const abs = join(root, hit.rel)
-    let text: string
-    try {
-      const stat = await fs.stat(abs)
-      if (!stat.isFile() || stat.size > 2 * 1024 * 1024) continue
-      text = await fs.readFile(abs, 'utf8')
-    } catch {
-      continue
-    }
-    if (text.includes('\u0000')) continue
-    const lines = text.split('\n')
-    let perFile = 0
-    for (let i = 0; i < lines.length; i += 1) {
-      if (perFile >= MAX_HITS_PER_FILE) break
-      re.lastIndex = 0
-      const match = re.exec(lines[i])
-      if (!match) continue
-      items.push({
-        rel: hit.rel,
-        line: i + 1,
-        col: match.index,
-        length: Math.max(1, match[0].length),
-        text: clipLine(lines[i])
-      })
-      perFile += 1
-      if (items.length >= MAX_HITS) break
+  const total = index.items.length
+  let cursor = 0
+
+  const worker = async (): Promise<void> => {
+    while (items.length < MAX_HITS) {
+      const at = cursor
+      cursor += 1
+      if (at >= total) return
+      const rel = index.items[at].rel
+      if (looksBinaryExt(rel)) continue
+      const abs = join(root, rel)
+      let buf: Buffer
+      try {
+        const stat = await fs.stat(abs)
+        if (!stat.isFile() || stat.size > MAX_SEARCH_FILE_BYTES) continue
+        buf = await fs.readFile(abs)
+      } catch {
+        continue
+      }
+      // 前 8KB 里有 NUL 就当二进制，和编辑器的类型嗅探保持一致。
+      if (buf.subarray(0, 8192).includes(0)) continue
+      const hits = literal ? scanLiteral(buf, foldedNeedle, fold) : scanRegex(buf, re as RegExp)
+      for (const hit of hits) {
+        if (items.length >= MAX_HITS) break
+        items.push({
+          rel,
+          line: hit.line,
+          col: hit.col,
+          length: literal ? Math.max(1, query.length) : 1,
+          text: hit.text
+        })
+      }
     }
   }
-  return items
-}
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  await Promise.all(Array.from({ length: SEARCH_CONCURRENCY }, worker))
+  return items
 }
 
 function looksBinaryExt(rel: string): boolean {

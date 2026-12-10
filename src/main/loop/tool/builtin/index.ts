@@ -6,10 +6,12 @@ import { rmTool } from './tools/rm'
 import { findTool } from './tools/find'
 import { grepTool } from './tools/grep'
 import { shellExecTool } from './tools/shell_exec'
+import { shellSessionListTool } from './tools/shell_session_list'
 import { writeStdinTool } from './tools/write_stdin'
 import { bashOutputTool } from './tools/bash_output'
 import { killShellTool } from './tools/kill_shell'
 import { webFetchTool } from './tools/webfetch'
+import { agentBrowserCodemodeTool } from './tools/agent_browser_codemode'
 
 /**
  * 随软件发布的内置工具。直接编译进主进程包，启动即可用：不读磁盘、不 require 外部文件、
@@ -25,10 +27,12 @@ export const builtinTools: BuiltinToolDefinition[] = [
   findTool,
   grepTool,
   shellExecTool,
+  shellSessionListTool,
   writeStdinTool,
   bashOutputTool,
   killShellTool,
-  webFetchTool
+  webFetchTool,
+  agentBrowserCodemodeTool
 ]
 
 export function builtinToolNames(): string[] {

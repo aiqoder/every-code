@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, type Component } from 'vue'
+import { brandKind, brandMark } from '@/components/icons/brand/marks'
 import CheckMarkIcon from '@/components/icons/CheckMarkIcon.vue'
 import ChevronDownIcon from '@/components/icons/ChevronDownIcon.vue'
 import PlusIcon from '@/components/icons/PlusIcon.vue'
@@ -23,6 +24,11 @@ const props = withDefaults(
      * 用于「+ 选智能体」这类入口：默认状态保持极简，点开才选。
      */
     compactEmpty?: boolean
+    /**
+     * 收窄模式：有官方标记时把触发表砍到只剩一个小图标（文字和箭头都藏起来）。
+     * 只影响触发按钮，下拉面板仍显示完整文案。由外层按容器宽度决定是否开启。
+     */
+    condensed?: boolean
   }>(),
   {
     placeholder: '请选择',
@@ -30,7 +36,8 @@ const props = withDefaults(
     size: 'medium',
     variant: 'field',
     clearable: false,
-    compactEmpty: false
+    compactEmpty: false,
+    condensed: false
   }
 )
 
@@ -65,6 +72,20 @@ const showClear = computed(() => props.clearable && selected.value !== null && !
 /** 极简空态：只有「+」，不摆占位文字和箭头。 */
 const iconOnly = computed(() => props.compactEmpty && selected.value === null)
 
+/**
+ * 选中项的官方标记：只认选项显式给出的 brand，在它上面做关键字检测。
+ * 不给 brand 的普通选择器不会凭空冒出厂商图标。
+ */
+const selectedMark = computed(() => {
+  const hit = selected.value
+  if (!hit?.brand) return null
+  return brandMark(brandKind(hit.brand))
+})
+/** 收窄且认得出官方标记：触发表只留那个小图标。 */
+const showCondensedIcon = computed(
+  () => props.condensed && selectedMark.value !== null && selected.value !== null
+)
+
 watch(unavailable, (value) => {
   if (value) open.value = false
 })
@@ -81,6 +102,11 @@ function pick(option: SelectOption): void {
   open.value = false
 }
 
+/** 选项的官方标记：有头像或没显式 brand 时都不显示。 */
+function optionMark(option: SelectOption): Component | null {
+  return option.avatar === undefined && option.brand ? brandMark(brandKind(option.brand)) : null
+}
+
 function onClear(): void {
   open.value = false
   emit('clear')
@@ -92,10 +118,14 @@ function onClear(): void {
     <button
       type="button"
       class="trigger"
-      :class="{ 'has-clear': showClear, 'icon-only': iconOnly }"
+      :class="{ 'has-clear': showClear, 'icon-only': iconOnly || showCondensedIcon }"
       :disabled="unavailable"
-      :title="iconOnly ? placeholder : selected?.title || selected?.label || undefined"
-      :aria-label="iconOnly ? placeholder : undefined"
+      :title="
+        iconOnly || showCondensedIcon
+          ? selected?.title || selected?.label || placeholder
+          : undefined
+      "
+      :aria-label="iconOnly || showCondensedIcon ? selected?.label || placeholder : undefined"
       :aria-expanded="open"
       aria-haspopup="listbox"
       @click="toggle"
@@ -103,12 +133,22 @@ function onClear(): void {
       <template v-if="iconOnly">
         <PlusIcon class="plus" />
       </template>
+      <template v-else-if="showCondensedIcon">
+        <component :is="selectedMark" class="condensed-mark" />
+      </template>
       <template v-else>
         <span class="label" :class="{ placeholder: !selected }">
           <UiAvatar
             v-if="selected && selected.avatar !== undefined"
             :name="selected.label"
             :image="selected.avatar"
+          />
+          <!-- 认得出厂商时先摆官方小图标，再跟文案；头像优先，避免两个标记并排。 -->
+          <component
+            :is="selectedMark"
+            v-else-if="selectedMark"
+            class="trigger-mark"
+            aria-hidden="true"
           />
           <span class="label-text">{{ selected?.label || placeholder }}</span>
         </span>
@@ -143,6 +183,12 @@ function onClear(): void {
             v-if="option.avatar !== undefined"
             :name="option.label"
             :image="option.avatar"
+          />
+          <component
+            :is="optionMark(option)"
+            v-else-if="optionMark(option)"
+            class="opt-mark"
+            aria-hidden="true"
           />
           <span class="opt-label">{{ option.label }}</span>
           <CheckMarkIcon v-if="option.value === modelValue && !option.divided" class="check" />
@@ -275,6 +321,24 @@ function onClear(): void {
 .trigger.icon-only .plus {
   width: 18px;
   height: 18px;
+}
+
+/* 收窄到只剩官方标记：和「+」同尺寸，好落在一行图标按钮里对齐。 */
+.trigger.icon-only .condensed-mark {
+  width: 18px;
+  height: 18px;
+}
+
+.trigger-mark {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.opt-mark {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
 }
 
 .clear {

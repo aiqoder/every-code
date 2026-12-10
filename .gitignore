@@ -18,6 +18,8 @@ dist/
 dist-ssr/
 out/
 release/
+# agent-browser 原生二进制：构建时从 node_modules 按平台裁出，不提交
+build/agent-browser/
 *.tsbuildinfo
 .eslintcache
 

@@ -1,12 +1,30 @@
-import { readdirSync, statSync, unlinkSync } from 'fs'
+import { existsSync, readdirSync, statSync, unlinkSync } from 'fs'
 import { join, resolve, sep } from 'path'
 import type { LocalToolItem } from '../../../shared/local'
 import { toolsDir } from '../paths'
+import { installedPackageIds, packageDir } from './packagePaths'
 import { describeToolFile } from '../tool/jsTool'
 
-/** 扫描 <数据根>/tools 下的 .js 文件；单个文件解析失败不影响其它工具。 */
+/**
+ * 本机工具：<数据根>/tools 的 .js + 安装包内的 tools/。
+ * 包里的条目只读，随包目录一起安装/卸载，不允许单独删。
+ */
 export function listLocalTools(): LocalToolItem[] {
-  const root = toolsDir()
+  const items = scanToolRoot(toolsDir(), '')
+  const seen = new Set(items.map((item) => item.id))
+  for (const id of installedPackageIds()) {
+    const dir = packageDir(id)
+    if (!dir) continue
+    for (const item of scanToolRoot(join(dir, 'tools'), id)) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      items.push(item)
+    }
+  }
+  return items
+}
+
+function scanToolRoot(root: string, packageId: string): LocalToolItem[] {
   let entries
   try {
     entries = readdirSync(root, { withFileTypes: true })
@@ -21,7 +39,12 @@ export function listLocalTools(): LocalToolItem[] {
     if (!entry?.isFile() || !name.endsWith('.js')) continue
     const file = join(root, name)
     const id = name.slice(0, -3)
-    const base = { kind: 'tools' as const, id, path: file }
+    const base = {
+      kind: 'tools' as const,
+      id,
+      path: file,
+      ...(packageId ? { readonly: true, packageId } : {})
+    }
     try {
       const info = statSync(file)
       const def = describeToolFile(file)
@@ -65,6 +88,11 @@ export function removeLocalTool(id: string): void {
   const name = safeName(id)
   const file = resolve(join(toolsDir(), `${name}.js`))
   if (!isUnder(file, resolve(toolsDir()))) throw new Error('工具路径越界')
+  const owner = installedPackageIds().find(
+    (pkgId) =>
+      Boolean(packageDir(pkgId)) && existsSync(join(packageDir(pkgId), 'tools', `${name}.js`))
+  )
+  if (owner) throw new Error(`工具「${name}」来自安装包 ${owner}，请卸载或升级该安装包`)
   try {
     unlinkSync(file)
   } catch (err) {

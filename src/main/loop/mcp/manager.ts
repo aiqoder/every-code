@@ -10,6 +10,7 @@ import { join } from 'path'
 import type { McpCatalogResult, McpServerConfig } from '../../../shared/loop'
 import { mcpDir } from '../paths'
 import { buildStdioEnv } from './env'
+import { resolveAgentBrowserInvocation } from '../../browser/bin'
 
 /**
  * MCP 连接管理。配置由渲染层从服务端拉取后经 IPC 传入；
@@ -60,7 +61,11 @@ function loadMcpAliases(): void {
 
 function saveMcpAliases(): void {
   try {
-    writeFileSync(aliasesFile(), `${JSON.stringify(Object.fromEntries(remoteAliases), null, 2)}\n`, 'utf8')
+    writeFileSync(
+      aliasesFile(),
+      `${JSON.stringify(Object.fromEntries(remoteAliases), null, 2)}\n`,
+      'utf8'
+    )
   } catch {
     // 写不进去也不影响本次运行
   }
@@ -106,9 +111,12 @@ async function connect(config: McpServerConfig): Promise<Entry> {
       if (!config.command) throw new Error('缺少启动命令')
       // PATH 由 buildStdioEnv 按登录终端补齐：SDK 默认环境里带的 GUI PATH 里没有 npx。
       const env = await buildStdioEnv(getDefaultEnvironment(), config.env)
+      // agent-browser 统一走应用内置的那份：服务端连接器里写的全局路径/命令名
+      // 可能指向用户自己装的旧版本，甚至根本没装。
+      const launch = resolveAgentBrowserInvocation(config.command, config.args || [])
       const transport = new StdioClientTransport({
-        command: config.command,
-        args: config.args || [],
+        command: launch.command,
+        args: launch.args,
         env,
         stderr: 'pipe'
       })
@@ -195,6 +203,30 @@ export async function syncMcpServers(
     results.push({ ...entry.catalog, id: config.id })
   }
   return results
+}
+
+/**
+ * 重连所有 agent-browser 连接器。
+ *
+ * 浏览器的「当前标签」变了以后，MCP 进程里记着的还是旧标签（甚至是应用主界面）。
+ * 这里按 slug 重建连接，让新进程在启动时读到刚写好的会话绑定。串行执行，避免
+ * 连续切标签时同时拉起多个进程。
+ */
+let browserReconnectChain: Promise<void> = Promise.resolve()
+
+export function reconnectAgentBrowserConnectors(): Promise<void> {
+  browserReconnectChain = browserReconnectChain
+    .then(async () => {
+      for (const [slug, entry] of [...entries]) {
+        if (!(entry.config.command || '').includes('agent-browser')) continue
+        if (!entry.client) continue
+        await entry.client.close().catch(() => {})
+        entries.delete(slug)
+        entries.set(slug, await connect(entry.config))
+      }
+    })
+    .catch(() => undefined)
+  return browserReconnectChain
 }
 
 /** 执行一次 MCP 工具调用，结果转成模型可读文本。 */

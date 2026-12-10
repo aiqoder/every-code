@@ -2,18 +2,19 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { routeWorkspaceId } from '@/api/workspaces'
+import { readRailScope, writeRailScope } from '@/lib/railScope'
+import AgentIcon from '@/components/icons/AgentIcon.vue'
 import ChatIcon from '@/components/icons/ChatIcon.vue'
-import ClockIcon from '@/components/icons/ClockIcon.vue'
 
 /**
- * 空间内的图标导航：只负责对话和任务的切换，与目录栏并列显示。
- * 返回主窗口、智能体、设置由顶部页签负责。
+ * 全局图标导航：对话 / 能力中心。
+ * 目录与会话在旁边的侧栏里切换；账号和设置固定在侧栏底部。
+ * 任务入口在对话页顶部的页签栏里（紧跟「对话」），不占这里的位置。
+ * SSH 服务器维护不在这里：入口在详情面板的「新建页签」下拉里。
  */
 const props = defineProps<{
-  /** 当前所在页面，用于高亮和避免重复跳转。 */
-  active: 'chat' | 'schedules'
-  /** 是否存在分组；未分组作用域下不提供任务入口。 */
-  hasGroup?: boolean
+  /** 当前所在分区，用于高亮和避免重复跳转；任务页不属于任何一级入口。 */
+  active?: 'chat' | 'agents'
 }>()
 
 const route = useRoute()
@@ -23,27 +24,32 @@ const workspaceId = computed(() => routeWorkspaceId(route.query.workspaceId))
 
 const items = [
   { id: 'chat', label: '对话', icon: ChatIcon },
-  { id: 'schedules', label: '任务', icon: ClockIcon }
+  { id: 'agents', label: '能力中心', icon: AgentIcon }
 ] as const
 
-/** 任务必须归属某个分组；未分组时禁用任务入口。 */
-function disabled(target: 'chat' | 'schedules'): boolean {
-  return target === 'schedules' && !props.hasGroup
+/**
+ * 能力中心不挂在某个分组下，来回切页签时分组会丢。
+ * 进能力中心前把当前作用域记下来，切回来时照着还原。
+ */
+function scopeQuery(): { workspaceId?: string; ungrouped?: string } {
+  if (workspaceId.value) return { workspaceId: String(workspaceId.value) }
+  const saved = readRailScope()
+  return saved ? { workspaceId: String(saved) } : { ungrouped: '1' }
 }
 
-/** 跳转时始终带上当前分组，切页签不丢归属。 */
-function open(target: 'chat' | 'schedules'): void {
-  if (props.active === target || disabled(target)) return
-  const query = workspaceId.value ? { workspaceId: String(workspaceId.value) } : {}
-  void router.push({ name: target, query })
+function open(target: 'chat' | 'agents'): void {
+  if (props.active === target) return
+  if (target === 'agents') {
+    writeRailScope(workspaceId.value ?? null)
+    void router.push({ name: 'agents' })
+    return
+  }
+  void router.push({ name: target, query: scopeQuery() })
 }
 </script>
 
 <template>
-  <nav
-    class="flex w-11 shrink-0 flex-col items-center gap-2 border-r border-[var(--ec-border)] bg-[var(--ec-rail)] py-3"
-    aria-label="导航"
-  >
+  <nav class="flex w-11 shrink-0 flex-col items-center gap-2 py-3" aria-label="导航">
     <button
       v-for="item in items"
       :key="item.id"
@@ -52,11 +58,10 @@ function open(target: 'chat' | 'schedules'): void {
       :class="active === item.id ? 'is-active' : ''"
       :aria-current="active === item.id ? 'page' : undefined"
       :aria-label="item.label"
-      :title="disabled(item.id) ? '未分组目录不支持任务' : item.label"
-      :disabled="disabled(item.id)"
+      :title="item.label"
       @click="open(item.id)"
     >
-      <component :is="item.icon" class="h-[18px] w-[18px] shrink-0" />
+      <component :is="item.icon" class="rail-item__icon h-[18px] w-[18px] shrink-0" />
     </button>
   </nav>
 </template>
@@ -71,6 +76,27 @@ function open(target: 'chat' | 'schedules'): void {
   transition:
     background-color 0.14s ease,
     color 0.14s ease;
+}
+
+/* 区块: 图标栏导航按钮（对话 / 能力中心）· .rail-item
+ * 图标平时给各自色相、选中时用主色，图标栏不再是一排灰块。 */
+.rail-item__icon {
+  transition: color 0.14s ease;
+}
+
+/* 对话：蓝；能力中心：紫。顺序与 items 顺序一致。
+ * :where() 把选择器权重压回 0，下面的悬停 / 选中态才能覆盖色相。 */
+.rail-item:where(:nth-child(1)) .rail-item__icon {
+  color: var(--ec-icon-blue);
+}
+
+.rail-item:where(:nth-child(2)) .rail-item__icon {
+  color: var(--ec-icon-violet);
+}
+
+.rail-item:hover .rail-item__icon,
+.rail-item.is-active .rail-item__icon {
+  color: var(--ec-accent);
 }
 
 .rail-item:hover {

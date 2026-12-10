@@ -2,14 +2,17 @@ import { dialog, ipcMain, type WebContents } from 'electron'
 import { hostname } from 'node:os'
 import {
   clearWorkspace,
+  createProject,
   defaultWorkspace,
   getWorkspace,
   isDirectoryPath,
   listWorkspaceEntries,
+  forgetWorkspace,
   setWorkspace,
   setWorkspaceName
 } from './agent/workspace'
 import { gitRemoteOf } from './agent/git'
+import { ensureRepo } from './git/repo'
 import { startExecution, stopExecution, updateExecutionWorkspace } from './execution'
 import { registerLocalIpc } from './local/ipc'
 import { registerEditorIpc } from './editor'
@@ -32,6 +35,16 @@ export function registerLoop(): void {
   ipcMain.handle('loop:get-workspace', () => getWorkspace())
   ipcMain.handle('loop:default-workspace', () => defaultWorkspace())
   ipcMain.handle('loop:list-workspace-entries', () => listWorkspaceEntries())
+  ipcMain.handle('loop:forget-workspace', (_event, path: string) => forgetWorkspace(path))
+  /**
+   * 聊天时按第一条消息自动建项目。建完顺手 git init，本机没装 git 就跳过，
+   * 不阻塞返回：项目能不能用和有没有版本历史是两件事。
+   */
+  ipcMain.handle('loop:create-project', (_event, title?: unknown) => {
+    const project = createProject(typeof title === 'string' ? title : '')
+    void ensureRepo(project.path)
+    return project
+  })
   ipcMain.handle('loop:set-workspace', (_event, path: string) => {
     const next = setWorkspace(path)
     updateExecutionWorkspace(next)

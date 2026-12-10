@@ -8,7 +8,7 @@ import { ref } from 'vue'
  * 运行状态必须独立存在，才能做到
  * - 切走后该会话仍在后台跑，列表里显示绿色 loading；
  * - 跑完回来看到绿色圆点，点一下消掉；
- * - 从终端/待办胶囊一键跳回刚才跑完的那个会话（按目录记最近一条）。
+ * - 从后台胶囊一键跳回刚才跑完的那个会话（按目录记最近一条）。
  */
 export type RunStatus = 'running' | 'done' | 'failed'
 
@@ -110,7 +110,7 @@ export const useRunStore = defineStore('runs', () => {
     runs.value = next
   }
 
-  /** 某个目录最近跑完的会话，终端/待办胶囊靠它跳回对话。 */
+  /** 某个目录最近跑完的会话，后台胶囊靠它跳回对话。 */
   function lastInDir(dir: string): number | null {
     const key = directoryKey(dir)
     if (!key) return null

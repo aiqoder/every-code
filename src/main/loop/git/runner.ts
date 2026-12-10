@@ -178,3 +178,19 @@ export async function isGitRepo(root: string): Promise<boolean> {
     return false
   }
 }
+
+/** 本机是否装了 git。探测一次后缓存：安装状态不会在进程内反复变化。 */
+let gitAvailable: boolean | null = null
+
+export async function hasGit(): Promise<boolean> {
+  if (gitAvailable !== null) return gitAvailable
+  gitAvailable = await new Promise<boolean>((done) => {
+    execFile(
+      'git',
+      ['--version'],
+      { timeout: 5000, windowsHide: true, maxBuffer: 1024 * 1024 },
+      (err) => done(!err)
+    )
+  })
+  return gitAvailable
+}

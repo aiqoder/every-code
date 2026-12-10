@@ -7,6 +7,8 @@ const props = defineProps<{
   streaming?: boolean
   /** 已渲染且已改写链接的 HTML；传入后不再内部 parse（编辑器预览用）。 */
   renderedHtml?: string
+  /** 单个换行按硬换行渲染。终端输出这类纯文本必须开，否则多行会被合并成一段。 */
+  breaks?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -26,8 +28,8 @@ function paint(): void {
   }
   // 已定稿的正文走缓存：切会话重建时间轴时不必重跑一遍解析和高亮。
   html.value = props.streaming
-    ? renderMarkdown(props.content || '', true)
-    : renderMarkdownCached(props.content || '')
+    ? renderMarkdown(props.content || '', true, Boolean(props.breaks))
+    : renderMarkdownCached(props.content || '', Boolean(props.breaks))
 }
 
 function schedulePaint(): void {
@@ -39,7 +41,7 @@ function schedulePaint(): void {
 }
 
 watch(
-  () => [props.content, props.streaming, props.renderedHtml] as const,
+  () => [props.content, props.streaming, props.renderedHtml, props.breaks] as const,
   () => {
     if (!props.streaming || props.renderedHtml !== undefined) {
       if (paintTimer != null) {

@@ -14,12 +14,10 @@ const props = withDefaults(
     initialPath?: string
     /** 编辑已有目录时带上的名称。 */
     initialName?: string
-    /** create：新建目录；edit：编辑已有目录的名称。 */
+    /** create：新建项目；edit：编辑已有项目的名称。 */
     mode?: 'create' | 'edit'
-    /** 系统默认目录，名称固定显示为「默认目录」。 */
-    defaultWorkspace?: string
   }>(),
-  { initialPath: '', initialName: '', mode: 'create', defaultWorkspace: '' }
+  { initialPath: '', initialName: '', mode: 'create' }
 )
 
 const emit = defineEmits<{
@@ -32,17 +30,14 @@ const path = ref('')
 const name = ref('')
 const saving = ref(false)
 
-const isDefault = computed(
-  () => Boolean(path.value) && path.value === (props.defaultWorkspace || '').trim()
-)
 const editing = computed(() => props.mode === 'edit')
-const title = computed(() => (editing.value ? '编辑目录' : '新建目录'))
+const title = computed(() => (editing.value ? '编辑项目' : '新建项目'))
 const chooseLabel = computed(() => (path.value ? '选择其他文件夹' : '选择文件夹'))
 const canSave = computed(() => Boolean(path.value.trim() && name.value.trim()) && !saving.value)
 
-/** 默认名称取末级文件夹名；系统默认目录固定叫「默认目录」。 */
+/** 默认名称取末级文件夹名。 */
 function defaultName(value: string): string {
-  return folderLabel(value, props.defaultWorkspace || '')
+  return folderLabel(value)
 }
 
 function fill(value: string): void {
@@ -109,7 +104,7 @@ watch(
   >
     <form class="flex flex-col gap-4" @submit.prevent="confirm">
       <div>
-        <span class="text-xs text-[var(--ec-fg-muted)]">文件夹</span>
+        <span class="text-xs text-[var(--ec-fg-muted)]">项目文件夹</span>
         <div
           class="mt-1 flex items-center gap-2 rounded-md border border-[var(--ec-border)] px-3 py-2"
         >
@@ -133,17 +128,8 @@ watch(
       </div>
 
       <label class="block">
-        <span class="text-xs text-[var(--ec-fg-muted)]">目录名称</span>
-        <UiField
-          v-model="name"
-          class="mt-1"
-          :maxlength="40"
-          :disabled="isDefault"
-          placeholder="目录名称"
-        />
-        <span v-if="isDefault" class="mt-1 block text-xs text-[var(--ec-fg-muted)]">
-          系统默认目录固定显示为「默认目录」。
-        </span>
+        <span class="text-xs text-[var(--ec-fg-muted)]">项目名称</span>
+        <UiField v-model="name" class="mt-1" :maxlength="40" placeholder="项目名称" />
       </label>
     </form>
     <template #footer>

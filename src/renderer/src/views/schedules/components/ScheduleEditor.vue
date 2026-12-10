@@ -6,17 +6,12 @@ import UiDialog from '@/components/ui/UiDialog.vue'
 import UiField from '@/components/ui/UiField.vue'
 import UiSelect from '@/components/ui/UiSelect.vue'
 import UiTextarea from '@/components/ui/UiTextarea.vue'
-import WorkspaceDialog from '@/components/WorkspaceDialog.vue'
 import type { SelectOption } from '@/components/ui/types'
 import { DEFAULT_AGENT_LABEL, isLegacyBuiltinKey } from '@shared/builtinAgent'
-import { agentLabel, defaultAgentId, type AgentItem, type ModelItem } from '@/api/catalog'
-import { listConversations } from '@/api/conversations'
-import { listScheduleTasks } from '@/api/schedules'
+import { type AgentItem, type ModelItem } from '@/api/catalog'
 import { useSessionStore } from '@/stores/sessionStore'
 import { prepareDraft, toLocalInput, type ScheduleDraft, type ScheduleRule } from '@shared/schedule'
 import RepeatMenu from './RepeatMenu.vue'
-
-const addDirectory = '__add_directory__'
 
 const props = defineProps<{
   show: boolean
@@ -24,10 +19,6 @@ const props = defineProps<{
   draft: ScheduleDraft | null
   agents: AgentItem[]
   models: ModelItem[]
-  /** 系统默认目录，新建目录弹窗里用来固定名称 */
-  defaultWorkspace?: string
-  /** 当前空间下的目录，优先于从任务/会话里收集的目录 */
-  directories?: string[]
 }>()
 
 const isDaily = computed(() => props.draft?.kind === 'daily')
@@ -40,18 +31,18 @@ const emit = defineEmits<{
 const session = useSessionStore()
 const form = ref<ScheduleDraft | null>(null)
 const errorText = ref('')
-const knownDirs = ref<string[]>([])
-const workspaceDialogOpen = ref(false)
 const intervalAmount = ref(1)
 const intervalText = ref('1')
 const intervalUnit = ref<'minute' | 'hour'>('hour')
 
 // 智能体由管理员在服务端配置，这里只列服务端返回的可见项。
-const agentOptions = computed<SelectOption[]>(() =>
-  props.agents
+const agentOptions = computed<SelectOption[]>(() => [
+  // 留空 = 跟随管理员配置的默认智能体，和聊天里“不选智能体”是同一条路径。
+  { label: DEFAULT_AGENT_LABEL, value: '' },
+  ...props.agents
     .filter((item) => item.agentId)
     .map((item) => ({ label: item.name, value: item.agentId }))
-)
+])
 
 const modelOptions = computed<SelectOption[]>(() => [
   { label: '运行时使用当前模型', value: 0 },
@@ -66,29 +57,15 @@ const intervalUnitOptions: SelectOption[] = [
   { label: '分钟', value: 'minute' }
 ]
 
-const workspaceOptions = computed<SelectOption[]>(() => {
-  // 系统默认目录固定叫「默认目录」，不和其他目录重名。
-  const fallback = (props.defaultWorkspace || '').trim()
-  const paths = knownDirs.value.filter((path) => path && path !== fallback)
-  const current = form.value?.workspace.trim() || ''
-  if (current && current !== fallback && !paths.includes(current)) paths.unshift(current)
-  const bases = paths.map((path) => directoryBase(path))
-  return [
-    { label: '默认目录', value: fallback, title: fallback || '运行时使用当前工作目录' },
-    ...paths.map((path, index) => ({
-      label: bases.filter((base) => base === bases[index]).length > 1 ? path : bases[index],
-      title: path,
-      value: path
-    })),
-    { label: '新增目录', value: addDirectory, divided: paths.length > 0 }
-  ]
-})
-
-/** 空目录等同于默认目录，下拉里统一显示为默认目录。 */
-const workspaceValue = computed(() => form.value?.workspace.trim() || props.defaultWorkspace || '')
+/**
+ * 执行目录：新建任务直接用当前目录（SchedulePanel 打开编辑器时写入），
+ * 编辑旧任务保留它原来的目录。这里只读展示，不再提供选择器。
+ */
+const workspaceText = computed(() => form.value?.workspace.trim() || '')
+const workspaceLabel = computed(() => workspaceText.value || '跟随当前目录（运行时确定）')
 
 const title = computed(() => {
-  const prefix = isDaily.value ? '日常任务' : '定时任务'
+  const prefix = isDaily.value ? '待办任务' : '定时任务'
   return form.value?.id ? `编辑${prefix}` : `新建${prefix}`
 })
 
@@ -97,9 +74,7 @@ function cloneDraft(draft: ScheduleDraft): ScheduleDraft {
 }
 
 const canSave = computed(
-  () =>
-    Boolean(form.value?.name.trim() && form.value.prompt.trim() && form.value.agentId) &&
-    !props.saving
+  () => Boolean(form.value?.name.trim() && form.value.prompt.trim()) && !props.saving
 )
 
 watch(
@@ -107,23 +82,21 @@ watch(
   (open) => {
     if (!open || !props.draft) return
     form.value = cloneDraft(props.draft)
-    // 旧任务里的 coding-agent / eb_agent_ 是已下线的前端内置智能体；
-    // 没有智能体的历史任务也统一补成管理员配置的默认项，否则保存时无法通过校验。
-    if (isLegacyBuiltinKey(form.value.agentId) || !form.value.agentId.trim()) {
-      form.value.agentId = defaultAgentId(props.agents)
-      form.value.agentName = agentLabel(props.agents, form.value.agentId) || DEFAULT_AGENT_LABEL
+    // 旧任务里的 coding-agent / eb_agent_ 是已下线的前端内置智能体，置空交给默认；
+    // 本来就没选智能体的历史任务保持空白，不再硬塞一个默认项。
+    if (isLegacyBuiltinKey(form.value.agentId)) {
+      form.value.agentId = ''
+      form.value.agentName = ''
     }
     readInterval(form.value.rule.intervalMinutes)
     errorText.value = ''
-    void loadDirectories()
   }
 )
 
-// 账号或服务器变了，之前读到的目录和表单都属于上一个身份，直接收起。
+// 账号或服务器变了，表单属于上一个身份，直接收起。
 watch(
   () => [session.apiBase, session.apiKey],
   () => {
-    knownDirs.value = []
     form.value = null
     errorText.value = ''
     if (props.show) emit('update:show', false)
@@ -196,69 +169,15 @@ function onIntervalUnit(value: string | number | null): void {
 function onAgent(value: string | number | null): void {
   if (!form.value || typeof value !== 'string') return
   form.value.agentId = value
-  form.value.agentName =
-    props.agents.find((item) => item.agentId === value)?.name || DEFAULT_AGENT_LABEL
+  form.value.agentName = value
+    ? props.agents.find((item) => item.agentId === value)?.name || ''
+    : ''
 }
 
 function onModel(value: string | number | null): void {
   if (!form.value) return
   const parsed = typeof value === 'number' ? value : Number(value)
   form.value.modelId = Number.isInteger(parsed) && parsed > 0 ? parsed : null
-}
-
-function directoryBase(path: string): string {
-  const parts = path.split(/[/\\]/).filter((part) => part.length > 0)
-  return parts[parts.length - 1] || path
-}
-
-function rememberDirectory(path: string): void {
-  const trimmed = path.trim()
-  if (!trimmed || knownDirs.value.includes(trimmed)) return
-  knownDirs.value = [...knownDirs.value, trimmed]
-}
-
-async function loadDirectories(): Promise<void> {
-  const found: string[] = []
-  const push = (path: string): void => {
-    const trimmed = path.trim()
-    if (trimmed && !found.includes(trimmed)) found.push(trimmed)
-  }
-  // 空间下的目录由空间决定，优先展示；任务/会话里出现过的目录补在后面。
-  for (const path of props.directories || []) push(path)
-  // 只读取当前空间的任务与对话目录，避免把其他空间的执行目录混进来。
-  // 不读本机全局工作目录：它可能是别的空间切换后留下的。
-  // 没有空间归属时宁可不查，避免退化成跨空间的全量列表。
-  const scope = form.value?.workspaceId
-  if (scope) {
-    const state = await listScheduleTasks(scope).catch(() => [])
-    for (const task of state) push(task.workspace || '')
-    if (session.loggedIn) {
-      const list = await listConversations(session.clientId, scope).catch(() => [])
-      for (const item of list) push(item.workspace || '')
-    }
-  }
-  if (form.value?.workspace) push(form.value.workspace)
-  knownDirs.value = found
-}
-
-/** 和目录栏共用同一个新建目录弹窗，这里只取路径，不切换当前目录。 */
-function pickWorkspace(): void {
-  workspaceDialogOpen.value = true
-}
-
-function onDirectoryCreated(entry: { path: string }): void {
-  if (!form.value) return
-  rememberDirectory(entry.path)
-  form.value.workspace = entry.path
-}
-
-function onWorkspace(value: string | number | null): void {
-  if (!form.value || typeof value !== 'string') return
-  if (value === addDirectory) {
-    void pickWorkspace()
-    return
-  }
-  form.value.workspace = value
 }
 
 function submit(): void {
@@ -306,9 +225,9 @@ function submit(): void {
             <div class="min-w-0 flex-1">
               <UiSelect
                 size="small"
-                :model-value="form.agentId || null"
+                :model-value="form.agentId || ''"
                 :options="agentOptions"
-                placeholder="选择智能体"
+                placeholder="默认智能体"
                 @update:model-value="onAgent"
               />
             </div>
@@ -322,16 +241,15 @@ function submit(): void {
               />
             </div>
             <div
-              class="min-w-0 flex-1"
-              :title="form.workspace || '默认目录：运行时使用当前工作目录'"
+              class="flex min-w-0 flex-1 items-center gap-1 text-xs text-[var(--ec-fg-muted)]"
+              :title="workspaceLabel"
             >
-              <UiSelect
-                size="small"
-                :model-value="workspaceValue"
-                :options="workspaceOptions"
-                placeholder="默认目录"
-                @update:model-value="onWorkspace"
-              />
+              <span class="shrink-0">执行目录：</span>
+              <span
+                class="min-w-0 truncate"
+                :class="workspaceText ? 'text-[var(--ec-fg)]' : 'italic'"
+                >{{ workspaceLabel }}</span
+              >
             </div>
           </div>
         </div>
@@ -405,7 +323,7 @@ function submit(): void {
         </p>
       </div>
       <p v-else class="text-xs text-[var(--ec-fg-muted)]">
-        日常任务不会自动执行，只能由创建人手动运行。
+        待办任务不会自动执行，只能由创建人手动运行。
       </p>
 
       <p v-if="errorText" class="text-sm text-[var(--ec-danger)]">{{ errorText }}</p>
@@ -417,9 +335,4 @@ function submit(): void {
       >
     </template>
   </UiDialog>
-  <WorkspaceDialog
-    v-model:show="workspaceDialogOpen"
-    :default-workspace="props.defaultWorkspace || ''"
-    @created="onDirectoryCreated"
-  />
 </template>

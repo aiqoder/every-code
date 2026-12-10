@@ -1,7 +1,7 @@
 export type ScheduleRepeat =
   'interval' | 'once' | 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'yearly'
 
-/** 任务类别：daily 日常任务（只能手动执行），scheduled 定时任务（按计划自动执行）。 */
+/** 任务类别：daily 待办任务（只能手动执行），scheduled 定时任务（按计划自动执行）。 */
 export type TaskKind = 'daily' | 'scheduled'
 
 export type ScheduleRunStatus = 'running' | 'success' | 'failed' | 'waiting'
@@ -43,8 +43,10 @@ export interface ScheduleDraft {
 
 export interface ScheduledTask {
   id: string
-  /** 所属工作空间 ID。旧任务为 0 或缺失，按服务端返回原样保留。 */
+  /** 所属工作空间 ID。0 表示未分组，旧任务也可能是 0 或缺失，按服务端返回原样保留。 */
   workspaceId?: number
+  /** 归属客户端。未分组任务不区分空间，只能靠它把其他电脑的任务挡在外面。 */
+  clientId?: string
   kind: TaskKind
   name: string
   prompt: string
@@ -294,7 +296,7 @@ export function blankDraft(): ScheduleDraft {
 
 /**
  * 把服务端返回的规则补齐成 ScheduleRule。
- * 日常任务的规则字段全空（weekdays/monthDays 为 null），直接用于渲染会崩，这里统一归一。
+ * 待办任务的规则字段全空（weekdays/monthDays 为 null），直接用于渲染会崩，这里统一归一。
  */
 export function normalizeRule(input: unknown): ScheduleRule {
   const raw = asRecord(input)
@@ -338,7 +340,7 @@ export function prepareDraft(input: unknown): ScheduleDraft {
 export function draftError(draft: ScheduleDraft): string {
   if (!draft.name.trim()) return '请填写名称'
   if (!draft.prompt.trim()) return '请填写提示词'
-  if (!draft.agentId.trim()) return '请选择智能体'
+  // 智能体留空是允许的：服务端会按管理员默认智能体执行，不必强制用户先选一个。
   if (draft.kind === 'daily') return ''
   const rule = draft.rule
   if (rule.startDate && rule.endDate && rule.startDate > rule.endDate) {

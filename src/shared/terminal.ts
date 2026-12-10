@@ -25,7 +25,11 @@ export const TerminalChannel = {
   /** 主进程 → 渲染层：输出数据 */
   data: 'terminal:data',
   /** 主进程 → 渲染层：进程退出 */
-  exit: 'terminal:exit'
+  exit: 'terminal:exit',
+  /** 渲染层 → 主进程：上报当前激活的终端会话（AI 工具默认操作它） */
+  active: 'terminal:active',
+  /** 查询当前激活的终端会话（调试/测试用） */
+  getActive: 'terminal:get-active'
 } as const
 
 /**
@@ -61,6 +65,8 @@ export interface TerminalCreateRequest {
   cwd?: string
   cols?: number
   rows?: number
+  /** 传了就开 SSH 远程会话而不是本地 shell */
+  sshProfileId?: string
 }
 
 export interface TerminalSessionInfo {
@@ -74,6 +80,22 @@ export interface TerminalSessionInfo {
   rows: number
   /** 创建时间，页签按它排序 */
   createdAt: number
+  /**
+   * 页签来源。缺省视为用户自己开的终端（user）。
+   * ai：shell_exec 后台会话镜像进来的只读页签。
+   * ssh：SSH 远程会话（本地 shell 与远程会话共用同一套页签/工具）。
+   */
+  origin?: 'user' | 'ai' | 'ssh'
+  /** 本地 shell 还是 SSH 远程；缺省 local */
+  kind?: 'local' | 'ssh'
+  /** ssh 会话的 user@host 标识 */
+  remote?: string
+  /** 只读页签：不接收键盘输入（AI 镜像页签用） */
+  readonly?: boolean
+  /** 用途说明，shell_exec 传的 description，显示在页签 tooltip 上 */
+  description?: string
+  /** 进程已退出：页签会保留到后台清理前，attach 时仍能查看历史输出 */
+  exited?: boolean
 }
 
 export interface TerminalAttachRequest {

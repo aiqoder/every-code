@@ -63,6 +63,12 @@ jobs:
         shell: bash
         run: npm run build
 
+      # 安装包自带 agent-browser：把 npm 包里的原生二进制按平台裁到 build/，
+      # 后面 electron-builder 的 extraResources 从那里取，不再依赖用户机器全局安装。
+      - name: Prepare bundled agent-browser
+        shell: bash
+        run: npm run prepare:browser
+
       # 各平台目标都往同一个 dist 写，打之前先清空，免得旧产物跟着 upload 到 artifact。
       - name: Clean output directory
         shell: bash
@@ -73,7 +79,7 @@ jobs:
         shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: npx electron-builder --mac --x64 --arm64 --publish never
+        run: npx electron-builder --mac --arm64 --publish never
 
       - name: Package Windows
         if: matrix.os == 'windows-latest'
@@ -93,8 +99,6 @@ jobs:
           path: |
             dist/*.exe
             dist/*.dmg
-            dist/*.zip
-            dist/*.AppImage
             dist/*.deb
             dist/*.blockmap
             dist/latest*.yml
@@ -121,8 +125,6 @@ jobs:
           files: |
             artifacts/*.exe
             artifacts/*.dmg
-            artifacts/*.zip
-            artifacts/*.AppImage
             artifacts/*.deb
             artifacts/*.blockmap
             artifacts/latest*.yml

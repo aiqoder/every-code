@@ -1,28 +1,90 @@
 import DOMPurify from 'dompurify'
 import hljs from 'highlight.js/lib/common'
-import { Marked } from 'marked'
+import { Marked, type MarkedExtension } from 'marked'
 import { markedHighlight } from 'marked-highlight'
 import { COPY_ICON_SVG } from '@/components/icons/markup'
 
 const STREAM_FENCE = '```'
 const HIGHLIGHT_MAX_CHARS = 8000
 
-const marked = new Marked(
-  markedHighlight({
-    emptyLangClass: 'hljs',
-    langPrefix: 'hljs language-',
-    highlight(code, lang) {
-      if (code.length > HIGHLIGHT_MAX_CHARS) return escapeHtml(code)
-      const language = lang && hljs.getLanguage(lang) ? lang : 'plaintext'
-      try {
-        return hljs.highlight(code, { language }).value
-      } catch {
-        return escapeHtml(code)
+function createMarked(breaks: boolean): Marked {
+  const instance = new Marked(
+    markedHighlight({
+      emptyLangClass: 'hljs',
+      langPrefix: 'hljs language-',
+      highlight(code, lang) {
+        if (code.length > HIGHLIGHT_MAX_CHARS) return escapeHtml(code)
+        const language = lang && hljs.getLanguage(lang) ? lang : 'plaintext'
+        try {
+          return hljs.highlight(code, { language }).value
+        } catch {
+          return escapeHtml(code)
+        }
+      }
+    }),
+    { gfm: true, breaks }
+  )
+  instance.use(autolinkExtension())
+  return instance
+}
+
+/**
+ * 自动链接的终止符：空白、<，以及中文标点。
+ *
+ * marked 自带的 GFM 自动链接只认空白和 ASCII 标点，「已打开 https://a.com/。」这种句子会把
+ * 「。」甚至后面的整句中文一起吞进 href。中文正文里 URL 后面通常不加空格，所以这里显式截断。
+ */
+const URL_STOP = '\\s<，。；：！？、【】《》「」『』“”‘’（）'
+const URL_START_RE = new RegExp(`^https?:\\/\\/[^${URL_STOP}]*`, 'i')
+/** 结尾这些标点属于句子，不属于网址。 */
+const URL_TRAILING_RE = /[.,;:!?。，、；：！？…·”’）】》」』\]]$/
+
+function trimUrlTail(raw: string): string {
+  let url = raw
+  while (url) {
+    const last = url[url.length - 1]
+    if (URL_TRAILING_RE.test(last)) {
+      url = url.slice(0, -1)
+      continue
+    }
+    // 只有落单的右括号才剥掉：wiki 那种 /Foo_(bar) 里的括号是网址的一部分
+    if (last === ')') {
+      const open = (url.match(/\(/g) || []).length
+      const close = (url.match(/\)/g) || []).length
+      if (close <= open) break
+      url = url.slice(0, -1)
+      continue
+    }
+    break
+  }
+  return url
+}
+
+function autolinkExtension(): MarkedExtension {
+  // 覆盖内置 url tokenizer，不再另起扩展：MarkedExtension 没有 name/level 字段。
+  return {
+    tokenizer: {
+      url(src: string) {
+        const match = URL_START_RE.exec(src)
+        if (!match) return
+        const url = trimUrlTail(match[0])
+        if (!url || url.length <= 'https://'.length) return
+        return {
+          type: 'link',
+          raw: url,
+          href: url,
+          title: null,
+          text: url,
+          tokens: [{ type: 'text', raw: url, text: url }]
+        }
       }
     }
-  }),
-  { gfm: true, breaks: false }
-)
+  }
+}
+
+const marked = createMarked(false)
+/** 子代理的原始终端输出：单个换行就代表换行，不能按 Markdown 的软换行合并成一段。 */
+const markedBreaks = createMarked(true)
 
 let linkHookReady = false
 
@@ -73,7 +135,7 @@ function wrapTables(html: string): string {
     .replace(/<\/table>/g, '</table></div>')
 }
 
-export function renderMarkdown(src: string, streaming = false): string {
+export function renderMarkdown(src: string, streaming = false, breaks = false): string {
   ensureLinkHook()
   const raw = src || ''
   try {
@@ -84,7 +146,8 @@ export function renderMarkdown(src: string, streaming = false): string {
       )
     }
     const source = streaming ? closeOpenFence(raw) : raw
-    const parsed = marked.parse(source, { async: false }) as string
+    const parser = breaks ? markedBreaks : marked
+    const parsed = parser.parse(source, { async: false }) as string
     return DOMPurify.sanitize(wrapTables(wrapCodeBlocks(parsed)), SANITIZE)
   } catch {
     return DOMPurify.sanitize(
@@ -103,18 +166,19 @@ const CACHE_MAX_ENTRIES = 120
 const CACHE_MAX_CHARS = 40000
 const htmlCache = new Map<string, string>()
 
-export function renderMarkdownCached(src: string): string {
+export function renderMarkdownCached(src: string, breaks = false): string {
   const raw = src || ''
-  if (!raw || raw.length > CACHE_MAX_CHARS) return renderMarkdown(raw, false)
-  const hit = htmlCache.get(raw)
+  if (!raw || raw.length > CACHE_MAX_CHARS) return renderMarkdown(raw, false, breaks)
+  const key = breaks ? `b\u0000${raw}` : raw
+  const hit = htmlCache.get(key)
   if (hit !== undefined) {
     // 命中后挪到队尾：简单 LRU，常用的历史消息不容易被挤掉
-    htmlCache.delete(raw)
-    htmlCache.set(raw, hit)
+    htmlCache.delete(key)
+    htmlCache.set(key, hit)
     return hit
   }
-  const html = renderMarkdown(raw, false)
-  htmlCache.set(raw, html)
+  const html = renderMarkdown(raw, false, breaks)
+  htmlCache.set(key, html)
   if (htmlCache.size > CACHE_MAX_ENTRIES) {
     const oldest = htmlCache.keys().next().value
     if (oldest !== undefined) htmlCache.delete(oldest)

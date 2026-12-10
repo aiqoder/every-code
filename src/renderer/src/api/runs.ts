@@ -1,5 +1,6 @@
 import { sdkCall, sdkClient } from '@/lib/sdk'
 import type { ChatBody, ChatEvent, RunBoard, RunFrame } from 'chengzi-agent-sdk/browser'
+import { waitForRunEnd } from './runStream'
 
 export type { RunFrame }
 
@@ -69,56 +70,8 @@ export async function runChatOnce(
     void stopRun(conversationId).catch(() => undefined)
   }
   signal.addEventListener('abort', stopOnAbort, { once: true })
-  let cursorRun = ''
-  let cursorSeq = 0
-  let sawRun = false
-  let finished = false
-  let stopped = false
-  let done = false
   try {
-    let delay = 1000
-    while (!done) {
-      if (signal.aborted) throw new DOMException('已停止', 'AbortError')
-      const attempt = new AbortController()
-      const abortAttempt = (): void => attempt.abort()
-      signal.addEventListener('abort', abortAttempt, { once: true })
-      try {
-        await subscribeRunEvents(conversationId, {
-          after: cursorRun ? `${cursorRun}:${cursorSeq}` : undefined,
-          signal: attempt.signal,
-          onFrame: (frame) => {
-            if (frame.type === 'idle') {
-              // 本轮结束后服务端才推 idle，此时消息已落库，可以安全结算。
-              if (sawRun && finished) done = true
-              return
-            }
-            const rid = frame.runId || ''
-            if (!rid) return
-            if (rid === cursorRun && (frame.seq ?? 0) <= cursorSeq) return
-            cursorRun = rid
-            cursorSeq = frame.seq ?? 0
-            if (rid !== runId) return
-            sawRun = true
-            if (frame.type === 'run_stopped') {
-              stopped = true
-              finished = true
-              return
-            }
-            if (frame.type === 'run_finished') finished = true
-            onEvent(frame)
-          }
-        })
-        delay = 1000
-      } catch {
-        // 连接失败/中断：退避后带游标重连
-      }
-      signal.removeEventListener('abort', abortAttempt)
-      if (!done && !signal.aborted) {
-        await new Promise((resolve) => setTimeout(resolve, delay))
-        delay = Math.min(delay * 2, 15000)
-      }
-    }
-    if (stopped || signal.aborted) throw new DOMException('已停止', 'AbortError')
+    await waitForRunEnd(runId, (opts) => subscribeRunEvents(conversationId, opts), signal, onEvent)
   } finally {
     signal.removeEventListener('abort', stopOnAbort)
   }

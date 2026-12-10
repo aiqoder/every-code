@@ -136,7 +136,8 @@ export async function importLegacyTasks(
   options: LegacyImportOptions
 ): Promise<LegacyImportResult | null> {
   const session = useSessionStore()
-  if (!session.loggedIn || !Number.isInteger(options.workspaceId) || options.workspaceId <= 0) {
+  // 0 是未分组作用域，旧任务本来就归属未分配，同样允许导入。
+  if (!session.loggedIn || !Number.isInteger(options.workspaceId) || options.workspaceId < 0) {
     return null
   }
   if (typeof window === 'undefined') return null

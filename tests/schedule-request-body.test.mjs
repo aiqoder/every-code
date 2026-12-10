@@ -23,7 +23,7 @@ const fixture = JSON.parse(
 )
 
 let failed = 0
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+
 function check(name, ok, detail = '') {
   if (!ok) failed += 1
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail && !ok ? `  — ${detail}` : ''}`)
@@ -74,7 +74,7 @@ check(
 )
 
 // fixture 断言：请求体字段「省略」和「显式空串」必须可区分。
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+
 function summarize(body) {
   return {
     hasNextRunAt: Object.prototype.hasOwnProperty.call(body, 'nextRunAt'),

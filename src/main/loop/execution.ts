@@ -1,5 +1,4 @@
 import { hostname } from 'node:os'
-import { resolve } from 'node:path'
 import { BrowserWindow } from 'electron'
 import {
   ChengziAgentClient,
@@ -9,13 +8,14 @@ import {
   type ToolDefinition
 } from 'chengzi-agent-sdk'
 import type { LoopExecutionStatus } from '../../shared/loop'
+import { MAX_TOOL_CALL_TIMEOUT_MS } from '../../shared/loop'
 import { readSession } from '../session'
 import { getWorkspace } from './agent/workspace'
 import { systemInfo } from './inventory'
 import { callMcpTool } from './mcp/manager'
 import { ensureClientId, redactOutbound, sessionRuntimeEnv } from './client'
 import { ensureLocalMcp } from './local/mcp'
-import { callJsTool, inspectJsTools } from './tool/jsTool'
+import { resolveToolForFrame } from './tool'
 
 /**
  * 本机执行通道。WebSocket、心跳、重连、帧分发都由 SDK 的 ExecutionAgent 负责，
@@ -75,7 +75,9 @@ async function start(legacyClientId: string): Promise<LoopExecutionStatus> {
     redactResult: redactOutbound,
     skillEnv: () => sessionRuntimeEnv(),
     skillTimeoutMs: 120_000,
-    toolCallTimeoutMs: 150_000,
+    // SDK 对每次本地工具调用只认这一个全局上限（ToolDefinition 没有 timeoutMs），
+    // 所以它必须高于最长的工具 shell_exec（前台 600 秒）；其余工具由 callJsTool 自己收口。
+    toolCallTimeoutMs: MAX_TOOL_CALL_TIMEOUT_MS,
     syncMcpOnStart: false,
     logger: executionLogger()
   })
@@ -111,28 +113,8 @@ export function updateExecutionWorkspace(workspace: string): void {
  * 按调用方智能体解析工具：内置工具、能力中心工具与各包自带的 .js 工具都在这里，
  * 所以不需要预先把每个智能体的工具注册进 SDK 的静态注册表。
  */
-function resolveLocalTool(name: string, _meta: CallMetadata): ToolDefinition | undefined {
-  const tool = inspectJsTools().tools.find((item) => item.name === name)
-  if (!tool) return undefined
-  return {
-    name: tool.name,
-    version: tool.toolVersion,
-    description: tool.description,
-    parameters: tool.parameters,
-    run: (args, ctx) =>
-      callJsTool(tool, args, {
-        workspace: workspaceOf(ctx.workspace),
-        env: {},
-        agentId: String(ctx.agentId || '').trim(),
-        packageDir: ''
-      })
-  }
-}
-
-/** 帧上的目录只作用于这一次调用；没带时退回全局工作目录。 */
-function workspaceOf(fromFrame: string | undefined): string {
-  const picked = String(fromFrame || '').trim()
-  return picked ? resolve(picked) : getWorkspace()
+function resolveLocalTool(name: string, meta: CallMetadata): ToolDefinition | undefined {
+  return resolveToolForFrame(name, meta)
 }
 
 function broadcast(status: ExecutionStatus): void {

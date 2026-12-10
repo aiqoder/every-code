@@ -5,8 +5,10 @@ import CodeIcon from '@/components/icons/CodeIcon.vue'
 import FolderArrowRightIcon from '@/components/icons/FolderArrowRightIcon.vue'
 import FolderLineIcon from '@/components/icons/FolderLineIcon.vue'
 import PlusLineIcon from '@/components/icons/PlusLineIcon.vue'
+import PanelRightIcon from '@/components/icons/PanelRightIcon.vue'
 import RefreshCwIcon from '@/components/icons/RefreshCwIcon.vue'
 import SaveIcon from '@/components/icons/SaveIcon.vue'
+import SearchLineIcon from '@/components/icons/SearchLineIcon.vue'
 import XLineIcon from '@/components/icons/XLineIcon.vue'
 import { EditorView, basicSetup } from 'codemirror'
 import { Compartment, EditorState, Prec, type Extension } from '@codemirror/state'
@@ -44,13 +46,20 @@ import FileIcon from './FileIcon.vue'
  * 文件访问统一经 lib/fileService：文本读写走 IPC，预览字节走 ecfile:// 协议。
  * 选中文本后，选区上方浮出「添加到对话」，按 `相对路径:起止行` 送出。
  */
-const props = defineProps<{
-  dir: string
-  /** 顶栏搜索条是否展开（输入框在 DevOverlay 里，结果面板在这里） */
-  searchOpen: boolean
-  searchQuery: string
-  searchMode: 'file' | 'content'
-}>()
+const props = withDefaults(
+  defineProps<{
+    dir: string
+    /** 顶栏搜索条是否展开（输入框在 DevOverlay 里，结果面板在这里） */
+    searchOpen: boolean
+    searchQuery: string
+    searchMode: 'file' | 'content'
+    /** 文件树放左边还是右边；详情面板里用 right，贴着整个面板的右缘 */
+    treeSide?: 'left' | 'right'
+    /** 是否显示文件树；窄面板可以先藏起来，用面包屑上的按钮再展开 */
+    showTree?: boolean
+  }>(),
+  { treeSide: 'left', showTree: true }
+)
 
 const emit = defineEmits<{
   /** 选中的代码段，交给 ChatView 合并进输入框 */
@@ -96,6 +105,7 @@ const treeMenu = ref<{ x: number; y: number; entry: EditorDirEntry } | null>(nul
 
 const rootEl = ref<HTMLDivElement | null>(null)
 const treeEl = ref<HTMLDivElement | null>(null)
+const tabStripEl = ref<HTMLDivElement | null>(null)
 const editorEl = ref<HTMLDivElement | null>(null)
 let view: EditorView | null = null
 let switching = false
@@ -142,6 +152,34 @@ const flatRows = computed<Row[]>(() => {
   walk(rootEntries.value, 0)
   return rows
 })
+
+/** 文件树搜索框就在树顶：点一下交给外层弹搜索面板（⌘P 文件 / ⌘⇧F 内容）。 */
+const treeVisible = ref(props.showTree)
+watch(
+  () => props.showTree,
+  (value) => {
+    treeVisible.value = value
+  }
+)
+
+/** 面包屑：当前文件按目录拆段；没有文件时显示工作区名。 */
+const activeSegments = computed(() => {
+  const rel = activeTab.value?.rel || ''
+  if (!rel) return [] as string[]
+  return rel.split('/').filter(Boolean)
+})
+
+/** 「在文件夹中打开」：有当前文件就定位它，没有就打开整个工作目录。 */
+async function openActiveInFolder(): Promise<void> {
+  if (!props.dir) return
+  const result = await window.api.editor.openInFolder(props.dir, activeRel.value)
+  if (!result.ok) message.error(result.error || '打开文件夹失败')
+}
+
+/** 收起/展开文件树。窄面板不再自动把详情面板拉宽，宽度完全由用户自己拖。 */
+function toggleTree(): void {
+  treeVisible.value = !treeVisible.value
+}
 
 /**
  * git 不认的路径（相对工作目录）：被 .gitignore 命中的目录/文件。
@@ -253,7 +291,7 @@ async function refreshGitStatus(): Promise<void> {
 
 let statusTimer: ReturnType<typeof setInterval> | null = null
 
-/** 编辑器面板是否真的在屏幕上（浮窗切到 Git / 待办时 v-show 会藏起来）。 */
+/** 编辑器面板是否真的在屏幕上（浮窗切到 Git 时 v-show 会藏起来）。 */
 function isVisible(): boolean {
   return !!rootEl.value && rootEl.value.offsetParent !== null
 }
@@ -1012,6 +1050,14 @@ watch(
   }
 )
 
+// 打开新文件后把激活的标签滚进可视区（标签多了以后很容易藏到「保存」后面）
+watch(activeRel, () => {
+  void nextTick(() => {
+    const el = tabStripEl.value?.querySelector<HTMLElement>('[data-active="true"]')
+    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  })
+})
+
 watch(activeRel, (rel) => {
   if (restoring) return
   if (rel) void revealTreeFile(rel)
@@ -1080,18 +1126,37 @@ defineExpose({
   <div ref="rootEl" class="absolute inset-0 flex">
     <!-- 文件树 -->
     <aside
-      class="flex w-60 shrink-0 flex-col border-r border-[var(--ec-border)] bg-[var(--ec-canvas)]"
+      v-if="treeVisible"
+      class="flex w-60 shrink-0 flex-col bg-[var(--ec-canvas)]"
+      :class="
+        treeSide === 'right'
+          ? 'order-2 border-l border-[var(--ec-border)]'
+          : 'border-r border-[var(--ec-border)]'
+      "
     >
+      <!-- 搜索框在树顶，点开即弹搜索面板；右侧是「在文件夹中打开」「刷新文件树」 -->
       <div class="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--ec-border)] px-2">
-        <span
-          class="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--ec-fg-muted)]"
-          :title="dir"
-        >
-          {{ dir ? dir.split('/').pop() : '未选择目录' }}
-        </span>
         <button
           type="button"
-          class="rounded p-1 text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
+          class="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-[var(--ec-border)] bg-[var(--ec-canvas-subtle)] px-2 text-[11px] text-[var(--ec-fg-muted)] hover:border-[color-mix(in_srgb,var(--ec-accent)_45%,var(--ec-border))] hover:text-[var(--ec-fg)]"
+          title="搜索文件或内容（⌘/Ctrl+P 文件，⌘/Ctrl+⇧+F 内容）"
+          @click="emit('search', 'file')"
+        >
+          <SearchLineIcon width="12" height="12" class="shrink-0" />
+          <span class="min-w-0 flex-1 truncate text-left">搜索</span>
+        </button>
+        <button
+          type="button"
+          class="shrink-0 rounded p-1 text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)] disabled:opacity-40"
+          :title="activeRel ? '在文件夹中打开当前文件' : '在文件夹中打开工作目录'"
+          :disabled="!dir"
+          @click="openActiveInFolder"
+        >
+          <FolderArrowRightIcon width="13" height="13" />
+        </button>
+        <button
+          type="button"
+          class="shrink-0 rounded p-1 text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
           title="刷新文件树"
           @click="refreshTree"
         >
@@ -1131,10 +1196,10 @@ defineExpose({
         </button>
       </div>
       <p
-        class="shrink-0 border-t border-[var(--ec-border)] px-2 py-2 text-[10px] leading-relaxed text-[var(--ec-fg-muted)]"
+        class="shrink-0 truncate border-t border-[var(--ec-border)] px-2 py-1.5 text-[10px] text-[var(--ec-fg-muted)]"
+        :title="dir"
       >
-        ⌘/Ctrl+P 搜文件<br />
-        ⌘/Ctrl+⇧+F 搜内容
+        {{ dir || '未选择目录' }}
       </p>
     </aside>
 
@@ -1177,10 +1242,66 @@ defineExpose({
 
     <!-- 编辑区 -->
     <div class="relative flex min-w-0 flex-1 flex-col">
+      <!-- 面包屑：当前文件路径 + 文件树开关 -->
       <div
+        class="flex h-8 shrink-0 items-center gap-0.5 overflow-hidden border-b border-[var(--ec-border)] bg-[var(--ec-canvas-subtle)] px-2 text-[11px] text-[var(--ec-fg-muted)]"
+      >
+        <template v-if="activeSegments.length">
+          <template v-for="(segment, index) in activeSegments" :key="`${segment}-${index}`">
+            <ChevronRightLineIcon
+              v-if="index > 0"
+              width="10"
+              height="10"
+              class="shrink-0 opacity-60"
+            />
+            <span class="max-w-40 truncate" :title="activeTab?.rel">{{ segment }}</span>
+          </template>
+        </template>
+        <span v-else class="truncate">{{
+          dir ? dir.split('/').filter(Boolean).pop() : '工作区'
+        }}</span>
+        <div class="ml-auto flex shrink-0 items-center gap-1">
+          <button
+            v-if="activeTab?.status === 'ok' && activeTab.kind === 'markdown'"
+            type="button"
+            class="rounded px-1.5 py-0.5 text-[11px] text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
+            title="切换预览/编辑"
+            @click="activeTab.view = activeTab.view === 'preview' ? 'edit' : 'preview'"
+          >
+            {{ activeTab.view === 'preview' ? '源码' : '预览' }}
+          </button>
+          <button
+            v-if="canEditText"
+            type="button"
+            class="flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-[11px]"
+            :class="
+              activeTab?.dirty
+                ? 'bg-[var(--ec-accent)] text-[var(--ec-on-accent)]'
+                : 'text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]'
+            "
+            :disabled="saving"
+            title="保存（⌘/Ctrl+S）"
+            @click="save"
+          >
+            <SaveIcon width="11" height="11" />
+            {{ saving ? '保存中…' : '保存' }}
+          </button>
+          <button
+            type="button"
+            class="rounded p-1 hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
+            :title="treeVisible ? '隐藏文件树' : '显示文件树'"
+            @click="toggleTree"
+          >
+            <PanelRightIcon width="12" height="12" />
+          </button>
+        </div>
+      </div>
+      <!-- 文件标签：右侧内联模式（详情面板）不展示，点树里的文件就地切换 -->
+      <div
+        v-if="treeSide !== 'right'"
         class="flex h-9 shrink-0 items-center border-b border-[var(--ec-border)] bg-[var(--ec-canvas)]"
       >
-        <div class="flex min-w-0 flex-1 items-center overflow-x-auto">
+        <div ref="tabStripEl" class="flex min-w-0 flex-1 items-center overflow-x-auto">
           <div
             v-for="tab in tabs"
             :key="tab.rel"
@@ -1191,6 +1312,7 @@ defineExpose({
                 : 'text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]'
             "
             :title="tab.rel"
+            :data-active="tab.rel === activeRel ? 'true' : 'false'"
             @click="switchTo(tab)"
           >
             <span class="max-w-40 truncate">{{ tab.name }}</span>
@@ -1208,33 +1330,6 @@ defineExpose({
               <XLineIcon width="11" height="11" />
             </button>
           </div>
-        </div>
-        <div class="flex shrink-0 items-center gap-1 px-2">
-          <button
-            v-if="activeTab?.status === 'ok' && activeTab.kind === 'markdown'"
-            type="button"
-            class="rounded px-1.5 py-0.5 text-[11px] text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)]"
-            title="切换预览/编辑"
-            @click="activeTab.view = activeTab.view === 'preview' ? 'edit' : 'preview'"
-          >
-            {{ activeTab.view === 'preview' ? '源码' : '预览' }}
-          </button>
-          <button
-            v-if="canEditText"
-            type="button"
-            class="flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-xs"
-            :class="
-              activeTab?.dirty
-                ? 'bg-[var(--ec-accent)] text-[var(--ec-on-accent)]'
-                : 'text-[var(--ec-fg-muted)]'
-            "
-            :disabled="saving"
-            title="保存（⌘/Ctrl+S）"
-            @click="save"
-          >
-            <SaveIcon width="12" height="12" />
-            {{ saving ? '保存中…' : '保存' }}
-          </button>
         </div>
       </div>
 
@@ -1275,7 +1370,7 @@ defineExpose({
           class="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-[var(--ec-fg-muted)]"
         >
           <CodeIcon width="36" height="36" />
-          从左侧文件树选择文件
+          从{{ treeSide === 'right' ? '右' : '左' }}侧文件树选择文件
         </div>
         <div
           v-else-if="activeTab.status === 'error'"

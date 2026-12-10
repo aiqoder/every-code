@@ -1,6 +1,7 @@
 import type { AgentView, SaveAgentInput } from 'chengzi-agent-sdk'
 import { ensureClientId } from '@/lib/clientId'
 import { sdkCall } from '@/lib/sdk'
+import { readApiBase, readApiKey } from '@/lib/sessionConfig'
 
 /** 智能体全部存在服务端；本地不保留任何定义。 */
 
@@ -39,6 +40,35 @@ export function updateAgent(id: number, input: UpdateAgentInput): Promise<AgentV
 
 export function removeAgent(id: number): Promise<unknown> {
   return sdkCall((client) => client.agents.remove(id), { method: 'write' })
+}
+
+/**
+ * 上传一张本地图片当智能体头像。
+ * 图存服务端，avatar 字段被服务端改写成 /api/agents/<id>/avatar?v=...，
+ * 这样换一台电脑打开同一个智能体也能看到图标。
+ */
+export async function uploadAgentAvatar(id: number, file: Blob): Promise<AgentView> {
+  const base = readApiBase().replace(/\/$/, '')
+  const key = readApiKey()
+  const form = new FormData()
+  form.append('file', file, file instanceof File && file.name ? file.name : 'avatar.png')
+  let res: Response
+  try {
+    res = await fetch(`${base}/agents/${id}/avatar`, {
+      method: 'POST',
+      headers: key ? { Authorization: `Bearer ${key}` } : undefined,
+      body: form
+    })
+  } catch (err) {
+    throw new Error(err instanceof Error ? `上传头像失败：${err.message}` : '上传头像失败')
+  }
+  const payload = (await res.json().catch(() => null)) as
+    | { code?: number; msg?: string; data?: AgentView }
+    | null
+  if (!res.ok || !payload || payload.code !== 0 || !payload.data) {
+    throw new Error(payload?.msg || '上传头像失败')
+  }
+  return payload.data
 }
 
 /** 新建智能体的业务标识：名称转 slug + 短随机后缀，避免与已有标识冲突。 */

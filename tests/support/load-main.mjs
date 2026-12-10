@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { createServer } from 'vite'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,7 +14,13 @@ export async function withMainModules(entries, fn) {
     appType: 'custom',
     server: { middlewareMode: true },
     optimizeDeps: { noDiscovery: true },
-    resolve: { alias: { electron: resolve(here, 'electron-stub.mjs') } }
+    resolve: {
+      alias: {
+        electron: resolve(here, 'electron-stub.mjs'),
+        // 桌面端工具库在 node 里会去 import 真实 electron，一并换成替身。
+        '@electron-toolkit/utils': resolve(here, 'electron-toolkit-stub.mjs')
+      }
+    }
   })
   try {
     const mods = {}

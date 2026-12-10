@@ -24,6 +24,8 @@ export async function dispatch(message: LoopMessage): Promise<LoopMessage> {
           id,
           await runTool(name, args, {
             agentId: (message.metadata?.agentId || '').trim(),
+            // 服务端这次调用自己的 id：工具行按它锚定到时间轴上的卡片。
+            toolCallId: id,
             // 目录随帧传入，只作用于这一次调用；不改全局工作目录，
             // 后台任务交错执行时不会串到别的目录。
             workspace: message.metadata?.workspace,

@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import CheckSquareIcon from '@/components/icons/CheckSquareIcon.vue'
-import CodeIcon from '@/components/icons/CodeIcon.vue'
-import GitBranchIcon from '@/components/icons/GitBranchIcon.vue'
-import TerminalPromptIcon from '@/components/icons/TerminalPromptIcon.vue'
-import HistoryIcon from '@/components/icons/HistoryIcon.vue'
 import XIcon from '@/components/icons/XIcon.vue'
+import PanelRightIcon from '@/components/icons/PanelRightIcon.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { listModels, listServerAgents, type AgentItem, type ModelItem } from '@/api/catalog'
 import { answerQuestion } from '@/api/chat'
 import type { SkillOption } from './skillSlash'
+import type { TerminalSessionInfo } from '@shared/terminal'
+import SchedulePanel from '@/views/schedules/SchedulePanel.vue'
 import {
   createConversation,
   deleteConversation,
@@ -25,12 +23,8 @@ import type { ChatAttachmentInput } from '@/api/chat'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useChatRunStore } from '@/stores/chatRunStore'
-import { routeWorkspaceId } from '@/api/workspaces'
-import { useDialog, useMessage } from '@/components/ui/feedback'
-import UiDialog from '@/components/ui/UiDialog.vue'
-import UiButton from '@/components/ui/UiButton.vue'
-import UiSelect from '@/components/ui/UiSelect.vue'
-import type { SelectOption } from '@/components/ui/types'
+import { routeWorkspaceId, setWorkspaceDirectories } from '@/api/workspaces'
+import { feedbackState, useDialog, useMessage } from '@/components/ui/feedback'
 import WorkspaceDialog from '@/components/WorkspaceDialog.vue'
 import WorkspaceEditorDialog from '@/components/WorkspaceEditorDialog.vue'
 import type { Workspace } from '@/api/workspaces'
@@ -38,26 +32,33 @@ import { finishScheduledRun, takePendingRun } from '@/views/schedules/runner'
 import { submitChatErrorFeedback } from '@/api/feedback'
 import { messagesToTimeline } from './applyEvent'
 import ChatComposer from './components/ChatComposer.vue'
+import MainTabBar from './components/MainTabBar.vue'
+import GitPanel from '@/components/devedit/git/GitPanel.vue'
+import WorkspaceTabView from '@/components/detail/WorkspaceTabView.vue'
 import RunErrorBanner from './components/RunErrorBanner.vue'
 import ChatTimeline from './components/ChatTimeline.vue'
-import ConversationPopover from './components/ConversationPopover.vue'
-import DirectorySidebar from './components/DirectorySidebar.vue'
-import WorkspaceNav from '@/components/WorkspaceNav.vue'
+import OverlayScrollbar from '@/components/ui/OverlayScrollbar.vue'
+import DirectorySidebar, { type DirectoryActivityData } from './components/DirectorySidebar.vue'
+import GroupPickDialog from './components/GroupPickDialog.vue'
+import SidebarColumn from '@/components/SidebarColumn.vue'
 import RenameDialog from './components/RenameDialog.vue'
-import DevOverlay from '@/components/devedit/DevOverlay.vue'
-import TerminalPopover from '@/components/terminal/TerminalPopover.vue'
-import { useTodoStore } from '@/stores/todoStore'
+import DetailPanel from '@/components/detail/DetailPanel.vue'
 import { useProcessManagerStore } from '@/stores/processManagerStore'
+import { useDetailPanelStore } from '@/stores/detailPanelStore'
 import { useTerminalStore } from '@/stores/terminalStore'
 import { useRunStore } from '@/stores/runStore'
-import { setPendingTodoOpen, startTodoReminder, takePendingTodoOpen } from '@/lib/todoReminder'
-import { takePendingTerminalOpen, type TerminalOpenIntent } from '@/lib/pendingTerminal'
+import { useRunBoardStore } from '@/stores/runBoardStore'
+import { useActivityStore } from '@/stores/activityStore'
 import { fileService } from '@/lib/fileService'
-import type { TodoRef } from '@shared/todo'
 import { folderLabel } from '@/lib/workspaceLabel'
 import { contextHeader, inlineContexts, mergeContextBlocks } from '@shared/editorSearch'
 import type { EditorContextBlock, EditorLineRef } from '@shared/editor'
 import type { QuestionAnswerPayload, TimelineItem } from './types'
+import { expandMentions, mentionMarkup, parseMentions } from './agentMention'
+import { hiddenRegistry } from '@/lib/hiddenConversations'
+
+/** macOS 的标题栏收进了内容区：顶栏空白处要能拖着走窗口，其它平台用系统标题栏。 */
+const mac = /Mac/i.test(navigator.userAgent)
 
 const session = useSessionStore()
 const spaces = useWorkspaceStore()
@@ -107,6 +108,51 @@ function readConversationAgentIds(): Record<string, string> {
 
 const conversationAgentIds = ref<Record<string, string>>(readConversationAgentIds())
 
+/**
+ * 会话 → 自动召唤的智能体。和主智能体分开记：主智能体永远是会话创建时定的那个
+ * （新会话就是服务端默认），这里记的是「每条消息都顺手 @ 它」的那一个。
+ */
+const SUMMON_AGENT_KEY = 'everycode.conversationSummonAgentId'
+
+function summonAgentStorageKey(): string {
+  return `${SUMMON_AGENT_KEY}:${session.apiBase}:${session.clientId}`
+}
+
+function readSummonAgentIds(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(summonAgentStorageKey())
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, string> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'string' && value.trim()) out[key] = value.trim()
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+const summonAgentIds = ref<Record<string, string>>(readSummonAgentIds())
+/** 当前会话（或新会话草稿）的自动召唤目标。 */
+const summonAgentId = ref('')
+
+function summonAgentForConversation(id: number | null): string {
+  const stored = id ? summonAgentIds.value[String(id)] || '' : ''
+  return stored && agents.value.some((agent) => agent.agentId === stored) ? stored : ''
+}
+
+function rememberSummonAgent(id: number | null, value: string): void {
+  if (!id) return
+  const key = String(id)
+  const next = { ...summonAgentIds.value }
+  if (value.trim()) next[key] = value.trim()
+  else delete next[key]
+  summonAgentIds.value = next
+  localStorage.setItem(summonAgentStorageKey(), JSON.stringify(next))
+}
+
 /** 记下某个会话选用的智能体；空值表示回到默认口径（用户偏好或第一个本机包）。 */
 function rememberConversationAgent(id: number | null, value: string): void {
   if (!id) return
@@ -154,18 +200,51 @@ async function reloadAgents(): Promise<void> {
   }
 }
 
-/** 输入框里选了智能体：记住到当前会话（新会话等落库后在发送时再记）。 */
-function onAgentSelect(value: string): void {
-  agentId.value = value
-  rememberConversationAgent(activeId.value, value)
+/**
+ * 输入框里选了智能体：记成这条会话的自动召唤目标（相当于每条消息都 @ 它）。
+ * 主智能体不动：新会话固定跟着服务端默认，老会话沿用创建时记下的那个。
+ */
+function onSummonSelect(value: string): void {
+  summonAgentId.value = value
+  rememberSummonAgent(activeId.value, value)
 }
 
 const modelId = ref<number | null>(numberOrNull(localStorage.getItem('everycode.modelId')))
 const workspace = ref('')
-const defaultWorkspace = ref('')
+/** 作品根目录（新项目的存放位置）。只在内部用来识别旧数据，不展示给用户。 */
+const projectsRoot = ref('')
 /** 当前空间下的本机目录；目录只是空间里的分组，归属由空间决定。 */
 const directories = ref<string[]>([])
-const workspaceNames = ref<Record<string, string>>({})
+const NAMES_KEY = 'everycode.workspace-names'
+function namesStorageKey(): string {
+  return `${NAMES_KEY}:${session.apiBase}:${session.clientId}`
+}
+/** 同步读本机缓存：页面按分组重挂载时先拿到名字，避免列表先显示成日期文件夹名。 */
+function readCachedWorkspaceNames(): Record<string, string> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(namesStorageKey()) || '{}') as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, string> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'string' && value.trim()) out[key] = value
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+const workspaceNames = ref<Record<string, string>>(readCachedWorkspaceNames())
+watch(
+  workspaceNames,
+  (value) => {
+    try {
+      localStorage.setItem(namesStorageKey(), JSON.stringify(value))
+    } catch {
+      // 缓存失败不影响功能。
+    }
+  },
+  { deep: true }
+)
 const workspaceDialogOpen = ref(false)
 const workspaceDialogSeed = ref('')
 const workspaceDialogMode = ref<'create' | 'edit'>('create')
@@ -193,6 +272,36 @@ const timeline = computed(() => (activeId.value ? chatRuns.itemsOf(activeId.valu
  */
 const sending = computed(() => creating.value || runStore.statusOf(activeId.value) === 'running')
 /**
+ * 发送键 loading：点下去到这条消息真的出现在时间轴之间。
+ * 建会话/建连慢的时候光看「停止生成」会以为没发出去，所以先转圈，气泡上屏再交回停止键。
+ */
+const posting = ref(false)
+/** 点发送那一刻时间轴里已有的用户气泡数；多出来一条就算这条消息上屏了。 */
+let postingBaseline = 0
+let postingTimer: ReturnType<typeof setTimeout> | null = null
+function beginPosting(): void {
+  postingBaseline = timeline.value.filter((item) => item.kind === 'user').length
+  posting.value = true
+  if (postingTimer) clearTimeout(postingTimer)
+  // 兜底：建连一直不回来、气泡也没出现，别把发送键永远锁在 loading。
+  postingTimer = setTimeout(endPosting, 20000)
+}
+function endPosting(): void {
+  posting.value = false
+  if (postingTimer) {
+    clearTimeout(postingTimer)
+    postingTimer = null
+  }
+}
+watch(
+  timeline,
+  (items) => {
+    if (!posting.value) return
+    if (items.filter((item) => item.kind === 'user').length > postingBaseline) endPosting()
+  },
+  { flush: 'post' }
+)
+/**
  * 点了停止、但服务端还没回 idle 的这一小段由运行中心记着：
  * 本机 abort 会让 sending 当场变 false，可服务端还要一会儿才真正停下。
  */
@@ -204,6 +313,8 @@ const runError = computed(() => {
   if (!record || record.status !== 'failed' || record.error === '已停止') return ''
   return record.error
 })
+/** 会话落库后主智能体就定了：输入框只展示徽章，@ 才是临时借力的入口。 */
+
 const errorText = ref('')
 
 // 错误统一走轻提示，不在页面顶部压一条红条：设置 errorText 的地方不用改，
@@ -390,194 +501,306 @@ const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null)
 
 /** 开发浮窗：会话顶部「代码编辑器」入口，全屏浮层。 */
 const processManagerStore = useProcessManagerStore()
-const devOverlayShow = ref(false)
-const devOverlayRef = ref<InstanceType<typeof DevOverlay> | null>(null)
-/** 待办图标在工具条上，也是终端弹窗的锚点：弹窗从它底边往下展开。 */
-const rootRef = ref<HTMLElement | null>(null)
-/** 待办按钮的锚点：不用模板 ref，避免 ref 赋值反过来触发自身渲染。 */
-const todoAnchor = ref<HTMLElement | null>(null)
-/** 终端弹窗开关，与待办共用同一个锚点，避免两套定位逻辑。 */
-const terminalOpen = ref(false)
 /** 会话浮层开关，锚点是工具条上的历史图标按钮。 */
-const conversationOpen = ref(false)
 /** 历史图标按钮的锚点：模板 ref 直接拿到元素，浮层按它的矩形定位。 */
-const conversationAnchor = ref<HTMLElement | null>(null)
-/** 从后台小坞点进来的会话：弹窗展开后要直接切到这一页签 */
-const terminalOpenSessionId = ref('')
-const todoStore = useTodoStore()
+/** 右侧详情面板（浏览器 / 文件夹 / 终端）。 */
+const detailPanelStore = useDetailPanelStore()
+
+/**
+ * 主区域页签：对话 / 任务 / 编辑器 / Git。标题栏就是页签栏，「＋」在最后。
+ * 所有页签都以「内容铺满主区域」的方式呈现，不再整页跳转到独立路由。
+ * 页签只在本次会话里有意义，不持久化：重启回到对话。
+ */
+type MainTabId = 'chat' | 'schedules' | 'editor' | 'git'
+
+const mainTabs = ref<{ id: MainTabId; label: string }[]>([{ id: 'chat', label: '对话' }])
+const mainTab = ref<MainTabId>('chat')
+/** 从「任务」深链接带进来的任务 id：切到任务页签时透传给面板选中。 */
+const scheduleTaskId = ref('')
+
+const editorRef = ref<InstanceType<typeof WorkspaceTabView> | null>(null)
+
+/** 新增编辑器页签：已经开过就只切过去，避免出现两个同样的页签。 */
+function openEditorTab(): boolean {
+  if (!workspace.value) {
+    message.warning('发一条消息后才有项目文件')
+    return false
+  }
+  if (!mainTabs.value.some((tab) => tab.id === 'editor')) {
+    mainTabs.value = [...mainTabs.value, { id: 'editor', label: '编辑器' }]
+  }
+  mainTab.value = 'editor'
+  return true
+}
+
+/** 新增 Git 页签：已经开过就只切过去。 */
+function openGitTab(): boolean {
+  if (!workspace.value) {
+    message.warning('发一条消息后才有项目文件')
+    return false
+  }
+  if (!mainTabs.value.some((tab) => tab.id === 'git')) {
+    mainTabs.value = [...mainTabs.value, { id: 'git', label: 'Git' }]
+  }
+  mainTab.value = 'git'
+  return true
+}
+
+/**
+ * 打开任务页签：和编辑器 / Git 一样在当前主区域里铺开，不跳独立页面。
+ * 「任务」入口是页签栏里常驻的按钮（不在 mainTabs 数组里），切页签直接改 mainTab。
+ * 深链接带进来的任务 id 落在 scheduleTaskId，透传给面板选中。
+ */
+function openSchedulesTab(taskId = ''): void {
+  if (taskId) scheduleTaskId.value = taskId
+  mainTab.value = 'schedules'
+}
+
+/** 任务面板里要回到对话（新建 / 运行 / 跳会话）：切回对话页签并带上对应 query。 */
+function onScheduleOpenChat(query: {
+  draft?: string
+  conversation?: string
+  run?: string
+  workspaceId?: string
+  ungrouped?: string
+}): void {
+  mainTab.value = 'chat'
+  const next = { ...route.query }
+  // 回对话时不再保留任务页签的深链接参数，避免又弹回任务页。
+  delete next.tab
+  delete next.task
+  void router.replace({ name: 'chat', query: { ...next, ...query } })
+}
+
+/** 目录被移除/切空：编辑器 / Git / 任务页签没有可用的工作区，收回并回到对话。 */
+watch(workspace, (next) => {
+  if (next) return
+  mainTabs.value = mainTabs.value.filter((tab) => tab.id === 'chat')
+  mainTab.value = 'chat'
+})
 const terminalStore = useTerminalStore()
+const runBoard = useRunBoardStore()
+const activity = useActivityStore()
+
+/**
+ * 目录下一级活动：待办数量 / 正在进行的会话 / 打开的终端，按目录归组。
+ *
+ * 数据分别来自任务列表（runner 统一刷新）、服务端运行看板、本机终端会话；
+ * 只在有内容时才建这个目录的条目，侧栏据此决定哪块占位。
+ */
+const directoryActivity = computed<Record<string, DirectoryActivityData>>(() => {
+  const map: Record<string, DirectoryActivityData> = {}
+  const ensure = (path: string): DirectoryActivityData => {
+    const key = directoryKey(path)
+    if (!key) return { todos: 0, runs: [], terminals: [] }
+    let entry = map[key]
+    if (!entry) {
+      entry = { todos: 0, runs: [], terminals: [] }
+      map[key] = entry
+    }
+    return entry
+  }
+
+  // 待办任务（kind=daily）本身就是「还没做完的事」，按执行目录统计条数。
+  for (const task of activity.tasks) {
+    if (task.kind !== 'daily') continue
+    if (!task.enabled) continue
+    ensure(task.workspace).todos += 1
+  }
+
+  // 正在进行的会话：服务端看板是权威，本机 runStore 只补看板还没轮询到的那一小段。
+  const seen = new Set<number>()
+  for (const item of runBoard.runs) {
+    if (item.status !== 'running' || !item.workspace) continue
+    seen.add(item.conversationId)
+    ensure(item.workspace).runs.push({
+      conversationId: item.conversationId,
+      title: item.title || `会话 ${item.conversationId}`
+    })
+  }
+  for (const record of Object.values(runStore.runs)) {
+    if (record.status !== 'running' || !record.workspace) continue
+    if (seen.has(record.conversationId)) continue
+    ensure(record.workspace).runs.push({
+      conversationId: record.conversationId,
+      title: `会话 ${record.conversationId}`
+    })
+  }
+
+  // 打开的终端：还活着的会话按 cwd 归到目录下。
+  for (const session of terminalStore.activeSessions) {
+    if (!session.cwd) continue
+    ensure(session.cwd).terminals.push({
+      id: session.id,
+      title: session.title,
+      origin: session.origin
+    })
+  }
+
+  return map
+})
+
+/** 汇总所有会盖住面板的浮层：它们出现时浏览器 WebContentsView 必须隐藏。 */
+const detailSuspended = computed(
+  () =>
+    processManagerStore.open ||
+    workspaceDialogOpen.value ||
+    groupDialogOpen.value ||
+    renameOpen.value ||
+    groupPickOpen.value ||
+    feedbackState.confirm !== null
+)
+/**
+ * 旧版本把作品根目录当成工作目录登记过。它只是容器，不再作为目录出现在侧栏，
+ * 读到时顺手从本机缓存里清掉，避免老数据一直挂在目录栏顶上。
+ */
+function isLegacyProjectsRoot(path: string): boolean {
+  const root = projectsRoot.value.trim().replace(/[\\/]+$/, '')
+  if (!root) return false
+  return path.trim().replace(/[\\/]+$/, '') === root
+}
+
+/** 一次性清掉缓存里登记过的作品根目录（分组与未分组都清）。 */
+function pruneLegacyProjectsRoot(): void {
+  if (!projectsRoot.value) return
+  for (const item of spaces.items) {
+    const list = spaces.directories(item.id)
+    const kept = list.filter((dir) => !isLegacyProjectsRoot(dir))
+    if (kept.length !== list.length) spaces.setDirectories(item.id, kept)
+  }
+  for (const dir of spaces.ungroupedDirectories()) {
+    if (isLegacyProjectsRoot(dir)) spaces.removeUngrouped(dir)
+  }
+}
+
+/** 侧栏显示名：项目目录用用户原话，其余用目录名。 */
+const displayNames = computed<Record<string, string>>(() => {
+  return { ...workspaceNames.value }
+})
+
 const devDirLabel = computed(() =>
-  folderLabel(workspace.value, defaultWorkspace.value, workspaceNames.value[workspace.value] || '')
+  folderLabel(workspace.value, displayNames.value[workspace.value] || '')
 )
 
-/** 当前目录还活着的终端数，角标提示「这个目录有 shell 在后台」。 */
-const terminalBadge = computed(() => terminalStore.countIn(workspace.value))
+/** 详情面板已提到独立窗口：主窗口里暂时不挂载停靠面板，避免两份 WebContentsView 抢状态。 */
+const detailPoppedOut = computed(() => detailPanelStore.poppedOut)
+/** 停靠面板句柄：从侧栏/活动行挂终端时要把面板从「历史会话」切到「更多」，否则标签被藏在背后。 */
+const detailPanelRef = ref<{ showMore: () => void } | null>(null)
+let offDetailClosed: (() => void) | null = null
+let offDetailOpenFile: (() => void) | null = null
+let offDetailSelectConversation: (() => void) | null = null
+let offDetailRenameConversation: (() => void) | null = null
+let offDetailRemoveConversation: (() => void) | null = null
+let offDetailAcknowledgeRun: (() => void) | null = null
 
-/**
- * 待办角标：当前目录**还没完成**的条数，和浮窗左栏「共 N 条未完成」同一口径。
- * store 还没拉到数据时先退回服务端给的汇总数，避免首屏是 0。
- */
-const todoPendingCount = computed(() => {
-  if (!todoStore.loadedOnce) return todoStore.openCount
-  const dir = workspace.value
-  if (!dir) return todoStore.openCount
-  return todoStore.items.filter((item) => !item.done && item.workspace === dir).length
-})
-
-const todoBadge = computed(() => {
-  const count = todoPendingCount.value
-  if (count <= 0) return ''
-  return count > 99 ? '99+' : String(count)
-})
-
-/** 待办不依赖目录：没选目录也能打开（编辑器区域只是空提示）。 */
-function openTodoOverlay(id?: string): void {
-  devOverlayShow.value = true
-  void nextTick(() => devOverlayRef.value?.openTodo(id))
+async function popOutDetail(): Promise<void> {
+  if (!workspace.value) return
+  const ok = await window.api?.detailWindow?.open({
+    dir: workspace.value,
+    width: detailPanelStore.width,
+    dirLabel: devDirLabel.value,
+    workspaceId: scopeId.value,
+    conversationId: activeId.value
+  })
+  if (ok === false) return
+  detailPanelStore.poppedOut = true
+  // 面板弹出去时主进程已经把浏览器 view 搬到独立窗口（moveTabsHost），标签是同一批，
+  // 不能再按 scope 关一遍：关掉之后独立窗口只能按 URL 重建，同 URL 的两个标签会
+  // 换成新 id、激活态和顺序一起串位。这里只切换状态，什么都不销毁。
 }
 
-/** 系统通知点进来时，如果不在对话页就先记下 id，回到对话页再补开。 */
-/**
- * 后台小坞点了某个正在跑的终端：切到它的目录，再把终端弹窗展开到对应页签。
- * 目录不同时先走一遍正常的切目录流程（会重建会话列表），避免弹窗接错 cwd。
- */
-async function openTerminalFromDock(intent: TerminalOpenIntent): Promise<void> {
-  if (intent.cwd && directoryKey(intent.cwd) !== directoryKey(workspace.value)) {
-    await selectDirectory(intent.cwd)
+/** 在详情面板里挂到一个已存在的终端会话（独立窗口先收回，避免两份抢同一 pty）。 */
+async function openTerminalInPanel(sessionId: string): Promise<void> {
+  if (detailPanelStore.poppedOut) {
+    await window.api?.detailWindow?.close()
+    detailPanelStore.poppedOut = false
   }
-  terminalOpenSessionId.value = intent.sessionId
-  terminalOpen.value = true
-}
-
-function onExternalTerminalOpen(event: Event): void {
-  const detail = (event as CustomEvent<TerminalOpenIntent>).detail
-  if (detail?.sessionId) void openTerminalFromDock(detail)
-}
-
-/** 后台指示器（右下角小坞）点某条待办时，直接在当前会话里展开它。 */
-function onExternalTodoOpen(event: Event): void {
-  const id = (event as CustomEvent<{ id?: string }>).detail?.id
-  if (id) openTodoOverlay(id)
-}
-
-function openTodoFromNotification(id: string): void {
-  if (route.name !== 'chat') {
-    setPendingTodoOpen(id)
-    return
-  }
-  openTodoOverlay(id)
-}
-
-/** Dock 角标：只看逾期数，归零即清空。 */
-watch(
-  () => todoStore.counts.overdue,
-  (count) => window.api?.todo?.setBadge(count),
-  { immediate: true }
-)
-
-/** 去处理：把待办文本与关联代码填进输入框，由用户自己回车发送。 */
-async function onTodoFill(payload: {
-  text: string
-  refs: TodoRef[]
-  itemId: string
-}): Promise<void> {
-  const before = new Set(
-    composerContexts.value.map((block) => `${block.rel}:${block.from}-${block.to}`)
-  )
-  const blocks = await buildTodoRefBlocks(payload.refs)
-  const merged = mergeContextBlocks(composerContexts.value, blocks)
-  composerContexts.value = merged.blocks
-  const fresh = merged.blocks
-    .filter((block) => !before.has(`${block.rel}:${block.from}-${block.to}`))
-    .map(contextHeader)
-  const text = fresh.length > 0 ? `${payload.text}\n\n${fresh.join(' ')}` : payload.text
-  composerSeed.value = text
-  composerSeedKey.value += 1
-  devOverlayShow.value = false
+  detailPanelStore.openTerminalSession(sessionId)
+  // 只把终端登记进标签还不够：面板可能停在「历史会话」，用户会以为没打开。
   await nextTick()
-  composerRef.value?.focus()
-  if (merged.dropped > 0) {
-    message.warning(`引用已到上限，${merged.dropped} 段没加进去`)
+  detailPanelRef.value?.showMore()
+}
+
+/** 只对「新出现」的 AI 后台会话自动开页签；启动时已有的历史会话不打扰。 */
+const openedAiTerminals = new Set<string>()
+let aiTerminalWatchReady = false
+
+onMounted(async () => {
+  await terminalStore.refresh()
+  for (const session of terminalStore.sessions) openedAiTerminals.add(session.id)
+  aiTerminalWatchReady = true
+})
+
+/** AI 在后台跑命令：直接把它镜像出来的只读终端页签展开，用户不用去小坞里找。 */
+async function openAiTerminal(session: TerminalSessionInfo): Promise<void> {
+  if (directoryKey(session.cwd) !== directoryKey(workspace.value)) return
+  if (detailPanelStore.poppedOut) {
+    await window.api?.detailWindow?.close()
+    detailPanelStore.poppedOut = false
   }
+  detailPanelStore.openTerminalSession(
+    session.id,
+    session.title,
+    session.readonly ?? session.origin === 'ai'
+  )
+  // AI 刚起了后台命令：把面板切到「更多」视图，镜像终端才算真的「展开」。
+  await nextTick()
+  detailPanelRef.value?.showMore()
 }
 
-const LANGUAGE_BY_EXT: Record<string, string> = {
-  ts: 'typescript',
-  tsx: 'tsx',
-  js: 'javascript',
-  jsx: 'jsx',
-  vue: 'vue',
-  go: 'go',
-  py: 'python',
-  rs: 'rust',
-  java: 'java',
-  sql: 'sql',
-  json: 'json',
-  md: 'markdown',
-  css: 'css',
-  scss: 'scss',
-  yaml: 'yaml',
-  yml: 'yaml'
-}
-
-/** 把待办里的 `文件:行号` 读成代码块，失败就跳过这一条引用。 */
-async function buildTodoRefBlocks(refs: TodoRef[]): Promise<EditorContextBlock[]> {
-  if (!workspace.value || refs.length === 0) return []
-  const blocks: EditorContextBlock[] = []
-  for (const ref of refs) {
-    try {
-      const read = await fileService.readText(workspace.value, ref.rel)
-      if (!read.ok || !read.content) continue
-      const lines = read.content.split('\n')
-      const line = ref.line && ref.line >= 1 && ref.line <= lines.length ? ref.line : 1
-      const ext = ref.rel.split('.').pop()?.toLowerCase() || ''
-      blocks.push({
-        rel: ref.rel,
-        name: ref.rel.split('/').pop() || ref.rel,
-        language: LANGUAGE_BY_EXT[ext] || 'text',
-        from: line,
-        to: line,
-        text: lines[line - 1] || '',
-        dirty: false
-      })
-    } catch {
-      // 文件读不到（删了 / 越界）不影响把待办文字带进对话。
+watch(
+  () => terminalStore.sessions.map((session) => session.id).join('|'),
+  () => {
+    if (!aiTerminalWatchReady) return
+    for (const session of terminalStore.sessions) {
+      if (session.origin !== 'ai' || openedAiTerminals.has(session.id)) continue
+      openedAiTerminals.add(session.id)
+      void openAiTerminal(session)
     }
   }
-  return blocks
-}
+)
+
+// 切目录时独立窗口里的目录已经对不上了，直接收回，避免两边各看一个目录。
+watch(workspace, (next, prev) => {
+  if (prev && next !== prev && detailPoppedOut.value) {
+    void window.api?.detailWindow?.close()
+    detailPanelStore.poppedOut = false
+  }
+})
 
 /**
  * 头部快捷入口与输入框 /git、/edit、/ps 共用。
  * 进程管理器是全局浮窗（不绑目录、不寄生在开发浮窗里），其余仍走开发浮窗。
  */
+/** 切到主区域的编辑器页签：没有就建一个。 */
+async function openWorkspacePanel(): Promise<boolean> {
+  if (!openEditorTab()) return false
+  await nextTick()
+  return true
+}
+
 function onQuickAction(page: 'git' | 'editor' | 'processes'): void {
   if (page === 'processes') {
     processManagerStore.openPanel()
     return
   }
-  if (!workspace.value) {
-    message.warning('请先选择目录')
+  if (page === 'editor') {
+    void openWorkspacePanel()
     return
   }
-  devOverlayShow.value = true
-  void nextTick(() => devOverlayRef.value?.openView(page))
+  void openGitTab()
 }
 
-/** 关闭浮窗后把焦点还给输入框，接着对话。 */
-watch(devOverlayShow, (show) => {
-  if (!show) void nextTick(() => composerRef.value?.focus())
-})
+/** 在编辑器页签里打开某个文件。 */
+async function onOpenFileInEditor(rel: string): Promise<void> {
+  if (!(await openWorkspacePanel())) return
+  editorRef.value?.openFile(rel)
+}
 
-/** 点击输入框里的 `路径:行号` 引用：打开（或切到）编辑器并落到原位置。 */
+/** 点击输入框里的 `路径:行号` 引用：打开编辑器页签并落到原位置。 */
 async function openEditorAt(ref: EditorLineRef): Promise<void> {
-  if (!workspace.value) {
-    message.warning('请先选择目录')
-    return
-  }
-  devOverlayShow.value = true
-  await nextTick()
-  await devOverlayRef.value?.openFile(ref.rel, {
+  if (!(await openWorkspacePanel())) return
+  editorRef.value?.openFile(ref.rel, {
     line: ref.from,
     column: 1,
     toLine: ref.to
@@ -635,10 +858,12 @@ const sidebarGroups = computed(() =>
   spaces.items.map((item) => ({
     id: item.id,
     name: item.name,
-    directories: spaces.directories(item.id)
+    directories: spaces.directories(item.id).filter((dir) => !isLegacyProjectsRoot(dir))
   }))
 )
-const ungroupedDirs = computed(() => spaces.ungroupedDirectories())
+const ungroupedDirs = computed(() =>
+  spaces.ungroupedDirectories().filter((dir) => !isLegacyProjectsRoot(dir))
+)
 /** 目录 → 所属分组 id（未分组为 null）。 */
 function groupIdOfDirectory(path: string): number | null {
   const target = path.trim()
@@ -757,21 +982,47 @@ function onRefreshSkills(): void {
   void loadAgentSkills(currentAgentDbId.value, true)
 }
 
-let releaseTodoReminder: (() => void) | null = null
+watch(
+  () => activeId.value,
+  (id) => {
+    window.api?.detailWindow?.setActiveConversation(id)
+  },
+  { immediate: true }
+)
 
 onMounted(() => {
-  if (session.loggedIn) {
-    void initialize()
-    void todoStore.load()
-  }
-  releaseTodoReminder = startTodoReminder((id) => openTodoFromNotification(id))
-  window.addEventListener('everycode:open-todo', onExternalTodoOpen)
-  window.addEventListener('everycode:open-terminal', onExternalTerminalOpen)
-  const pendingTerminal = takePendingTerminalOpen()
-  if (pendingTerminal) void openTerminalFromDock(pendingTerminal)
-  const pending = takePendingTodoOpen()
-  if (pending) void nextTick(() => openTodoOverlay(pending))
-  todoAnchor.value = rootRef.value?.querySelector<HTMLElement>('[data-todo-anchor]') ?? null
+  // 面板常驻占着右侧，窗口贴边/超出屏幕时收回工作区，免得面板被挤到屏幕外。
+  void window.api?.detailWindow?.ensureVisible()
+  if (session.loggedIn) void initialize()
+  // 打开就是输入框：进来可以直接打字，也覆盖「切作用域后页面重挂」的情况。
+  focusComposer()
+  offDetailClosed =
+    window.api?.detailWindow?.onClosed(() => {
+      // 独立窗口里改过的标签都在共享 localStorage 里，主窗口重读一次再挂载面板。
+      if (workspace.value) detailPanelStore.reloadBucket(workspace.value)
+      detailPanelStore.poppedOut = false
+      // 独立窗口收回：主窗口的面板本就常驻，什么都不用做，只把标签重新对账。
+    }) ?? null
+  offDetailOpenFile =
+    window.api?.detailWindow?.onOpenFile((rel) => {
+      void onOpenFileInEditor(rel)
+    }) ?? null
+  offDetailSelectConversation =
+    window.api?.detailWindow?.onSelectConversation((id) => {
+      void selectConversation(id)
+    }) ?? null
+  offDetailRenameConversation =
+    window.api?.detailWindow?.onRenameConversation((id) => {
+      openRename(id)
+    }) ?? null
+  offDetailRemoveConversation =
+    window.api?.detailWindow?.onRemoveConversation((id) => {
+      void removeConversation(id)
+    }) ?? null
+  offDetailAcknowledgeRun =
+    window.api?.detailWindow?.onAcknowledgeRun((id) => {
+      runStore.acknowledge(id)
+    }) ?? null
 })
 
 watch(
@@ -790,10 +1041,7 @@ watch(
     // 换账号/换服务端：会话 id 会重复，记忆换一份。
     conversationAgentIds.value = readConversationAgentIds()
     startNew()
-    if (session.loggedIn) {
-      void initialize()
-      void todoStore.load(true)
-    }
+    if (session.loggedIn) void initialize()
   }
 )
 
@@ -817,13 +1065,14 @@ async function initialize(): Promise<void> {
           return
         }
       }
-      // 解析不到分组：按「未分组」作用域继续，不再强制回主窗口。
+      // 解析不到分组：按「未分组」作用域继续。
     } else if (!spaces.items.some((item) => item.id === workspaceId.value)) {
-      errorText.value = '分组不存在或没有访问权限，请返回主窗口重试'
+      errorText.value = '分组不存在或没有访问权限，请在侧栏重新选择目录'
       return
     }
     if (window.api?.loop) {
-      defaultWorkspace.value = await window.api.loop.defaultWorkspace()
+      projectsRoot.value = await window.api.loop.defaultWorkspace().catch(() => '')
+      pruneLegacyProjectsRoot()
       directories.value = await ensureDirectories()
       workspace.value = await restoreDirectory()
       await refreshWorkspaces()
@@ -849,15 +1098,29 @@ onUnmounted(() => {
   }
   releaseSocket?.()
   releaseSocket = null
-  window.removeEventListener('everycode:open-todo', onExternalTodoOpen)
-  window.removeEventListener('everycode:open-terminal', onExternalTerminalOpen)
-  releaseTodoReminder?.()
-  releaseTodoReminder = null
+  offDetailClosed?.()
+  offDetailClosed = null
+  offDetailOpenFile?.()
+  offDetailOpenFile = null
+  offDetailSelectConversation?.()
+  offDetailSelectConversation = null
+  offDetailRenameConversation?.()
+  offDetailRenameConversation = null
+  offDetailRemoveConversation?.()
+  offDetailRemoveConversation = null
+  offDetailAcknowledgeRun?.()
+  offDetailAcknowledgeRun = null
   // 运行不跟着页面走：切空间/切页签时流继续跑，回来还能接上。
 })
 
 watch(
-  () => [route.query.draft, route.query.conversation, route.query.run],
+  () => [
+    route.query.draft,
+    route.query.conversation,
+    route.query.run,
+    route.query.tab,
+    route.query.task
+  ],
   () => {
     void applyIntent()
   }
@@ -893,10 +1156,15 @@ async function boot(generation: number): Promise<void> {
   agents.value = agentList
   loadAgentSkills(currentAgentDbId.value, true)
   models.value = modelList
-  conversations.value = conversationList.filter((item) => (item.workspaceId ?? 0) === scopeId.value)
+  // 子会话（@ 召唤开出来的）真实存在但不该出现在用户的会话列表里。
+  const hidden = hiddenRegistry(session.apiBase, session.clientId)
+  conversations.value = conversationList
+    .filter((item) => (item.workspaceId ?? 0) === scopeId.value)
+    .filter((item) => !hidden.isHidden(item.id))
   if (disposed || generation !== bootGeneration) return
   // 进页面时按当前会话恢复；没记录过就留空，交给服务端默认智能体。
   agentId.value = agentForConversation(activeId.value)
+  summonAgentId.value = summonAgentForConversation(activeId.value)
   if (!modelId.value && modelList[0]) modelId.value = modelList[0].id
   if (typeof route.query.conversation !== 'string' && route.query.new !== '1') {
     const first = currentConversations.value[0]
@@ -911,7 +1179,19 @@ async function applyIntent(): Promise<void> {
   const raw = route.query.conversation
   const runId = typeof route.query.run === 'string' ? route.query.run : ''
   const fresh = route.query.new === '1'
-  if (typeof draft !== 'string' && typeof raw !== 'string' && !runId && !fresh) return
+  // 任务页签深链接（含定时任务通知）：切到任务页签，task 透传给面板选中。
+  const wantTab = route.query.tab === 'schedules' ? 'schedules' : ''
+  const taskId = typeof route.query.task === 'string' ? route.query.task : ''
+  if (
+    typeof draft !== 'string' &&
+    typeof raw !== 'string' &&
+    !runId &&
+    !fresh &&
+    !wantTab &&
+    !taskId
+  )
+    return
+  if (wantTab) openSchedulesTab(taskId)
   if (typeof draft === 'string' && draft) {
     composerSeed.value = draft
     composerSeedKey.value += 1
@@ -922,6 +1202,8 @@ async function applyIntent(): Promise<void> {
   delete query.conversation
   delete query.run
   delete query.new
+  delete query.tab
+  delete query.task
   await router.replace({ query })
   // 从任务页侧边栏点「新对话」：清空视图，不自动打开最近的会话。
   if (fresh) startNew()
@@ -953,6 +1235,7 @@ async function resumeScheduledRun(runId: string): Promise<void> {
     content: task.prompt,
     agentId: task.agentId,
     modelId: modelId.value ?? undefined,
+    workspaceId: task.workspaceId ?? 0,
     controller: manual.controller,
     onEvent: (event) => {
       if (event.type === 'ask_question') asked = true
@@ -980,17 +1263,29 @@ async function selectConversation(id: number): Promise<void> {
   await openConversation(id)
 }
 
+/** 侧栏新建：带路径＝在已有项目里新开对话，不带＝新项目。 */
+function onCreateFromSidebar(path?: string): void {
+  const target = (path || '').trim()
+  if (target) {
+    void createConversationFromNav(target)
+    return
+  }
+  startNewProject()
+}
+
 async function createConversationFromNav(workspacePath = ''): Promise<void> {
   const next = workspacePath.trim()
-  if (window.api?.loop) {
-    // 未指定目录时落到空间当前目录；指定了目录且与当前不同时切换
-    if (!next || next !== workspace.value) {
-      try {
-        await selectDirectory(next || workspace.value)
-      } catch (err) {
-        errorText.value = err instanceof Error ? err.message : '切换工作目录失败'
-        return
-      }
+  // 没有指定项目目录：新建项目，目录等第一条消息再说。
+  if (!next) {
+    startNewProject()
+    return
+  }
+  if (window.api?.loop && next !== workspace.value) {
+    try {
+      await selectDirectory(next)
+    } catch (err) {
+      errorText.value = err instanceof Error ? err.message : '切换工作目录失败'
+      return
     }
   }
   startNew()
@@ -1009,6 +1304,7 @@ async function openConversation(id: number): Promise<void> {
     activeId.value = id
     // 恢复这条会话自己选过的智能体；没记录过就留空，交给服务端默认。
     agentId.value = agentForConversation(id)
+    summonAgentId.value = summonAgentForConversation(id)
     // 恢复这条会话自己的模型：选择记在本机，不同会话互不影响。
     // 本机没记过就用建会话时的模型；都已失效时回落到可用模型。
     const restoredModel = modelForConversation(id, detail.modelId)
@@ -1054,18 +1350,49 @@ function directoryTouched(path: string, requested: string): void {
   directories.value = spaces.ungroupedDirectories()
 }
 
+/**
+ * 没有目录时按第一条消息自动建一个项目。
+ *
+ * 目录建在本机的作品根下（根目录本身不出现在界面上），建完登记到当前空间；
+ * 本机没装 git 时主进程会跳过建仓，不影响项目使用。
+ */
+async function ensureProjectWorkspace(title: string): Promise<string> {
+  if (!window.api?.loop) throw new Error('只能在桌面端创建项目目录')
+  const project = await window.api.loop.createProject(title)
+  const path = await window.api.loop.setWorkspace(project.path)
+  // 文件夹名是时间戳 + 英文 slug，侧栏还是显示用户那句话，别让人对着一串拼音找项目。
+  if (project.displayName) {
+    workspaceNames.value = { ...workspaceNames.value, [path]: project.displayName }
+  }
+  directoryTouched(path, project.path)
+  return path
+}
+
 /** 进入作用域时恢复上次目录；没有目录时用空串（不再自动兜底默认目录）。 */
 async function restoreDirectory(): Promise<string> {
   const id = workspaceId.value
   const saved = id ? spaces.currentDirectory(id) : spaces.ungroupedCurrentDirectory()
   const target = saved || ''
+  // 不再自动回落到作品根目录：旧版本把它当成工作目录存下来过，进去只会在根上堆东西。
+  if (!target || (projectsRoot.value && target === projectsRoot.value)) return ''
   try {
     const path = await window.api!.loop.setWorkspace(target)
     if (id) spaces.setCurrentDirectory(id, path)
     else spaces.setUngroupedCurrentDirectory(path)
     return path
   } catch {
-    return target
+    // 目录已经不在本机：确认是「父目录还在、目录本身没了」才取消登记，
+    // 外接盘没插时父目录也不在，那种情况保留登记，插回来还能用。
+    const parent = target.replace(/\/+$/, '').replace(/\/[^/]+$/, '')
+    const gone =
+      parent && parent !== target
+        ? await window.api!.loop.isDirectory(parent).catch(() => false)
+        : false
+    if (gone) {
+      if (id) spaces.removeDirectory(id, target)
+      else spaces.removeUngrouped(target)
+    }
+    return ''
   }
 }
 
@@ -1075,13 +1402,38 @@ async function restoreDirectory(): Promise<string> {
  */
 async function ensureDirectories(): Promise<string[]> {
   const id = workspaceId.value
-  if (!id) return spaces.ungroupedDirectories()
-  const existing = spaces.directories(id)
-  if (existing.length) {
-    // 单目录时代的旧键在读取时已并入列表，这里写回一次把旧键清掉。
-    spaces.setDirectories(id, existing)
+  const raw = id ? spaces.directories(id) : spaces.ungroupedDirectories()
+  let visible = raw.filter((dir) => !isLegacyProjectsRoot(dir))
+  // 目录可能已经被删掉：启动时核一遍，把确认删掉的失效项取消登记。
+  // 只在「父目录还在、目录本身没了」时清理——外接盘没插时父目录也不在，那种情况保留登记。
+  if (window.api?.loop && visible.length) {
+    const loop = window.api.loop
+    const checks = await Promise.all(visible.map((dir) => loop.isDirectory(dir).catch(() => true)))
+    const missing = visible.filter((_, index) => !checks[index])
+    const pruneable: string[] = []
+    for (const dir of missing) {
+      const parent = dir.replace(/\/+$/, '').replace(/\/[^/]+$/, '')
+      if (!parent || parent === dir) continue
+      const parentOk = await loop.isDirectory(parent).catch(() => true)
+      if (parentOk) pruneable.push(dir)
+    }
+    if (pruneable.length) {
+      visible = visible.filter((dir) => !pruneable.includes(dir))
+      for (const dir of pruneable) {
+        if (id) spaces.removeDirectory(id, dir)
+        else spaces.removeUngrouped(dir)
+      }
+    }
   }
-  return spaces.directories(id)
+  if (id) {
+    // 老数据里的作品根目录 / 失效目录：写回一次，以后不会再出现。
+    if (visible.length !== raw.length) spaces.setDirectories(id, visible)
+    // 单目录时代的旧键在读取时已并入列表，这里写回一次把旧键清掉。
+    else if (raw.length) spaces.setDirectories(id, visible)
+  } else if (visible.length !== raw.length) {
+    // 未分组已经在上面逐条移除，这里不再重复写。
+  }
+  return visible
 }
 
 /**
@@ -1094,6 +1446,11 @@ async function selectDirectory(path: string): Promise<void> {
     return
   }
   const key = directoryKey(path)
+  // 空路径表示「新项目」：清掉当前目录，等第一条消息再建，不写默认目录。
+  if (!key) {
+    startNewProject()
+    return
+  }
   const targetGroupId = groupIdOfDirectory(key)
   if (targetGroupId !== activeGroupId.value) {
     const query: Record<string, string> = { ...(route.query as Record<string, string>) }
@@ -1131,6 +1488,29 @@ async function selectDirectory(path: string): Promise<void> {
  * 目录里还没有会话时才退化成新对话。不挡「当前会话正在跑」：运行在 chatRunStore 里，
  * 切目录只是换个视图，后台的流继续跑，回来还能看到实时过程。
  */
+/** 侧栏目录下的「待办」：切到该目录并打开任务页签。 */
+async function onOpenDirectoryTodos(path: string): Promise<void> {
+  await selectDirectory(path)
+  if (directoryKey(workspace.value) !== directoryKey(path)) return
+  openSchedulesTab()
+}
+
+/** 侧栏目录下的「正在进行的会话」：切到该目录并打开这条对话。 */
+async function onOpenDirectoryRun(path: string, conversationId: number): Promise<void> {
+  await selectDirectory(path)
+  if (directoryKey(workspace.value) !== directoryKey(path)) return
+  await openConversation(conversationId)
+  // 人是从任务/编辑器页签点进来的也要看到对话：打开会话一律回「对话」页签。
+  if (activeId.value === conversationId) mainTab.value = 'chat'
+}
+
+/** 侧栏目录下的「打开的终端」：切到该目录，在详情面板里挂上这个 pty 会话。 */
+async function onOpenDirectoryTerminal(path: string, sessionId: string): Promise<void> {
+  await selectDirectory(path)
+  if (directoryKey(workspace.value) !== directoryKey(path)) return
+  await openTerminalInPanel(sessionId)
+}
+
 async function onSelectDirectory(path: string): Promise<void> {
   await selectDirectory(path)
   const target = directoryKey(path)
@@ -1157,28 +1537,53 @@ async function onOpenDirectory(path: string): Promise<void> {
   if (!res.ok) errorText.value = res.error ? `打开文件夹失败：${res.error}` : '打开文件夹失败'
 }
 
-/** 选择分组：-1=未分组，>=1=分组 id，undefined=取消。 */
+/** 选择分组：弹窗里点一行即选定；null=未分组，undefined=取消。 */
+interface GroupPickRequest {
+  title: string
+  current: number | null
+  /** 不列出的分组（例如目录当前所在分组，移动它没有意义） */
+  exclude?: number | null
+  /** 是否提供「未分组」这一目标 */
+  allowUngrouped?: boolean
+}
 const groupPickOpen = ref(false)
 const groupPickPath = ref('')
-const groupPickValue = ref<string | number>(-1)
+const groupPickTitle = ref('添加到分组')
+const groupPickCurrent = ref<number | null>(null)
+const groupPickExclude = ref<number | null>(null)
+const groupPickAllowUngrouped = ref(true)
 let groupPickResolve: ((value: number | null | undefined) => void) | null = null
-const groupPickOptions = computed<SelectOption[]>(() => [
-  ...spaces.items.map((item) => ({ label: item.name || `分组 #${item.id}`, value: item.id })),
-  { label: '未分组', value: -1 }
-])
+const groupPickGroups = computed(() =>
+  spaces.items
+    .filter((item) => item.id !== groupPickExclude.value)
+    .map((item) => ({
+      id: item.id,
+      name: item.name || `分组 #${item.id}`,
+      count: spaces.directories(item.id).length
+    }))
+)
 
-function promptPickGroup(path: string): Promise<number | null | undefined> {
+function promptPickGroup(
+  path: string,
+  request: GroupPickRequest
+): Promise<number | null | undefined> {
+  if (!spaces.items.some((item) => item.id !== request.exclude)) {
+    // 没有任何可选分组：别再弹一个空窗。
+    return Promise.resolve(request.allowUngrouped ? null : undefined)
+  }
   groupPickPath.value = path
-  groupPickValue.value = activeGroupId.value ?? -1
+  groupPickTitle.value = request.title
+  groupPickCurrent.value = request.current
+  groupPickExclude.value = request.exclude ?? null
+  groupPickAllowUngrouped.value = request.allowUngrouped !== false
   groupPickOpen.value = true
   return new Promise((resolve) => {
     groupPickResolve = resolve
   })
 }
 
-function confirmGroupPick(): void {
-  const value = groupPickValue.value
-  groupPickResolve?.(value === -1 ? null : Number(value))
+function onGroupPick(groupId: number | null): void {
+  groupPickResolve?.(groupId)
   groupPickResolve = null
   groupPickOpen.value = false
 }
@@ -1203,7 +1608,10 @@ async function onAddDirectory(seed = ''): Promise<void> {
     errorText.value = '只能拖入文件夹'
     return
   }
-  const targetGroupId = await promptPickGroup(path)
+  const targetGroupId = await promptPickGroup(path, {
+    title: '添加到分组',
+    current: activeGroupId.value ?? null
+  })
   if (targetGroupId === undefined) return
   if (targetGroupId === null) {
     spaces.addUngrouped(path)
@@ -1211,19 +1619,35 @@ async function onAddDirectory(seed = ''): Promise<void> {
     spaces.moveDirectory(path, groupIdOfDirectory(path), targetGroupId)
   }
   await refreshWorkspaces()
+  // 目录刚登记进本地缓存，侧栏用的是 store 的目录列表，这里显式重算一次，
+  // 避免只更新了名称却没把新目录画出来。
+  const scopeId = workspaceId.value
+  directories.value = scopeId ? spaces.directories(scopeId) : spaces.ungroupedDirectories()
   await selectDirectory(path)
   startNew()
 }
 
-/** 从所在分组/未分组移除目录；只是取消登记，不会删除本机文件。 */
-async function onDropDirectory(path: string): Promise<void> {
+/**
+ * 从所在分组/未分组移除目录；只是取消登记，不会删除本机文件。
+ * groupId 由侧栏行传入：分组行是分组 id，未分组行是 null。不能拿「当前作用域」
+ * 代替——侧栏会把所有分组都列出来，当前在未分组时点分组里的项目，用当前作用域
+ * 会删错列表（表现就是点了没反应）。
+ */
+async function onDropDirectory(path: string, groupId?: number | null): Promise<void> {
   const key = directoryKey(path)
-  const id = workspaceId.value
+  const activeId = workspaceId.value ?? null
+  const id = groupId === undefined ? activeId : groupId
+  // 宿主进程也记着这份历史目录，不一起忘掉的话下次启动会被「旧项目导入」复活。
+  await window.api?.loop.forgetWorkspace(path).catch(() => [])
   if (id) {
-    directories.value = spaces.removeDirectory(id, path)
+    const next = spaces.removeDirectory(id, path)
+    // 只有移除的是当前作用域里的目录，才动当前列表；否则会把别的分组的列表显示出来。
+    if (id === activeId) directories.value = next
+    // 目录归属以服务端为准，本地删完要把新列表推上去，否则刷新就被服务端覆盖回来。
+    void setWorkspaceDirectories(id, session.clientId, next).catch(() => [])
   } else {
     spaces.removeUngrouped(path)
-    directories.value = spaces.ungroupedDirectories()
+    if (!activeId) directories.value = spaces.ungroupedDirectories()
   }
   if (directoryKey(workspace.value) === key) {
     const next = id ? spaces.currentDirectory(id) : spaces.ungroupedCurrentDirectory()
@@ -1234,9 +1658,29 @@ async function onDropDirectory(path: string): Promise<void> {
 
 function startNew(): void {
   activeId.value = null
-  // 新对话不预设智能体：由用户选择，不选就交给服务端默认。
+  // 新对话的主智能体固定跟服务端默认；这里能选的只是「自动召唤谁」。
   agentId.value = ''
+  summonAgentId.value = ''
   errorText.value = ''
+  focusComposer()
+}
+
+/** 把光标交给输入框，新建对话后不用再点一下才能打字。 */
+function focusComposer(): void {
+  void nextTick(() => {
+    composerRef.value?.focus()
+    // 切作用域时路由会让页面重挂，第一帧可能还没有输入框，补一次。
+    window.setTimeout(() => composerRef.value?.focus(), 220)
+  })
+}
+
+/**
+ * 新项目：清空当前目录，第一条消息发送时再自动建目录。
+ * 侧栏顶部「新建对话」走这里，项目行上的「在该目录新建对话」才复用已有目录。
+ */
+function startNewProject(): void {
+  startNew()
+  workspace.value = ''
 }
 
 async function editAndSend(messageId: number, text: string): Promise<void> {
@@ -1251,7 +1695,7 @@ async function editAndSend(messageId: number, text: string): Promise<void> {
     return
   }
   if (!workspace.value) {
-    errorText.value = '先选择工作目录'
+    errorText.value = '这个会话还没有项目目录'
     return
   }
   errorText.value = ''
@@ -1280,6 +1724,7 @@ async function removeConversation(id: number): Promise<void> {
     onPositiveClick: async () => {
       await deleteConversation(id)
       conversations.value = conversations.value.filter((item) => item.id !== id)
+      window.api?.detailWindow?.notifyConversationsChanged()
       // 删掉会话就顺手中止它的后台运行，别留下跑向已删除会话的流。
       chatRuns.forget(id)
       if (activeId.value === id) startNew()
@@ -1304,6 +1749,7 @@ async function onRenameConfirm(title: string): Promise<void> {
     const saved = await renameConversation(target.id, value)
     target.title = saved?.title || value
     renameOpen.value = false
+    window.api?.detailWindow?.notifyConversationsChanged()
   } catch (err) {
     message.error(err instanceof Error ? err.message : '重命名失败')
   } finally {
@@ -1316,6 +1762,7 @@ async function refreshWorkspaces(): Promise<void> {
   if (!window.api?.loop) return
   const entries = await window.api.loop.listWorkspaceEntries().catch(() => [])
   workspaceNames.value = Object.fromEntries(entries.map((item) => [item.path, item.name]))
+  // 监听器会写缓存；这里不用额外处理。
 }
 
 /** 打开新建目录弹窗；拖入文件夹时直接带上路径。 */
@@ -1358,6 +1805,8 @@ async function onWorkspaceCreated(entry: { path: string }): Promise<void> {
   const alreadyGrouped = groupIdOfDirectory(entry.path) !== null
   const alreadyUngrouped = spaces.ungroupedDirectories().includes(entry.path)
   if (alreadyGrouped || alreadyUngrouped) {
+    const scopeId = workspaceId.value
+    directories.value = scopeId ? spaces.directories(scopeId) : spaces.ungroupedDirectories()
     // 编辑已有目录时顺手补一次 Git 地址，之前没探测到也不会被覆盖。
     const id = groupIdOfDirectory(entry.path)
     if (id) void spaces.rememberGit(id, [entry.path])
@@ -1372,10 +1821,81 @@ function openGroupCreate(): void {
   groupDialogOpen.value = true
 }
 
+/** 分组编辑（改名/改目录）保存后刷新侧栏。 */
+async function onGroupUpdated(): Promise<void> {
+  await refreshWorkspaces()
+}
+
 /** 分组创建成功：切到该分组。 */
 async function onGroupCreated(group: Workspace): Promise<void> {
   await spaces.load()
   await router.replace({ name: 'chat', query: { workspaceId: String(group.id) } })
+}
+
+/** 目录「移动到分组…」：选目标分组在弹窗里完成。 */
+async function onMovePrompt(path: string, fromGroupId: number | null): Promise<void> {
+  const picked = await promptPickGroup(path, {
+    title: '移动到分组',
+    current: fromGroupId,
+    exclude: fromGroupId,
+    allowUngrouped: true
+  })
+  if (picked === undefined || picked === fromGroupId) return
+  await onMoveDirectory(path, picked, fromGroupId)
+}
+
+/** 分组重命名：复用分组编辑弹窗。 */
+function openGroupRename(groupId: number): void {
+  const target = spaces.items.find((item) => item.id === groupId)
+  if (!target) return
+  editingGroup.value = target
+  groupDialogOpen.value = true
+}
+
+/**
+ * 删除分组：服务端没有硬删除，归档即可让分组从侧栏消失，目录与会话都还在。
+ * 先把目录转进未分组，避免这些项目跟着分组一起消失；本机文件夹不动。
+ */
+function onDeleteGroup(groupId: number): void {
+  const target = spaces.items.find((item) => item.id === groupId)
+  if (!target) return
+  const paths = spaces.directories(groupId)
+  const name = target.name || `分组 #${groupId}`
+  dialog.warning({
+    title: '删除分组',
+    content: paths.length
+      ? `「${name}」里的 ${paths.length} 个项目会转到未分组；本机文件夹和会话都不受影响。`
+      : `「${name}」是空分组，删除后不再出现在侧栏。`,
+    positiveText: '删除分组',
+    negativeText: '取消',
+    danger: true,
+    onPositiveClick: () => deleteGroupConfirmed(groupId)
+  })
+}
+
+/** 删除确认后的实际动作：目录先转未分组，再归档分组。 */
+async function deleteGroupConfirmed(groupId: number): Promise<void> {
+  const target = spaces.items.find((item) => item.id === groupId)
+  if (!target) return
+  const paths = spaces.directories(groupId)
+  for (const path of paths) {
+    if (!spaces.ungroupedDirectories().includes(path)) spaces.addUngrouped(path)
+  }
+  spaces.setDirectories(groupId, [])
+  try {
+    await spaces.archive(groupId)
+  } catch (err) {
+    errorText.value = err instanceof Error ? err.message : '删除分组失败'
+    return
+  }
+  if (activeGroupId.value === groupId) {
+    // 当前作用域被删：退回未分组，并优先进入刚转过来的目录。
+    await router.replace({ name: 'chat', query: {} })
+    const next = paths[0] || spaces.ungroupedDirectories()[0] || ''
+    if (next) await selectDirectory(next)
+    else startNew()
+  }
+  await refreshWorkspaces()
 }
 
 /** 目录「移动到分组」：更新绑定，必要时把当前视图切到目标作用域。 */
@@ -1403,7 +1923,7 @@ async function send(text: string, attachments: ChatAttachmentInput[] = []): Prom
   const contexts = composerContexts.value.filter((block) => text.includes(contextHeader(block)))
   if (!text && contexts.length === 0) return
   if (!spaceReady.value) {
-    errorText.value = '请先在主窗口选择一个分组或目录'
+    errorText.value = '空间还没准备好，稍等再发一次'
     restoreComposer(text)
     return
   }
@@ -1413,13 +1933,20 @@ async function send(text: string, attachments: ChatAttachmentInput[] = []): Prom
     restoreComposer(text)
     return
   }
-  if (!workspace.value) {
-    errorText.value = '先选择工作目录'
-    restoreComposer(text)
-    return
-  }
   // 引用头就地展开成代码块：消息里每条引用只出现一次，不会和草稿里的胶囊重复
-  const content = inlineContexts(text, contexts)
+  const inline = inlineContexts(text, contexts)
+  // @ 召唤：把「@名称」展开成机器可读的 <agent-mention>，气泡仍显示原话。
+  // 选了「自动召唤」的智能体时，每条消息都补一条标记，效果和用户手打 @ 一样。
+  let content = expandMentions(inline, agents.value).content
+  const autoSummon = summonAgentId.value
+    ? agents.value.find((agent) => agent.agentId === summonAgentId.value)
+    : undefined
+  if (
+    autoSummon?.agentId &&
+    !parseMentions(content).some((m) => m.agentId === autoSummon.agentId)
+  ) {
+    content = `${content}\n\n${mentionMarkup(autoSummon)}`
+  }
   const title = text ? text.slice(0, 24) : `查看 ${contexts[0]?.name || '代码'}`
   const generation = bootGeneration
   const selectedSpace = scopeId.value
@@ -1447,26 +1974,34 @@ async function send(text: string, attachments: ChatAttachmentInput[] = []): Prom
     }
   }
 
+  // 消息上屏前发送键先转圈：建会话/建连都可能要一会儿，别让人以为没点上。
+  beginPosting()
   // 建会话这一段才算「发送中」：拿到 id 后运行状态由 runStore 接管，
   // 这样第一个会话还在跑时，在同一个目录里新建的会话照样能发出去。
   creating.value = true
   try {
     if (!activeId.value) {
+      // 还没有项目目录就顺手建一个：用户不用先理解「选工作目录」。
+      const target = workspace.value || (await ensureProjectWorkspace(title))
+      if (disposed || generation !== bootGeneration) return
       const created = await createConversation({
         modelId: modelId.value,
         clientId: session.clientId,
         title,
-        workspace: workspace.value,
+        workspace: target,
         workspaceId: selectedSpace
       })
       if (disposed || generation !== bootGeneration) return
       conversations.value = [created, ...conversations.value]
+      window.api?.detailWindow?.notifyConversationsChanged()
       activeId.value = created.id
       // 新会话落库后把实际生效的智能体记到这条会话名下。
       rememberConversationAgent(created.id, effectiveAgentId())
+      if (summonAgentId.value) rememberSummonAgent(created.id, summonAgentId.value)
     }
   } catch (err) {
     if (disposed || generation !== bootGeneration) return
+    endPosting()
     reportSendError(err instanceof Error ? err.message : '发送失败', text)
     return
   } finally {
@@ -1486,6 +2021,7 @@ async function send(text: string, attachments: ChatAttachmentInput[] = []): Prom
       content,
       agentId: effectiveAgentId(),
       modelId: modelId.value ?? undefined,
+      workspaceId: selectedSpace,
       attachments
     })
     if (outcome.error && outcome.error !== '已停止') {
@@ -1497,15 +2033,21 @@ async function send(text: string, attachments: ChatAttachmentInput[] = []): Prom
     if (current && outcome.title) current.title = outcome.title
   } catch (err) {
     if (disposed || generation !== bootGeneration) return
+    endPosting()
     reportSendError(err instanceof Error ? err.message : '发送失败', text)
   } finally {
+    // 跑完还没有用户气泡（失败/被停止）：loading 收掉，别一直转。
+    endPosting()
     if (!disposed && generation === bootGeneration) stickToBottom(true)
   }
 }
 
-/** 停止当前会话的运行；后台别的会话不受影响。重复点击由运行中心忽略。 */
+/**
+ * 停止当前会话的运行；后台别的会话不受影响。重复点击由运行中心忽略。
+ */
 function stop(): void {
-  if (activeId.value) chatRuns.stop(activeId.value)
+  if (!activeId.value) return
+  chatRuns.stop(activeId.value)
 }
 
 async function resumeWithAnswer(payload: QuestionAnswerPayload): Promise<void> {
@@ -1520,6 +2062,7 @@ async function resumeWithAnswer(payload: QuestionAnswerPayload): Promise<void> {
     content: '',
     agentId: effectiveAgentId(),
     modelId: modelId.value ?? undefined,
+    workspaceId: scopeId.value,
     toolResults: [
       {
         toolCallId: payload.toolCallId,
@@ -1583,8 +2126,15 @@ async function onAnswerQuestion(payload: QuestionAnswerPayload): Promise<void> {
         item.kind === 'tool' && item.id === payload.toolCallId
     )
     if (current?.question && current.question.status === 'submitting') {
-      current.question.status = 'pending'
-      current.question.error = err instanceof Error ? err.message : '提交失败'
+      const message = err instanceof Error ? err.message : '提交失败'
+      // 服务端已经没有这条待答提问（运行已重启 / 已超时 / 已答过）：卡片再留成可编辑也提交不上。
+      if (message.includes('提问不存在')) {
+        current.question.status = 'done'
+        current.question.error = '这次提问已结束，直接在输入框里回复即可'
+      } else {
+        current.question.status = 'pending'
+        current.question.error = message
+      }
     }
   }
 }
@@ -1678,225 +2228,199 @@ function numberOrNull(value: string | null): number | null {
 </script>
 
 <template>
-  <div ref="rootRef" class="flex h-full min-h-0 text-[var(--ec-fg)]">
-    <WorkspaceNav v-if="isChat" active="chat" :has-group="Boolean(activeGroupId)" />
-    <DirectorySidebar
-      v-if="isChat"
-      :groups="sidebarGroups"
-      :ungrouped="ungroupedDirs"
-      :workspace="workspace"
-      :active-group-id="activeGroupId"
-      :workspace-names="workspaceNames"
-      @create="createConversationFromNav(workspace)"
-      @select="onSelectDirectory"
-      @open="onOpenDirectory"
-      @edit="openWorkspaceEdit"
-      @add-directory="openWorkspaceDialog()"
-      @add-folder="openWorkspaceDialog"
-      @drop-directory="onDropDirectory"
-      @add-group="openGroupCreate"
-      @move-directory="onMoveDirectory"
-    />
+  <div class="flex h-full min-h-0 text-[var(--ec-fg)]">
+    <SidebarColumn v-if="isChat" active="chat">
+      <DirectorySidebar
+        v-if="isChat"
+        :groups="sidebarGroups"
+        :ungrouped="ungroupedDirs"
+        :workspace="workspace"
+        :active-group-id="activeGroupId"
+        :workspace-names="displayNames"
+        :activity="directoryActivity"
+        :loading="!spaceReady && !spaces.bootedOnce"
+        @create="onCreateFromSidebar"
+        @select="onSelectDirectory"
+        @open="onOpenDirectory"
+        @edit="openWorkspaceEdit"
+        @add-directory="openWorkspaceDialog()"
+        @add-folder="openWorkspaceDialog"
+        @drop-directory="onDropDirectory"
+        @add-group="openGroupCreate"
+        @move-directory="onMoveDirectory"
+        @move-prompt="onMovePrompt"
+        @rename-group="openGroupRename"
+        @delete-group="onDeleteGroup"
+        @open-todos="onOpenDirectoryTodos"
+        @open-run="onOpenDirectoryRun"
+        @open-terminal="onOpenDirectoryTerminal"
+      />
+    </SidebarColumn>
     <section class="ec-stage flex min-w-0 flex-1 flex-col">
+      <!-- 标题栏即主区域页签栏：对话 / 任务 / 编辑器 / Git，末尾是新增按钮；空白处可拖动窗口 -->
       <header
-        class="window-drag flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[var(--ec-border)] px-5"
+        class="flex h-12 shrink-0 items-center gap-3 border-b border-[var(--ec-border)] px-4"
+        :class="mac && 'window-drag'"
       >
-        <p class="min-w-0 truncate text-sm text-[var(--ec-fg)]">
-          {{ conversations.find((item) => item.id === activeId)?.title || '新对话' }}
-        </p>
-        <div class="flex shrink-0 items-center gap-1">
-          <button
-            ref="conversationAnchor"
-            type="button"
-            class="relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors"
-            :class="
-              conversationOpen
-                ? 'bg-[var(--ec-canvas-inset)] text-[var(--ec-fg)]'
-                : 'text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]'
-            "
-            title="会话列表（当前目录）"
-            aria-label="会话列表"
-            :aria-expanded="conversationOpen"
-            @click="conversationOpen = !conversationOpen"
-          >
-            <HistoryIcon width="16" height="16" />
-            <span
-              v-if="conversationOpen"
-              class="absolute -bottom-0.5 left-1/2 h-0.5 w-3 -translate-x-1/2 rounded-full bg-[var(--ec-accent)]"
-            />
-          </button>
-          <button
-            type="button"
-            class="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ec-fg-muted)] transition-colors hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-            title="代码编辑器（当前目录）"
-            :disabled="!workspace"
-            @click="onQuickAction('editor')"
-          >
-            <CodeIcon width="16" height="16" />
-          </button>
-          <button
-            type="button"
-            class="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ec-fg-muted)] transition-colors hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-            title="Git 源代码管理（当前目录）"
-            :disabled="!workspace"
-            @click="onQuickAction('git')"
-          >
-            <GitBranchIcon width="16" height="16" />
-          </button>
-          <button
-            type="button"
-            data-todo-anchor
-            class="relative flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ec-fg-muted)] transition-colors hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]"
-            title="待办"
-            @click="openTodoOverlay()"
-          >
-            <CheckSquareIcon width="16" height="16" />
-            <span
-              v-if="todoBadge"
-              class="absolute -right-0.5 -top-0.5 min-w-[15px] rounded-full bg-[var(--ec-danger)] px-1 py-[1px] text-center text-[10px] font-semibold leading-none text-white"
-              :title="`${todoPendingCount} 条待办未完成`"
-            >
-              {{ todoBadge }}
-            </span>
-          </button>
-          <button
-            type="button"
-            class="relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors"
-            :class="
-              terminalOpen
-                ? 'bg-[color-mix(in_srgb,var(--ec-accent)_16%,transparent)] text-[var(--ec-accent)]'
-                : 'text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]'
-            "
-            title="终端（当前目录）"
-            aria-label="打开终端"
-            :aria-expanded="terminalOpen"
-            @click="terminalOpen = !terminalOpen"
-          >
-            <TerminalPromptIcon width="16" height="16" />
-            <span
-              v-if="terminalBadge"
-              class="absolute -right-0.5 -top-0.5 min-w-[15px] rounded-full bg-[var(--ec-accent)] px-1 py-[1px] text-center text-[10px] font-semibold leading-none text-white"
-              :title="`当前目录还有 ${terminalBadge} 个终端在后台`"
-            >
-              {{ terminalBadge }}
-            </span>
-          </button>
-        </div>
-      </header>
-      <!-- 终端弹窗：锚在待办图标底边，向右工具条左侧展开 -->
-      <TerminalPopover
-        v-model:show="terminalOpen"
-        :anchor="todoAnchor"
-        :cwd="workspace"
-        :dir-label="devDirLabel"
-        :open-session-id="terminalOpenSessionId"
-      />
-      <div class="relative flex min-h-0 flex-1 flex-col">
-        <div
-          ref="scroller"
-          class="min-h-0 flex-1 overflow-auto [overflow-anchor:none]"
-          @wheel.passive="onWheelIntent"
-          @scroll.passive="onScrollerScroll"
+        <MainTabBar
+          v-model="mainTab"
+          :tabs="mainTabs"
+          :disabled="!workspace"
+          @add-editor="openEditorTab"
+          @add-git="openGitTab"
+        />
+        <!-- 详情面板开关：面板默认收起，展开后右侧才让出宽度 -->
+        <button
+          type="button"
+          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors"
+          :class="
+            detailPanelStore.open
+              ? 'bg-[var(--ec-canvas-inset)] text-[var(--ec-fg)]'
+              : 'text-[var(--ec-fg-muted)] hover:bg-[var(--ec-canvas-inset)] hover:text-[var(--ec-fg)]'
+          "
+          :title="detailPanelStore.open ? '收起详情面板' : '展开详情面板'"
+          :aria-label="detailPanelStore.open ? '收起详情面板' : '展开详情面板'"
+          :aria-pressed="detailPanelStore.open"
+          @click="detailPanelStore.toggleOpen()"
         >
-          <ChatTimeline
-            :items="timeline"
-            :sending="sending"
-            :conversation-id="activeId ?? undefined"
-            :skill-names="agentSkills.map((skill) => skill.name)"
-            :skills="agentSkills"
-            @refresh-skills="onRefreshSkills"
-            @reload-agents="reloadAgents"
-            @answer="onAnswerQuestion"
-            @edit-send="editAndSend"
-            @open-ref="openEditorAt"
-            @load-earlier="onLoadEarlier"
-          />
-        </div>
-      </div>
-      <!-- 发送失败浮窗：压在输入框上方，可复制、可反馈；原文已回填到输入框 -->
-      <RunErrorBanner
-        v-if="sendError"
-        :text="sendError.text"
-        :prompt="sendError.prompt"
-        :restored="!!sendError.prompt && composerDraft.trim() === sendError.prompt.trim()"
-        :feedback-state="sendErrorFeedback"
-        :feedback-error="sendErrorFeedbackText"
-        @close="closeSendError"
-        @feedback="feedbackSendError"
-      />
-      <!-- 排队中的消息：当前这一轮没结束时先排着，跑完自动发 -->
-      <div v-if="queuedMessages.length" class="px-4 pt-2">
-        <div class="mx-auto flex max-w-3xl flex-col gap-1">
+          <PanelRightIcon width="15" height="15" />
+        </button>
+      </header>
+      <div v-show="mainTab === 'chat'" class="flex min-h-0 flex-1 flex-col">
+        <div class="relative flex min-h-0 flex-1 flex-col">
           <div
-            v-for="item in queuedMessages"
-            :key="item.id"
-            class="flex items-center gap-2 rounded-lg border border-[var(--ec-field-border)] bg-[var(--ec-canvas-inset)] px-2.5 py-1.5 text-xs"
+            ref="scroller"
+            class="min-h-0 flex-1 overflow-auto [overflow-anchor:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            @wheel.passive="onWheelIntent"
+            @scroll.passive="onScrollerScroll"
           >
-            <span class="shrink-0 text-[var(--ec-fg-muted)]">待发送</span>
-            <button
-              type="button"
-              class="min-w-0 flex-1 truncate text-left text-[var(--ec-fg)]"
-              :title="`${item.content}\n\n点击收回输入框重新编辑`"
-              @click="pullQueued(item)"
+            <ChatTimeline
+              :items="timeline"
+              :sending="sending"
+              :conversation-id="activeId ?? undefined"
+              :skill-names="agentSkills.map((skill) => skill.name)"
+              :skills="agentSkills"
+              @refresh-skills="onRefreshSkills"
+              @reload-agents="reloadAgents"
+              @answer="onAnswerQuestion"
+              @edit-send="editAndSend"
+              @open-ref="openEditorAt"
+              @load-earlier="onLoadEarlier"
+            />
+          </div>
+          <!-- 原生滚动条隐藏，改成移入才浮现的悬浮条，不占正文宽度 -->
+          <OverlayScrollbar :target="scroller" />
+        </div>
+        <!-- 发送失败浮窗：压在输入框上方，可复制、可反馈；原文已回填到输入框 -->
+        <RunErrorBanner
+          v-if="sendError"
+          :text="sendError.text"
+          :prompt="sendError.prompt"
+          :restored="!!sendError.prompt && composerDraft.trim() === sendError.prompt.trim()"
+          :feedback-state="sendErrorFeedback"
+          :feedback-error="sendErrorFeedbackText"
+          @close="closeSendError"
+          @feedback="feedbackSendError"
+        />
+        <!-- 排队中的消息：当前这一轮没结束时先排着，跑完自动发 -->
+        <div v-if="queuedMessages.length" class="px-4 pt-2">
+          <div class="mx-auto flex max-w-3xl flex-col gap-1">
+            <div
+              v-for="item in queuedMessages"
+              :key="item.id"
+              class="flex items-center gap-2 rounded-lg border border-[var(--ec-field-border)] bg-[var(--ec-canvas-inset)] px-2.5 py-1.5 text-xs"
             >
-              {{ item.content }}
-            </button>
-            <button
-              type="button"
-              class="grid h-5 w-5 shrink-0 place-items-center rounded text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
-              title="移出队列"
-              aria-label="移出队列"
-              @click="removeQueued(item.id)"
-            >
-              <XIcon class="h-3 w-3" />
-            </button>
+              <span class="shrink-0 text-[var(--ec-fg-muted)]">待发送</span>
+              <button
+                type="button"
+                class="min-w-0 flex-1 truncate text-left text-[var(--ec-fg)]"
+                :title="`${item.content}\n\n点击收回输入框重新编辑`"
+                @click="pullQueued(item)"
+              >
+                {{ item.content }}
+              </button>
+              <button
+                type="button"
+                class="grid h-5 w-5 shrink-0 place-items-center rounded text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
+                title="移出队列"
+                aria-label="移出队列"
+                @click="removeQueued(item.id)"
+              >
+                <XIcon class="h-3 w-3" />
+              </button>
+            </div>
           </div>
         </div>
+        <ChatComposer
+          ref="composerRef"
+          v-model:model-id="modelId"
+          :agent-id="agentId"
+          :agents="agents"
+          :models="models"
+          :sending="sending"
+          :posting="posting"
+          :stopping="stopping"
+          :skills="agentSkills"
+          :agents-loading="agentsLoading"
+          :agents-error="agentsError"
+          :summon-agent-id="summonAgentId"
+          :seed="composerSeed"
+          :seed-key="composerSeedKey"
+          @send="send"
+          @draft-change="onDraftChange"
+          @update:summon-agent-id="onSummonSelect"
+          @stop="stop"
+          @open-ref="openEditorAt"
+          @quick-action="onQuickAction"
+          @refresh-skills="onRefreshSkills"
+          @reload-agents="reloadAgents"
+        />
       </div>
-      <ChatComposer
-        ref="composerRef"
-        v-model:model-id="modelId"
-        :agent-id="agentId"
-        :agents="agents"
-        :models="models"
-        :sending="sending"
-        :stopping="stopping"
-        :skills="agentSkills"
-        :agents-loading="agentsLoading"
-        :agents-error="agentsError"
-        :seed="composerSeed"
-        :seed-key="composerSeedKey"
-        @send="send"
-        @draft-change="onDraftChange"
-        @update:agent-id="onAgentSelect"
-        @stop="stop"
-        @open-ref="openEditorAt"
-        @quick-action="onQuickAction"
-        @refresh-skills="onRefreshSkills"
-        @reload-agents="reloadAgents"
-      />
+      <!-- 任务页签：和编辑器 / Git 一样铺满主区域；只在该页签激活时挂载，切走停掉轮询 -->
+      <div v-if="mainTab === 'schedules'" class="flex min-h-0 flex-1 flex-col">
+        <SchedulePanel :initial-task-id="scheduleTaskId" @open-chat="onScheduleOpenChat" />
+      </div>
+      <!-- 编辑器页签：主区域整块让给工作区编辑器；右侧详情面板有自己的一套页签，互不影响 -->
+      <div v-show="mainTab === 'editor'" class="flex min-h-0 flex-1 flex-col">
+        <WorkspaceTabView
+          v-if="mainTabs.some((tab) => tab.id === 'editor')"
+          ref="editorRef"
+          :dir="workspace"
+          :show-tree="true"
+          tree-side="left"
+          @add-context="onDevAddContext"
+        />
+      </div>
+      <!-- Git 页签：整块给源码管理；只在该页签激活时挂载，切走就停掉状态轮询 -->
+      <div
+        v-if="mainTab === 'git' && mainTabs.some((tab) => tab.id === 'git')"
+        class="flex min-h-0 flex-1 flex-col"
+      >
+        <GitPanel :dir="workspace" @open-file="onOpenFileInEditor" />
+      </div>
     </section>
-    <ConversationPopover
-      v-if="isChat"
-      v-model:show="conversationOpen"
-      :anchor="conversationAnchor"
+    <DetailPanel
+      v-if="!detailPoppedOut"
+      ref="detailPanelRef"
+      :dir="workspace"
+      :dir-label="devDirLabel"
+      :suspended="detailSuspended"
+      mode="docked"
+      :workspace-id="scopeId"
       :conversations="currentConversations"
-      :active-id="activeId"
-      :workspace="workspace"
-      :default-workspace="defaultWorkspace"
+      :conversation-id="activeId"
       :runs="runStore.runs"
-      @select="selectConversation"
-      @create="createConversationFromNav(workspace)"
-      @rename="openRename"
-      @remove="removeConversation"
-      @acknowledge="runStore.acknowledge"
+      @popout="popOutDetail"
+      @select-conversation="selectConversation"
+      @rename-conversation="openRename"
+      @remove-conversation="removeConversation"
+      @acknowledge-run="runStore.acknowledge"
     />
     <WorkspaceDialog
       v-model:show="workspaceDialogOpen"
       :initial-path="workspaceDialogSeed"
       :initial-name="workspaceDialogName"
       :mode="workspaceDialogMode"
-      :default-workspace="defaultWorkspace"
       @created="onWorkspaceCreated"
     />
     <RenameDialog
@@ -1909,35 +2433,17 @@ function numberOrNull(value: string | null): number | null {
       v-model:show="groupDialogOpen"
       :workspace="editingGroup"
       @created="onGroupCreated"
+      @updated="onGroupUpdated"
     />
-    <UiDialog
+    <GroupPickDialog
       :show="groupPickOpen"
-      title="添加到分组"
-      width="26rem"
-      :mask-closable="true"
+      :title="groupPickTitle"
+      :path="groupPickPath"
+      :groups="groupPickGroups"
+      :current="groupPickCurrent"
+      :allow-ungrouped="groupPickAllowUngrouped"
       @update:show="cancelGroupPick"
-    >
-      <div class="flex flex-col gap-3">
-        <p class="truncate text-xs text-[var(--ec-fg-muted)]" :title="groupPickPath">
-          {{ groupPickPath }}
-        </p>
-        <label class="block">
-          <span class="text-xs text-[var(--ec-fg-muted)]">所属分组</span>
-          <UiSelect v-model="groupPickValue" class="mt-1" :options="groupPickOptions" />
-        </label>
-      </div>
-      <template #footer>
-        <UiButton @click="cancelGroupPick">取消</UiButton>
-        <UiButton type="primary" @click="confirmGroupPick">确定</UiButton>
-      </template>
-    </UiDialog>
-    <DevOverlay
-      ref="devOverlayRef"
-      v-model:show="devOverlayShow"
-      :dir="workspace"
-      :dir-label="devDirLabel"
-      @add-context="onDevAddContext"
-      @fill-chat="onTodoFill"
+      @pick="onGroupPick"
     />
   </div>
 </template>

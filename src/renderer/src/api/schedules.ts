@@ -41,6 +41,7 @@ function toTask(raw: Partial<ScheduledTask> & Record<string, unknown>): Schedule
   return {
     id: raw.id,
     workspaceId: optionalId(raw.workspaceId),
+    clientId: typeof raw.clientId === 'string' ? raw.clientId : '',
     kind: raw.kind === 'daily' ? 'daily' : 'scheduled',
     name: typeof raw.name === 'string' ? raw.name : '',
     prompt: typeof raw.prompt === 'string' ? raw.prompt : '',
@@ -70,7 +71,7 @@ function toTask(raw: Partial<ScheduledTask> & Record<string, unknown>): Schedule
   }
 }
 
-/** 服务端 workspaceId 原样保留：0 表示历史任务，缺省表示未归属。 */
+/** 服务端 workspaceId 原样保留：0 表示未分组，缺省表示旧数据没带归属。 */
 function optionalId(value: unknown): number | undefined {
   const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
   if (!Number.isInteger(parsed) || parsed < 0) return undefined

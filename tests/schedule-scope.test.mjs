@@ -8,13 +8,12 @@
 import { scopeRuns, scopeTasks } from '../src/renderer/src/views/schedules/scope.ts'
 
 let failed = 0
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+
 function check(name, ok, detail = '') {
   if (!ok) failed += 1
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail && !ok ? `  — ${detail}` : ''}`)
 }
 
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function task(id, workspaceId) {
   return { id, workspaceId }
 }
@@ -35,9 +34,26 @@ check(
   '不返回其他空间任务',
   scopeTasks(tasks, 2).every((t) => t.id === 'b-1')
 )
-check('0/undefined 旧任务不混入空间', !scopeTasks(tasks, 1).some((t) => t.id.startsWith('legacy')))
-check('无有效空间 ID 返回空列表', scopeTasks(tasks, undefined).length === 0)
-check('空间 ID 为 0 返回空列表', scopeTasks(tasks, 0).length === 0)
+check('0/undefined 旧任务不混入分组', !scopeTasks(tasks, 1).some((t) => t.id.startsWith('legacy')))
+check('无有效作用域返回空列表', scopeTasks(tasks, undefined).length === 0)
+check(
+  '未分组（0）只返回未归属任务',
+  JSON.stringify(scopeTasks(tasks, 0).map((t) => t.id)) === '["legacy-zero","legacy-missing"]'
+)
+
+const clientTasks = [
+  { id: 'mine-zero', workspaceId: 0, clientId: 'client-a' },
+  { id: 'other-zero', workspaceId: 0, clientId: 'client-b' },
+  { id: 'mine-group', workspaceId: 1, clientId: 'client-b' }
+]
+check(
+  '未分组按 clientId 只取本机任务',
+  JSON.stringify(scopeTasks(clientTasks, 0, 'client-a').map((t) => t.id)) === '["mine-zero"]'
+)
+check(
+  '分组任务不看 clientId',
+  JSON.stringify(scopeTasks(clientTasks, 1, 'client-a').map((t) => t.id)) === '["mine-group"]'
+)
 
 const runs = [
   { id: 'r-a1', taskId: 'a-1' },

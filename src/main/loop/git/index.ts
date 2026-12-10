@@ -4,7 +4,6 @@ import { inside } from '../editorFs'
 import { blameFile } from './blame'
 import { branchOp, listBranches, type BranchAction } from './branch'
 import { commit, discardFiles, stageFiles, unstageFiles } from './commit'
-import { commitContext } from './context'
 import { diffFile, inlineChanges, type DiffOptions } from './diff'
 import { imageDiff, isImagePath } from './image'
 import { listBackups } from './guard'
@@ -161,10 +160,6 @@ export function registerGitIpc(): void {
   ipcMain.handle(GitChannel.log, (_event, root: string, opts?: LogOptions) =>
     gitLog(rootOf(root), opts || {})
   )
-
-  // 生成提交说明前的只读收集：暂存区优先，其次工作区。不做路径白名单，
-  // 文件清单完全来自 status，不接受渲染层传路径。
-  ipcMain.handle(GitChannel.commitContext, (_event, root: string) => commitContext(rootOf(root)))
 
   ipcMain.handle(GitChannel.commitDetail, (_event, root: string, oid: string) =>
     gitCommitDetail(rootOf(root), String(oid || ''))

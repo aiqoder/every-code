@@ -12,18 +12,16 @@ import { resolveTicks } from '../src/shared/schedule.ts'
 const matchTicks = resolveTicks
 
 let failed = 0
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+
 function check(name, ok, detail = '') {
   if (!ok) failed += 1
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail && !ok ? `  — ${detail}` : ''}`)
 }
 
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function task(id, prompt) {
   return { id, prompt }
 }
 
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function run(id, taskId) {
   return { id, taskId }
 }

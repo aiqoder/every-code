@@ -26,10 +26,20 @@ import { useSessionStore } from './sessionStore'
 export const useWorkspaceStore = defineStore('workspaces', () => {
   const session = useSessionStore()
   const items = ref<Workspace[]>([])
+  /**
+   * 目录列表存在 localStorage 里，不是 ref。每次写入递增这个版本号，
+   * 让读目录的 computed（侧栏分组、未分组列表）能跟着重算。
+   */
+  const dirsVersion = ref(0)
   /** 已归档的空间。只在用户主动展开「已归档」时加载，平时不占列表。 */
   const archivedItems = ref<Workspace[]>([])
   const archivedLoading = ref(false)
   const loading = ref(false)
+  /**
+   * 是否已经成功加载过一次分组：页面按分组作用域重挂载时，store 还在，
+   * 侧栏可以直接用现有列表，不必再显示「正在读取项目」。
+   */
+  const bootedOnce = ref(false)
   const error = ref('')
   const migrationWarning = ref('')
   let generation = 0
@@ -51,6 +61,7 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
       error.value = ''
       migrationWarning.value = ''
       loading.value = false
+      bootedOnce.value = false
       pending = null
       importing = null
       legacyLoaded = false
@@ -122,6 +133,7 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
   }
 
   function readUngrouped(): string[] {
+    void dirsVersion.value
     try {
       return normalize(JSON.parse(localStorage.getItem(ungroupedKey()) || '[]'))
     } catch {
@@ -138,6 +150,7 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
     } catch {
       // localStorage 不可用时本次只在内存里生效。
     }
+    dirsVersion.value += 1
     return list
   }
 
@@ -167,6 +180,7 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
   }
 
   function readDirs(id: number): string[] {
+    void dirsVersion.value
     let saved: string[] = []
     try {
       saved = normalize(JSON.parse(localStorage.getItem(dirsKey(id)) || '[]'))
@@ -186,8 +200,9 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
       // 旧的单目录键已经并入列表，删掉避免两处状态打架。
       localStorage.removeItem(legacyKey(id))
     } catch {
-      // localStorage 不可用时本次只在内存里生效；刷新后由默认目录兜底。
+      // localStorage 不可用时本次只在内存里生效。
     }
+    dirsVersion.value += 1
     return list
   }
 
@@ -353,10 +368,13 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
 
   function removeDirectory(id: number, path: string): string[] {
     const target = path.trim()
+    // 必须先判断「是不是当前目录」再删：删完再读会回落到 next[0]，永远比不出结果，
+    // 留下一个指向已删目录的 current，重启后又被恢复回来。
+    const wasCurrent = currentDirectory(id) === target
     const next = readDirs(id).filter((item) => item !== target)
     writeDirs(id, next)
     forgetGit(id, [target])
-    if (currentDirectory(id) === target) setCurrentDirectory(id, next[0] || '')
+    if (wasCurrent) setCurrentDirectory(id, next[0] || '')
     return next
   }
 
@@ -381,8 +399,10 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
 
   function removeUngrouped(path: string): string[] {
     const target = path.trim()
+    // 同上：先记下当前目录，删完再比会读到回落值，导致 current 残留、重启后目录复活。
+    const wasCurrent = ungroupedCurrentDirectory() === target
     const next = writeUngrouped(readUngrouped().filter((item) => item !== target))
-    if (ungroupedCurrentDirectory() === target) setUngroupedCurrentDirectory(next[0] || '')
+    if (wasCurrent) setUngroupedCurrentDirectory(next[0] || '')
     return next
   }
 
@@ -493,6 +513,7 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
         items.value = result
         // 目录归属以服务端为准；失败时静默降级为本地缓存，不阻塞空间列表。
         await syncDirectories(result, current)
+        bootedOnce.value = true
       } catch (err) {
         if (current !== generation) return
         error.value = err instanceof Error ? err.message : '读取分组失败'
@@ -647,6 +668,7 @@ export const useWorkspaceStore = defineStore('workspaces', () => {
     currentDirectory,
     setCurrentDirectory,
     systemDefault,
-    importLegacy
+    importLegacy,
+    bootedOnce
   }
 })

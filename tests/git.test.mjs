@@ -43,23 +43,9 @@ async function main() {
         commit: '/src/main/loop/git/commit.ts',
         stash: '/src/main/loop/git/stash.ts',
         worktree: '/src/main/loop/git/worktree.ts',
-        guard: '/src/main/loop/git/guard.ts',
-        context: '/src/main/loop/git/context.ts'
+        guard: '/src/main/loop/git/guard.ts'
       },
-      async ({
-        status,
-        blame,
-        repo,
-        diff,
-        image,
-        log,
-        branch,
-        commit,
-        stash,
-        guard,
-        worktree,
-        context
-      }) => {
+      async ({ status, blame, repo, diff, image, log, branch, commit, stash, guard, worktree }) => {
         // 1. status v2 -z 解析：已暂存修改、未暂存修改、未跟踪、冲突。
         const porcelain = [
           '1 M. N 100644 100644 100644 abc123 def456 staged.ts',
@@ -366,21 +352,6 @@ async function main() {
           `${untrackedDiff.added}`
         )
 
-        // 7b. 提交说明上下文：暂存区为空时退回工作区，未跟踪文件也要进补丁。
-        const ctxWork = await context.commitContext(root)
-        check('未暂存时按工作区收集', ctxWork.ok && ctxWork.staged === false, ctxWork.error || '')
-        check(
-          '上下文含已修改与未跟踪文件',
-          ctxWork.files.some((f) => f.rel === 'a.ts') && ctxWork.files.some((f) => f.rel === 'b.ts')
-        )
-        check(
-          '工作区补丁包含未跟踪文件内容',
-          ctxWork.patch.includes('b.ts') && ctxWork.patch.includes('+export const z = 3'),
-          ctxWork.patch.slice(0, 80)
-        )
-        check('上下文带最近提交风格', ctxWork.recent.includes('init'))
-        check('上下文带当前分支', ctxWork.branch === 'main', ctxWork.branch || '')
-
         // 8. 行内变更：第 1 行被改，应进 modified。
         const inline = await diff.inlineChanges(root, 'a.ts')
         check('行内变更返回成功', inline.ok, inline.error || '')
@@ -399,20 +370,6 @@ async function main() {
         check(
           '暂存后进入 staged 分组',
           st2.staged.some((f) => f.rel === 'a.ts')
-        )
-
-        // 9b. 暂存区非空时，提交说明上下文只取暂存区。
-        const ctxStaged = await context.commitContext(root)
-        check('暂存区优先', ctxStaged.ok && ctxStaged.staged === true, ctxStaged.error || '')
-        check(
-          '暂存上下文只含暂存文件',
-          ctxStaged.files.length === 1 && ctxStaged.files[0].rel === 'a.ts',
-          ctxStaged.files.map((f) => f.rel).join(',')
-        )
-        check(
-          '暂存补丁不含未跟踪文件',
-          !ctxStaged.patch.includes('b.ts'),
-          ctxStaged.patch.slice(0, 80)
         )
 
         const diffStage = await diff.diffFile(root, 'a.ts', { staged: true })

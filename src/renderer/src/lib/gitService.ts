@@ -2,7 +2,6 @@ import type {
   BlameResult,
   GitBackupList,
   GitBranchListResult,
-  GitCommitContext,
   GitCommitDetail,
   GitCommitInput,
   GitDiffResult,
@@ -51,14 +50,6 @@ const statusFallback: GitStatusResult = {
 }
 const blameFallback: BlameResult = { ok: false, error: '桌面端不可用', tracked: false, lines: [] }
 const mutationFallback: GitMutationResult = { ok: false, error: '桌面端不可用' }
-const commitContextFallback: GitCommitContext = {
-  ok: false,
-  error: '桌面端不可用',
-  staged: false,
-  files: [],
-  patch: '',
-  recent: []
-}
 
 export const gitService = {
   async repo(dir: string): Promise<GitRepoInfo> {
@@ -253,17 +244,6 @@ export const gitService = {
       return await api.commitDetail(dir, oid)
     } catch (err) {
       return { ok: false, error: errText(err) }
-    }
-  },
-
-  /** 收集生成提交说明的上下文；暂存区优先，其次工作区。 */
-  async commitContext(dir: string): Promise<GitCommitContext> {
-    const api = gitApi()
-    if (!api || !dir) return commitContextFallback
-    try {
-      return await api.commitContext(dir)
-    } catch (err) {
-      return { ...commitContextFallback, error: errText(err) }
     }
   },
 

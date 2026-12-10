@@ -1,15 +1,22 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type {
+  AgentPackageIcon,
+  AgentPackageInstallResult,
   ConnectorCatalog,
   ConnectorConfig,
+  InstalledAgentPackage,
   LocalKind,
   LocalLibrary
 } from '../shared/local'
-import type { LoopExecutionStatus, WorkspaceEntry } from '../shared/loop'
+import type { LoopExecutionStatus, WorkspaceEntry, WorkspaceProject } from '../shared/loop'
 import type { UpdateCheckResult, UpdateStatus } from '../shared/updater'
 import type { LegacyScheduleRead } from '../shared/schedule'
-import type { TodoReminderEntry } from '../shared/todo'
+import {
+  DetailWindowChannel,
+  type DetailWindowClosedEvent,
+  type DetailWindowOpenRequest
+} from '../shared/detailWindow'
 import {
   ProcessManagerChannel,
   type ProcessTree,
@@ -25,6 +32,18 @@ import {
   type TerminalCreateResult,
   type TerminalSessionInfo
 } from '../shared/terminal'
+import { SshChannel, type SshProfile, type SshSaveRequest, type SshTestResult } from '../shared/ssh'
+import {
+  BrowserChannel,
+  type BrowserBounds,
+  type BrowserChangedEvent,
+  type BrowserCreateRequest,
+  type BrowserTabInfo,
+  type BrowserWindowFocusEvent,
+  type BrowserOpenRequestEvent,
+  type BrowserPanelOpenEvent,
+  type BrowserTabCreatedEvent
+} from '../shared/browser'
 import type {
   EditorContentSearch,
   EditorDefinitionResult,
@@ -39,7 +58,6 @@ import {
   GitChannel,
   type BlameResult,
   type GitBranchListResult,
-  type GitCommitContext,
   type GitCommitDetail,
   type GitCommitInput,
   type GitIgnoredResult,
@@ -84,8 +102,13 @@ const api = {
     },
     getWorkspace: (): Promise<string> => ipcRenderer.invoke('loop:get-workspace'),
     defaultWorkspace: (): Promise<string> => ipcRenderer.invoke('loop:default-workspace'),
+    forgetWorkspace: (path: string): Promise<WorkspaceEntry[]> =>
+      ipcRenderer.invoke('loop:forget-workspace', path),
     listWorkspaceEntries: (): Promise<WorkspaceEntry[]> =>
       ipcRenderer.invoke('loop:list-workspace-entries'),
+    /** 在作品根目录下按会话标题新建项目目录；本机没装 git 时不会建仓库。 */
+    createProject: (title: string): Promise<WorkspaceProject> =>
+      ipcRenderer.invoke('loop:create-project', title),
     setWorkspace: (path: string): Promise<string> => ipcRenderer.invoke('loop:set-workspace', path),
     setWorkspaceName: (path: string, name: string): Promise<WorkspaceEntry[]> =>
       ipcRenderer.invoke('loop:set-workspace-name', path, name),
@@ -112,7 +135,37 @@ const api = {
     openDir: (kind: LocalKind): Promise<void> => ipcRenderer.invoke('local:open-dir', kind),
     /** 登记服务端 MCP slug → 本机 slug 的映射，供回调路由。 */
     saveAliases: (pairs: Record<string, string>): Promise<void> =>
-      ipcRenderer.invoke('local:save-aliases', pairs)
+      ipcRenderer.invoke('local:save-aliases', pairs),
+    /** 选一个 .cpk / .agent 解包安装；取消时返回 null。 */
+    installPackage: (): Promise<AgentPackageInstallResult | null> =>
+      ipcRenderer.invoke('local:install-package'),
+    /** 按文件路径安装（商店下载后落临时文件、或窗口拖入）。 */
+    installPackageFile: (file: string): Promise<AgentPackageInstallResult> =>
+      ipcRenderer.invoke('local:install-package-file', file),
+    /** 按字节安装（商店下载的 base64）；sha256 由商店版本记录提供。 */
+    installPackageBytes: (
+      base64: string,
+      source: string,
+      sha256?: string
+    ): Promise<AgentPackageInstallResult> =>
+      ipcRenderer.invoke('local:install-package-bytes', base64, source, sha256),
+    listPackages: (): Promise<InstalledAgentPackage[]> => ipcRenderer.invoke('local:list-packages'),
+    /** 按包 id 删除它落盘的技能、工具和资产；服务端条目由渲染层先行删除。 */
+    uninstallPackage: (id: string): Promise<InstalledAgentPackage> =>
+      ipcRenderer.invoke('local:uninstall-package', id),
+    /** 读一个安装包的落盘信息；没装过返回 null。 */
+    packageGet: (id: string): Promise<InstalledAgentPackage | null> =>
+      ipcRenderer.invoke('local:package-get', id),
+    /** 包自带头像图片（data URL）；没带图标时返回 null。 */
+    packageIcon: (id: string): Promise<AgentPackageIcon | null> =>
+      ipcRenderer.invoke('local:package-icon', id),
+    /** 包配置界面读写自己的配置值。 */
+    packageEnv: (id: string): Promise<Record<string, string>> =>
+      ipcRenderer.invoke('local:package-env', id),
+    savePackageEnv: (id: string, values: Record<string, string>): Promise<Record<string, string>> =>
+      ipcRenderer.invoke('local:package-env-set', id, values),
+    clearPackageEnv: (id: string): Promise<Record<string, string>> =>
+      ipcRenderer.invoke('local:package-env-clear', id)
   },
   files: {
     pathForFile: (file: File): string => webUtils.getPathForFile(file)
@@ -193,9 +246,6 @@ const api = {
     ): Promise<GitLogResult> => ipcRenderer.invoke(GitChannel.log, root, options),
     commitDetail: (root: string, oid: string): Promise<GitCommitDetail> =>
       ipcRenderer.invoke(GitChannel.commitDetail, root, oid),
-    /** 生成提交说明用的只读上下文：文件清单 + 补丁 + 近期提交风格。 */
-    commitContext: (root: string): Promise<GitCommitContext> =>
-      ipcRenderer.invoke(GitChannel.commitContext, root),
     branches: (root: string): Promise<GitBranchListResult> =>
       ipcRenderer.invoke(GitChannel.branch, root),
     branch: (root: string, op: unknown): Promise<GitMutationResult> =>
@@ -229,31 +279,6 @@ const api = {
   schedule: {
     /** 只读旧版本本机 schedules.json，用于一次性迁移到服务端。 */
     legacyTasks: (): Promise<LegacyScheduleRead> => ipcRenderer.invoke('schedule:legacy-tasks')
-  },
-  todo: {
-    /** 交给主进程弹系统通知；通知权限被拒时返回 ok=false，渲染层回滚这一轮领取。 */
-    notify: (entries: TodoReminderEntry[]): Promise<{ ok: boolean; reason?: string }> =>
-      ipcRenderer.invoke('todo:notify', entries),
-    /** Dock 角标（macOS），传 0 清空。 */
-    setBadge: (count: number): void => ipcRenderer.send('todo:badge', count),
-    /** 主进程 60 秒节拍：通知渲染层「该轮询了」。 */
-    onPoll: (cb: () => void): (() => void) => {
-      const listener = (): void => cb()
-      ipcRenderer.on('todo:poll', listener)
-      return () => {
-        ipcRenderer.removeListener('todo:poll', listener)
-      }
-    },
-    /** 点系统通知：主进程已经聚焦窗口，这里只带着待办 id 让界面切过去。 */
-    onOpen: (cb: (id: string) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, id: unknown): void => {
-        cb(typeof id === 'string' ? id : '')
-      }
-      ipcRenderer.on('todo:open', listener)
-      return () => {
-        ipcRenderer.removeListener('todo:open', listener)
-      }
-    }
   },
   processManager: {
     /** 主应用为根、按 ppid 展开的进程树（含 Electron 自己的 helper）。 */
@@ -297,6 +322,171 @@ const api = {
       ipcRenderer.on(TerminalChannel.exit, listener)
       return () => {
         ipcRenderer.removeListener(TerminalChannel.exit, listener)
+      }
+    },
+    /** 上报当前激活的终端页签：shell_exec({ session_id: 'active' }) 默认操作它。 */
+    setActive: (id: string | null): void => ipcRenderer.send(TerminalChannel.active, id),
+    /** 读回当前激活的终端会话 id */
+    getActive: (): Promise<string | null> => ipcRenderer.invoke(TerminalChannel.getActive)
+  },
+  ssh: {
+    list: (): Promise<SshProfile[]> => ipcRenderer.invoke(SshChannel.list),
+    save: (request: SshSaveRequest): Promise<SshProfile[]> =>
+      ipcRenderer.invoke(SshChannel.save, request),
+    remove: (id: string): Promise<SshProfile[]> => ipcRenderer.invoke(SshChannel.delete, id),
+    test: (request: SshSaveRequest): Promise<SshTestResult> =>
+      ipcRenderer.invoke(SshChannel.test, request)
+  },
+  browser: {
+    /** 新建浏览器标签，返回标签信息（初始地址非法时打开默认首页）。 */
+    create: (request: BrowserCreateRequest = {}): Promise<BrowserTabInfo> =>
+      ipcRenderer.invoke(BrowserChannel.create, request),
+    /** 关闭标签并销毁对应 webContents。 */
+    close: (id: string): Promise<void> => ipcRenderer.invoke(BrowserChannel.close, id),
+    /** 本窗口还活着的浏览器标签，用来恢复标签条。 */
+    list: (): Promise<BrowserTabInfo[]> => ipcRenderer.invoke(BrowserChannel.list),
+    navigate: (id: string, url: string): Promise<BrowserTabInfo> =>
+      ipcRenderer.invoke(BrowserChannel.navigate, id, url),
+    back: (id: string): Promise<void> => ipcRenderer.invoke(BrowserChannel.back, id),
+    forward: (id: string): Promise<void> => ipcRenderer.invoke(BrowserChannel.forward, id),
+    reload: (id: string): Promise<void> => ipcRenderer.invoke(BrowserChannel.reload, id),
+    stop: (id: string): Promise<void> => ipcRenderer.invoke(BrowserChannel.stop, id),
+    /** 高频：把占位 div 的矩形报给主进程，走 send。 */
+    setBounds: (id: string, bounds: BrowserBounds): void =>
+      ipcRenderer.send(BrowserChannel.setBounds, id, bounds),
+    /** 报告当前激活标签：AI / agent-browser 据此定位「当前页」。 */
+    setActive: (id: string): void => ipcRenderer.send(BrowserChannel.setActive, id),
+    onChanged: (cb: (event: BrowserChangedEvent) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: BrowserChangedEvent): void => cb(payload)
+      ipcRenderer.on(BrowserChannel.changed, listener)
+      return () => {
+        ipcRenderer.removeListener(BrowserChannel.changed, listener)
+      }
+    },
+    onClosed: (cb: (event: { tabId: string }) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: { tabId: string }): void => cb(payload)
+      ipcRenderer.on(BrowserChannel.closed, listener)
+      return () => {
+        ipcRenderer.removeListener(BrowserChannel.closed, listener)
+      }
+    },
+    /** 页面聚焦时按 ⌘W：主进程拦下来转到这里。 */
+    onCloseHotkey: (cb: (event: { tabId: string }) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: { tabId: string }): void => cb(payload)
+      ipcRenderer.on(BrowserChannel.closeHotkey, listener)
+      return () => {
+        ipcRenderer.removeListener(BrowserChannel.closeHotkey, listener)
+      }
+    },
+    /** 宿主窗口的系统焦点变化：切到别的应用要藏 view，点进页面不能藏。 */
+    onWindowFocus: (cb: (event: BrowserWindowFocusEvent) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: BrowserWindowFocusEvent): void =>
+        cb(payload)
+      ipcRenderer.on(BrowserChannel.windowFocus, listener)
+      return () => {
+        ipcRenderer.removeListener(BrowserChannel.windowFocus, listener)
+      }
+    },
+    /** 页面里点了会开新窗口的链接：渲染层在面板里开新标签，不再丢给系统浏览器。 */
+    onOpenRequest: (cb: (event: BrowserOpenRequestEvent) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: BrowserOpenRequestEvent): void =>
+        cb(payload)
+      ipcRenderer.on(BrowserChannel.openRequest, listener)
+      return () => {
+        ipcRenderer.removeListener(BrowserChannel.openRequest, listener)
+      }
+    },
+    /**
+     * 应用窗口被要求跳到外部网页（AI / CDP 导航）：主进程已经拦下，
+     * 这里在详情面板里开标签——停靠态和独立窗口都走这一条。
+     */
+    onOpenInPanel: (cb: (event: BrowserPanelOpenEvent) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: BrowserPanelOpenEvent): void =>
+        cb(payload)
+      ipcRenderer.on(BrowserChannel.openInPanel, listener)
+      return () => {
+        ipcRenderer.removeListener(BrowserChannel.openInPanel, listener)
+      }
+    },
+    /** AI 直接建好的标签：渲染层把它收进面板标签栏并激活。 */
+    onTabCreated: (cb: (event: BrowserTabCreatedEvent) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: BrowserTabCreatedEvent): void =>
+        cb(payload)
+      ipcRenderer.on(BrowserChannel.tabCreated, listener)
+      return () => {
+        ipcRenderer.removeListener(BrowserChannel.tabCreated, listener)
+      }
+    }
+  },
+  detailWindow: {
+    /** 把详情面板提到独立窗口；返回 false 表示主窗口不在。 */
+    open: (request: DetailWindowOpenRequest): Promise<boolean> =>
+      ipcRenderer.invoke(DetailWindowChannel.open, request),
+    /** 弹窗里关闭自己（关闭按钮 / 收回停靠）。 */
+    close: (): Promise<void> => ipcRenderer.invoke(DetailWindowChannel.close),
+    /** 面板展开时把主窗口收回工作区。 */
+    ensureVisible: (): Promise<void> => ipcRenderer.invoke(DetailWindowChannel.ensureVisible),
+    /** 弹窗里的文件树点了文件，转给主窗口编辑器。 */
+    openFile: (rel: string): void => ipcRenderer.send(DetailWindowChannel.openFile, rel),
+    /** 弹窗里的会话列表动作，统一转回主窗口处理，避免两套业务逻辑。 */
+    selectConversation: (id: number): void =>
+      ipcRenderer.send(DetailWindowChannel.selectConversation, id),
+    renameConversation: (id: number): void =>
+      ipcRenderer.send(DetailWindowChannel.renameConversation, id),
+    removeConversation: (id: number): void =>
+      ipcRenderer.send(DetailWindowChannel.removeConversation, id),
+    acknowledgeRun: (id: number): void => ipcRenderer.send(DetailWindowChannel.acknowledgeRun, id),
+    /** 弹窗启动时同步主窗口当前会话；主窗口切会话时也走这条通道推过去。 */
+    requestActive: (): void => ipcRenderer.send(DetailWindowChannel.requestActive),
+    setActiveConversation: (id: number | null): void =>
+      ipcRenderer.send(DetailWindowChannel.setActiveConversation, id),
+    notifyConversationsChanged: (): void =>
+      ipcRenderer.send(DetailWindowChannel.conversationsChanged),
+    onSelectConversation: (cb: (id: number) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, id: number): void => cb(id)
+      ipcRenderer.on(DetailWindowChannel.selectConversation, listener)
+      return () => ipcRenderer.removeListener(DetailWindowChannel.selectConversation, listener)
+    },
+    onRenameConversation: (cb: (id: number) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, id: number): void => cb(id)
+      ipcRenderer.on(DetailWindowChannel.renameConversation, listener)
+      return () => ipcRenderer.removeListener(DetailWindowChannel.renameConversation, listener)
+    },
+    onRemoveConversation: (cb: (id: number) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, id: number): void => cb(id)
+      ipcRenderer.on(DetailWindowChannel.removeConversation, listener)
+      return () => ipcRenderer.removeListener(DetailWindowChannel.removeConversation, listener)
+    },
+    onAcknowledgeRun: (cb: (id: number) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, id: number): void => cb(id)
+      ipcRenderer.on(DetailWindowChannel.acknowledgeRun, listener)
+      return () => ipcRenderer.removeListener(DetailWindowChannel.acknowledgeRun, listener)
+    },
+    onActiveConversation: (cb: (id: number | null) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, id: number | null): void => cb(id)
+      ipcRenderer.on(DetailWindowChannel.activeConversation, listener)
+      return () => ipcRenderer.removeListener(DetailWindowChannel.activeConversation, listener)
+    },
+    onConversationsChanged: (cb: () => void): (() => void) => {
+      const listener = (): void => cb()
+      ipcRenderer.on(DetailWindowChannel.conversationsChanged, listener)
+      return () => ipcRenderer.removeListener(DetailWindowChannel.conversationsChanged, listener)
+    },
+    /** 主窗口监听：独立窗口已关闭。 */
+    onClosed: (cb: (event: DetailWindowClosedEvent) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, payload: DetailWindowClosedEvent): void =>
+        cb(payload)
+      ipcRenderer.on(DetailWindowChannel.closed, listener)
+      return () => {
+        ipcRenderer.removeListener(DetailWindowChannel.closed, listener)
+      }
+    },
+    /** 主窗口监听：弹窗请求打开某个文件。 */
+    onOpenFile: (cb: (rel: string) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, rel: string): void => cb(rel)
+      ipcRenderer.on(DetailWindowChannel.openFile, listener)
+      return () => {
+        ipcRenderer.removeListener(DetailWindowChannel.openFile, listener)
       }
     }
   },

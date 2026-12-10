@@ -9,6 +9,10 @@ files:
   - '!{.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  # agent-browser 的原生二进制不进 asar：asar 不保留执行位，而且 npm 包里带的是
+  # 全平台二进制。构建前由 scripts/prepare-agent-browser.mjs 按平台裁到 build/，
+  # 再由下面各平台的 extraResources 放到 resources/agent-browser/。
+  - '!node_modules/agent-browser/**'
 asarUnpack:
   - resources/**
   # node-pty 是原生模块，.node 与 spawn-helper 不能留在 asar 里，否则加载不到/无法执行
@@ -22,6 +26,10 @@ extraResources:
 win:
   executableName: every-code
   icon: build/icon.ico
+  # 内置 agent-browser：Windows 只有 x64 构建（ARM64 靠系统模拟）
+  extraResources:
+    - from: build/agent-browser/win32-x64/agent-browser.exe
+      to: agent-browser/agent-browser.exe
   target:
     - target: nsis
       arch:
@@ -48,14 +56,14 @@ mac:
     - NSDownloadsFolderUsageDescription: Application requests access to the user's Downloads folder.
   notarize: false
   artifactName: every-code-${version}-${arch}.${ext}
+  # 内置 agent-browser 的 mac 二进制（darwin-${arch} 由构建脚本按目标架构准备）
+  extraResources:
+    - from: build/agent-browser/darwin-${arch}/agent-browser
+      to: agent-browser/agent-browser
+  # 只出 arm64：Intel Mac 不再单独打包
   target:
     - target: dmg
       arch:
-        - x64
-        - arm64
-    - target: zip
-      arch:
-        - x64
         - arm64
 dmg:
   artifactName: every-code-${version}-${arch}.${ext}
@@ -63,15 +71,15 @@ linux:
   icon: build/icon.png
   maintainer: aiqoder <aiqoder@users.noreply.github.com>
   category: Utility
+  # 内置 agent-browser 的 linux 二进制（glibc；musl 发行版不提供）
+  extraResources:
+    - from: build/agent-browser/linux-${arch}/agent-browser
+      to: agent-browser/agent-browser
+  # 只出 deb 安装包，不再提供 AppImage（免安装版）
   target:
-    - target: AppImage
-      arch:
-        - x64
     - target: deb
       arch:
         - x64
-appImage:
-  artifactName: every-code-${version}.${ext}
 deb:
   artifactName: every-code-${version}.${ext}
 npmRebuild: false

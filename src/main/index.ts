@@ -6,10 +6,16 @@ import macDockIcon from '../../resources/icon-mac.png?asset'
 import { registerLoop } from './loop'
 import { closeAllMcp } from './loop/mcp/manager'
 import { registerEditorProtocol, registerEditorScheme } from './loop/editorProtocol'
+import { registerPackageUiProtocol, registerPackageUiScheme } from './loop/local/uiProtocol'
 import { registerScheduleLegacy } from './schedule'
-import { registerTodo } from './todo'
 import { registerTerminal } from './terminal'
+import { registerSsh } from './ssh'
+import { registerBrowser } from './browser'
+import { guardAppShellNavigation } from './browser/shellGuard'
+import { configureBrowserCdp } from './browser/cdp'
+import { registerDetailWindow } from './detailWindow'
 import { registerProcessManager } from './processManager'
+import { registerEditContextMenu } from './editContextMenu'
 import { registerUpdater } from './updater'
 import { appUserModelId, prepareAppPaths } from './channel'
 
@@ -17,12 +23,13 @@ import { appUserModelId, prepareAppPaths } from './channel'
 // 开发版与正式版用不同的 app 名和 userData 目录，单实例锁因此互不干扰。
 prepareAppPaths()
 
-// 编辑器预览走 ecfile://，需要在 ready 之前声明特权。
+// 编辑器预览走 ecfile://、安装包配置界面走 ecpkg://，都必须在 ready 之前声明特权。
 registerEditorScheme()
+registerPackageUiScheme()
 
-// 基准按 1920×1080 设计：默认与最小窗口都是 1024×650，其余屏幕按工作区等比缩放。
+// 基准按 1920×1080 设计：默认与最小窗口都是 1280×820，其余屏幕按工作区等比缩放。
 const BASE_SCREEN = { width: 1920, height: 1080 }
-const BASE_WINDOW = { width: 1024, height: 650 }
+const BASE_WINDOW = { width: 1280, height: 820 }
 
 function windowScale(): number {
   // getPrimaryDisplay().workArea 已排除任务栏/程序坞，比整屏尺寸更接近可用空间。
@@ -60,6 +67,12 @@ function createWindow(): void {
     mainWindow.focus()
   })
 
+  registerDetailWindow(mainWindow)
+
+  // AI 通过 agent-browser / CDP 打开网页时，第一个 page target 就是这张窗口：
+  // 不拦会被整个导航走，聊天界面直接消失。拦下来改在详情面板里开。
+  guardAppShellNavigation(mainWindow.webContents)
+
   mainWindow.webContents.setWindowOpenHandler((details) => {
     shell.openExternal(details.url)
     return { action: 'deny' }
@@ -94,6 +107,11 @@ if (!hasSingleInstanceLock) {
     if (app.isReady()) revealMainWindow()
   })
 
+  // 应用内浏览器对外开 CDP，agent-browser 才能驱动用户当前看着的页面。
+  // 必须在 ready 之前加开关；端口 0 由系统分配，实际端口写到 DevToolsActivePort。
+  // 放在单实例锁之后：后启动的实例直接退出，不能顺手删掉运行中实例的端口文件。
+  configureBrowserCdp()
+
   app.whenReady().then(() => {
     electronApp.setAppUserModelId(appUserModelId())
     // 程序坞按整张图画布铺满。mac 图标内容只占 824/1024，四周留透明边，否则会比系统图标大一圈。
@@ -106,6 +124,7 @@ if (!hasSingleInstanceLock) {
       optimizer.watchWindowShortcuts(window)
     })
 
+    registerEditContextMenu()
     ipcMain.on('ping', () => console.log('pong'))
     ipcMain.on('theme:background', (event, color: unknown) => {
       if (typeof color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(color)) return
@@ -113,8 +132,9 @@ if (!hasSingleInstanceLock) {
     })
     registerLoop()
     registerScheduleLegacy()
-    registerTodo()
     registerTerminal()
+    registerSsh()
+    registerBrowser()
     registerProcessManager()
     // pdfjs 的中文 CMap 与标准字体随包分发：开发期在 node_modules，打包后在 resources/pdfjs。
     const pdfAssetRoot = app.isPackaged
@@ -124,6 +144,7 @@ if (!hasSingleInstanceLock) {
       cmaps: join(pdfAssetRoot, 'cmaps'),
       fonts: join(pdfAssetRoot, 'standard_fonts')
     })
+    registerPackageUiProtocol()
     registerUpdater()
 
     createWindow()

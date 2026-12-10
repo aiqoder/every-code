@@ -9,12 +9,16 @@ import type {
   ParamInput,
   SaveAgentInput
 } from 'chengzi-agent-sdk'
-import TodoMarkdownEditor from '@/components/todo/TodoMarkdownEditor.vue'
+import type { InstalledAgentPackage } from '@shared/local'
+import MarkdownEditor from '@/components/ui/MarkdownEditor.vue'
 import { useDialog, useMessage } from '@/components/ui/feedback'
 import UiAvatar from '@/components/ui/UiAvatar.vue'
+import { isImageAvatar, resolveAvatarUrl } from '@/lib/avatar'
 import UiDialog from '@/components/ui/UiDialog.vue'
 import UiField from '@/components/ui/UiField.vue'
-import { getAgent, removeAgent, updateAgent } from '@/api/agents'
+import { getAgent, updateAgent, uploadAgentAvatar } from '@/api/agents'
+import { removeAgentAndPackage } from '@/api/packages'
+import PackageConfigDialog from './components/PackageConfigDialog.vue'
 import { listServerMcpServers, listServerSkills, listServerTools } from '@/api/library'
 
 /**
@@ -24,6 +28,20 @@ import { listServerMcpServers, listServerSkills, listServerTools } from '@/api/l
  */
 
 const route = useRoute()
+/** macOS 没有顶栏后，红绿灯直接压在页面顶部，独立页头要自己让出来。 */
+const mac = window.electron?.process.platform === 'darwin'
+const props = withDefaults(
+  defineProps<{
+    /** 在弹窗里复用时由外面传 id：此时路由上没有 :id。 */
+    agentId?: number
+    /** 嵌入模式：不显示返回、包配置、删除，只保留编辑主体与保存。 */
+    embedded?: boolean
+  }>(),
+  { embedded: false }
+)
+
+const emit = defineEmits<{ saved: [] }>()
+
 const router = useRouter()
 const message = useMessage()
 const dialog = useDialog()
@@ -31,7 +49,7 @@ const dialog = useDialog()
 const AVATAR_PRESETS = ['🤖', '🍊', '🦊', '🧠', '🛠️', '📊', '📝', '✨', '⚙️', '🧭']
 const AGENT_ID_RE = /^[A-Za-z]+(-[A-Za-z]+)*$/
 
-const agentId = computed(() => Number(route.params.id))
+const agentId = computed(() => props.agentId ?? Number(route.params.id))
 const agent = ref<AgentView | null>(null)
 /** 本账号下的智能体都可改；只有服务端没下发的全局智能体不可编辑。 */
 const canEdit = computed(() => !!agent.value && !agent.value.isGlobal)
@@ -58,6 +76,9 @@ const mcpServerIds = ref<number[]>([])
 const libraryTools = ref<LibraryToolView[]>([])
 const librarySkills = ref<LibrarySkillView[]>([])
 const libraryMcpServers = ref<McpServerView[]>([])
+/** 这个智能体如果是 .cpk 装出来的，包自带的配置界面用弹窗打开。 */
+const installedPackage = ref<InstalledAgentPackage | null>(null)
+const packageDialog = ref(false)
 const libraryLoading = ref(false)
 // 管理员共享条目默认挂载；按「库里是共享条目、但没勾选」算出这个智能体取消掉的。
 const disabledToolIds = computed(() =>
@@ -140,8 +161,27 @@ function personaSnapshot(): string {
 
 const dirty = computed(() => baseline.value !== '' && personaSnapshot() !== baseline.value)
 
-function avatarOf(): string {
-  return form.avatar.trim() || '🤖'
+const avatarInput = ref<HTMLInputElement | null>(null)
+const uploadingAvatar = ref(false)
+
+/** 选一张本地图片上传：图存服务端，换台电脑打开同一个智能体也能看到。 */
+async function onAvatarPicked(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  uploadingAvatar.value = true
+  try {
+    const saved = await uploadAgentAvatar(agentId.value, file)
+    agent.value = saved
+    form.avatar = saved.avatar || ''
+    message.success('头像已保存到服务端')
+    emit('saved')
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : '上传头像失败')
+  } finally {
+    uploadingAvatar.value = false
+  }
 }
 
 const PROTOCOL_LABELS: Record<string, string> = {
@@ -244,6 +284,11 @@ async function loadDetail(): Promise<void> {
     const detail = full as AgentView & { mcpServerIds?: number[] }
     mcpServerIds.value = (detail.mcpServerIds ?? []).filter((id) => id > 0)
     baseline.value = personaSnapshot()
+    try {
+      installedPackage.value = (await window.api?.local?.packageGet(full.agentId || '')) || null
+    } catch {
+      installedPackage.value = null
+    }
   } catch {
     failed.value = true
   } finally {
@@ -286,6 +331,7 @@ async function save(): Promise<void> {
     agent.value = saved
     baseline.value = personaSnapshot()
     message.success('已保存')
+    emit('saved')
   } catch (err) {
     message.error(err instanceof Error ? err.message : '保存失败')
   } finally {
@@ -301,7 +347,8 @@ function removeCurrent(): void {
     positiveText: '删除',
     danger: true,
     onPositiveClick: async (): Promise<void> => {
-      await removeAgent(agentId.value)
+      // 安装包带来的智能体，本机技能/工具/配置跟着一起清掉。
+      await removeAgentAndPackage(agentId.value, form.agentKey)
       leavingQuietly.value = true
       message.success('已删除')
       await router.push('/agents')
@@ -481,16 +528,18 @@ watch(
 <template>
   <div class="flex h-full min-h-0 flex-col bg-[var(--ec-canvas-subtle)] text-[var(--ec-fg)]">
     <header
-      class="window-drag flex shrink-0 items-center gap-3 border-b border-[var(--ec-border)] px-4 py-2.5"
+      class="window-drag flex shrink-0 items-center gap-3 border-b border-[var(--ec-border)] py-2.5"
+      :class="mac && !props.embedded ? 'pl-[84px] pr-4' : 'px-4'"
     >
       <button
+        v-if="!props.embedded"
         type="button"
         class="h-7 shrink-0 rounded-md px-1.5 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)]"
         @click="router.push('/agents')"
       >
         ← 返回
       </button>
-      <UiAvatar :name="form.name || '智能体'" :image="avatarOf()" :size="32" />
+      <UiAvatar :name="form.name || '智能体'" :image="resolveAvatarUrl(form.avatar)" :size="32" />
       <div class="min-w-0 flex-1">
         <h1 class="truncate text-sm font-semibold tracking-tight">
           {{ form.name || '未命名' }}
@@ -506,7 +555,15 @@ watch(
       </div>
       <div class="flex shrink-0 items-center gap-2">
         <button
-          v-if="canEdit"
+          v-if="!props.embedded && installedPackage?.hasUi"
+          type="button"
+          class="h-7 rounded-md border border-[var(--ec-field-border)] px-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]"
+          @click="packageDialog = true"
+        >
+          包配置
+        </button>
+        <button
+          v-if="canEdit && !props.embedded"
           type="button"
           class="h-7 rounded-md border border-[color-mix(in_srgb,var(--ec-danger)_35%,transparent)] px-2.5 text-xs text-[var(--ec-danger)] hover:bg-[color-mix(in_srgb,var(--ec-danger)_10%,transparent)] disabled:opacity-40"
           :disabled="saving"
@@ -591,12 +648,53 @@ watch(
             >
               {{ emoji }}
             </button>
-            <UiField
-              v-model="form.avatar"
-              class="w-[72px]"
-              :maxlength="8"
-              placeholder="头像"
-              :disabled="!canEdit"
+            <!-- 上传的图存在服务端，avatar 里是接口地址；这时不再显示只能填 emoji 的输入框。 -->
+            <template v-if="isImageAvatar(form.avatar)">
+              <span
+                class="flex h-[34px] items-center gap-1.5 rounded-lg border border-[var(--ec-border)] bg-[var(--ec-canvas)] px-2.5 text-xs text-[var(--ec-fg-muted)]"
+              >
+                已使用上传的图片
+              </span>
+              <button
+                type="button"
+                class="h-[34px] rounded-lg border border-[var(--ec-field-border)] px-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] disabled:opacity-40"
+                :disabled="!canEdit || uploadingAvatar"
+                @click="avatarInput?.click()"
+              >
+                {{ uploadingAvatar ? '上传中…' : '更换图片' }}
+              </button>
+              <button
+                type="button"
+                class="h-[34px] rounded-lg px-2.5 text-xs text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-fg)] disabled:opacity-40"
+                :disabled="!canEdit || uploadingAvatar"
+                @click="form.avatar = '🤖'"
+              >
+                改用表情
+              </button>
+            </template>
+            <template v-else>
+              <UiField
+                v-model="form.avatar"
+                class="w-[72px]"
+                :maxlength="8"
+                placeholder="头像"
+                :disabled="!canEdit"
+              />
+              <button
+                type="button"
+                class="h-[34px] rounded-lg border border-[var(--ec-field-border)] px-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] disabled:opacity-40"
+                :disabled="!canEdit || uploadingAvatar"
+                @click="avatarInput?.click()"
+              >
+                {{ uploadingAvatar ? '上传中…' : '上传图片' }}
+              </button>
+            </template>
+            <input
+              ref="avatarInput"
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              class="hidden"
+              @change="onAvatarPicked"
             />
           </div>
 
@@ -604,7 +702,7 @@ watch(
             class="mt-3 h-[420px] overflow-hidden rounded-lg border border-[var(--ec-field-border)]"
             :class="{ 'pointer-events-none opacity-70': !canEdit }"
           >
-            <TodoMarkdownEditor
+            <MarkdownEditor
               v-model="form.systemPrompt"
               placeholder="系统提示词：角色、边界、做事方式"
             />
@@ -817,6 +915,9 @@ watch(
         </aside>
       </div>
     </div>
+
+    <!-- 包自带配置界面 -->
+    <PackageConfigDialog v-model:show="packageDialog" :pkg="installedPackage" />
 
     <!-- 连接器绑定选择器 -->
     <UiDialog v-model:show="mcpPicker" title="绑定连接器" width="560px">

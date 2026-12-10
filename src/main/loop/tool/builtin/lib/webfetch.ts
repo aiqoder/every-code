@@ -1,3 +1,5 @@
+import { chromeUserAgent } from '../../../../browser/ua'
+
 const timeoutMs = 30_000
 const maxBytes = 1 << 20
 const maxRunes = 80_000
@@ -9,7 +11,7 @@ export async function runWebFetch(raw: Record<string, unknown>): Promise<string>
     redirect: 'follow',
     signal: AbortSignal.timeout(timeoutMs),
     headers: {
-      'User-Agent': 'chengzi-webfetch',
+      'User-Agent': chromeUserAgent(),
       Accept: 'text/html, text/plain, text/markdown, application/json;q=0.8'
     }
   })

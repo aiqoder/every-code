@@ -1,7 +1,8 @@
-import { app, ipcMain, webContents, type WebContents } from 'electron'
-import { randomUUID } from 'crypto'
+import { app, BrowserWindow, ipcMain, webContents, type WebContents } from 'electron'
 import type { IPty } from 'node-pty'
 import { setTerminalGroupsProvider } from '../loop/tool/builtin/lib/processSources'
+import { setRegistryBridge, terminalRegistry } from './session'
+import { connectSshProfile } from '../ssh'
 import {
   buildShellEnv,
   killPtyTree,
@@ -13,8 +14,6 @@ import {
   TERMINAL_DEFAULT_COLS,
   TERMINAL_DEFAULT_ROWS,
   TERMINAL_MAX_DIMENSION,
-  TERMINAL_MAX_SESSIONS,
-  TERMINAL_REPLAY_LIMIT,
   TerminalChannel,
   type TerminalAttachRequest,
   type TerminalAvailability,
@@ -26,17 +25,12 @@ import {
 } from '../../shared/terminal'
 
 /**
- * 终端的主进程侧。
+ * 终端的 IPC 侧。会话本体全部住在 terminalRegistry（./session）里：用户页签、
+ * AI 的 shell_exec 会话、SSH 远程会话是同一张表里的三种 origin，页签、回放、
+ * 写入校验、上限淘汰只有一套实现。
  *
- * 选型用官方 microsoft/node-pty：它是 N-API 插件，同一个二进制在不同 Electron /
- * Node 版本之间通用，省掉每次升级 Electron 都要重新编译的麻烦。三端行为分别是：
- * - macOS / Linux：fork 一个 pty，走 spawn-helper，和系统终端等价
- * - Windows：ConPTY（Win10 1809 起），没有 ConPTY 的老系统会直接报错
- *
- * 会话由创建它的窗口独占，并且常驻：关掉弹窗、切走视图都不杀进程，重新打开时
- * 靠 attach + 历史输出接上（目录里跑的 npm run dev 不会被带走）。
- * 同一个目录可以开多个页签，每个页签是一个独立的 pty，只有窗口销毁、显式 kill、
- * 或超出上限被淘汰时才真正杀进程。
+ * 本模块只做三件事：把 node-pty（本地 shell）和 ssh2（远程会话）接进注册表；
+ * 承载渲染层的 create/attach/list/write/resize/kill IPC；把注册表事件广播到窗口。
  */
 
 type NodePty = typeof import('node-pty')
@@ -45,29 +39,6 @@ let ptyModule: NodePty | null = null
 let ptyError = ''
 let ptyProbed = false
 let registered = false
-
-interface Session {
-  id: string
-  proc: IPty
-  ownerId: number
-  shell: string
-  /** 页签标题，同目录内自动编号 */
-  title: string
-  cwd: string
-  cols: number
-  rows: number
-  alive: boolean
-  /** 创建时间，超出上限时用来挑最老的那个淘汰 */
-  createdAt: number
-  /** 历史输出尾巴：面板重开或换视图回来时靠它恢复画面 */
-  buffer: string
-  /** 输出攒一小会儿再发，密集输出时 IPC 次数能少一个量级 */
-  pending: string
-  flushTimer: ReturnType<typeof setTimeout> | null
-}
-
-const sessions = new Map<string, Session>()
-const owners = new Set<number>()
 
 /** node-pty 是原生模块，加载失败不能让整个应用起不来：捕获起来转成「终端不可用」。 */
 function loadPty(): NodePty | null {
@@ -104,121 +75,30 @@ function ownerOf(id: number): WebContents | null {
   return wc
 }
 
-function send(
-  ownerId: number,
-  channel: string,
-  payload: TerminalDataEvent | TerminalExitEvent
-): void {
-  const wc = ownerOf(ownerId)
-  if (!wc) return
-  wc.send(channel, payload)
-}
-
-function flush(session: Session): void {
-  if (session.flushTimer) {
-    clearTimeout(session.flushTimer)
-    session.flushTimer = null
-  }
-  if (!session.pending) return
-  const data = session.pending
-  session.pending = ''
-  send(session.ownerId, TerminalChannel.data, { id: session.id, data })
-}
-
-function queue(session: Session, chunk: string): void {
-  session.pending += chunk
-  // 攒 16ms 再发；一次性刷太多会把渲染层的写入也拖慢。
-  if (session.flushTimer) return
-  session.flushTimer = setTimeout(() => {
-    session.flushTimer = null
-    flush(session)
-  }, 16)
-}
-
-function appendBuffer(session: Session, chunk: string): void {
-  session.buffer += chunk
-  // 只留尾巴：终端里真正有用的是最近的输出，80 万字符已经够翻好几屏。
-  const extra = session.buffer.length - TERMINAL_REPLAY_LIMIT * 4
-  if (extra > 0) session.buffer = session.buffer.slice(extra)
-}
-
-/** 同目录页签自动编号：zsh、zsh 2、zsh 3…（已退出的标题不回填，避免重名撞车）。 */
-function titleFor(ownerId: number, cwd: string, shellLabel: string): string {
-  const used = new Set<string>()
-  for (const session of sessions.values()) {
-    if (session.ownerId !== ownerId || session.cwd !== cwd || !session.alive) continue
-    used.add(session.title)
-  }
-  if (!used.has(shellLabel)) return shellLabel
-  let index = 2
-  while (used.has(`${shellLabel} ${index}`)) index += 1
-  return `${shellLabel} ${index}`
-}
-
-function infoOf(session: Session): TerminalSessionInfo {
-  return {
-    id: session.id,
-    title: session.title,
-    shell: session.shell,
-    cwd: session.cwd,
-    cols: session.cols,
-    rows: session.rows,
-    createdAt: session.createdAt
-  }
-}
-
 /**
- * 超出上限时淘汰最老的一个，保证还能开新目录，而不是一句「数量已达上限」。
+ * 广播到所有窗口：AI / SSH 会话本来就没有固定宿主；用户会话也一样——面板弹成
+ * 独立窗口后渲染进程换了，输出必须继续送到新窗口，否则那边只有一片空白。
+ * 同一个会话理论上可能同时被两个窗口接上，那时两边都会收到数据、各自显示，
+ * 行为和「镜像」一致，不会互相破坏。
  */
-function evictOldest(ownerId: number): void {
-  let oldest: Session | null = null
-  for (const session of sessions.values()) {
-    if (session.ownerId !== ownerId) continue
-    if (!oldest || session.createdAt < oldest.createdAt) oldest = session
+function broadcastAll(
+  channel: string,
+  payload: TerminalDataEvent | TerminalExitEvent | { reason: string }
+): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue
+    win.webContents.send(channel, payload)
   }
-  if (oldest) disposeSession(oldest)
 }
 
-/** 会话数量变了就告诉窗口一声，后台面板/角标靠这个实时刷新。 */
-function notifyChanged(ownerId: number): void {
-  const target = webContents.fromId(ownerId)
-  if (!target || target.isDestroyed()) return
-  target.send(TerminalChannel.changed, { reason: 'changed' })
-}
-
-function countForOwner(ownerId: number): number {
-  let count = 0
-  for (const session of sessions.values()) {
-    if (session.ownerId === ownerId) count += 1
+/** 把广播通道交给注册表：会话增删/输出/退出的事件都从那里统一发出。 */
+setRegistryBridge({
+  broadcast: (channel, payload) => broadcastAll(channel, payload as never),
+  notifyOwner: (ownerId) => {
+    const target = ownerOf(ownerId)
+    target?.send(TerminalChannel.changed, { reason: 'changed' })
   }
-  return count
-}
-
-function disposeSession(session: Session): void {
-  flush(session)
-  session.alive = false
-  sessions.delete(session.id)
-  notifyChanged(session.ownerId)
-  // 连同 shell 拉起的子孙一起结束：只杀 shell 会留下 npm / node 占着端口
-  killPtyTree(session.proc)
-}
-
-function killAll(): void {
-  for (const session of Array.from(sessions.values())) disposeSession(session)
-  owners.clear()
-}
-
-function watchOwner(ownerId: number): void {
-  if (owners.has(ownerId)) return
-  owners.add(ownerId)
-  const wc = ownerOf(ownerId)
-  wc?.once('destroyed', () => {
-    owners.delete(ownerId)
-    for (const session of Array.from(sessions.values())) {
-      if (session.ownerId === ownerId) disposeSession(session)
-    }
-  })
-}
+})
 
 function describeAvailability(): TerminalAvailability {
   const shell = resolveShell()
@@ -240,19 +120,34 @@ function readCreateRequest(raw: unknown): TerminalCreateRequest {
   if (request.cwd !== undefined && typeof request.cwd !== 'string') {
     throw new Error('终端工作目录必须是字符串')
   }
+  if (request.sshProfileId !== undefined && typeof request.sshProfileId !== 'string') {
+    throw new Error('sshProfileId 必须是字符串')
+  }
   return {
     cwd: typeof request.cwd === 'string' ? request.cwd : undefined,
     cols: clampDimension(request.cols, TERMINAL_DEFAULT_COLS),
-    rows: clampDimension(request.rows, TERMINAL_DEFAULT_ROWS)
+    rows: clampDimension(request.rows, TERMINAL_DEFAULT_ROWS),
+    sshProfileId: typeof request.sshProfileId === 'string' ? request.sshProfileId : undefined
   }
 }
 
-function createSession(owner: WebContents, raw: unknown): TerminalCreateResult {
+function notifyOwnerChanged(ownerId: number): void {
+  const target = ownerOf(ownerId)
+  target?.send(TerminalChannel.changed, { reason: 'changed' })
+}
+
+function infoFor(id: string): TerminalSessionInfo {
+  const info = terminalRegistry.listAll().find((item) => item.id === id)
+  if (!info) throw new Error('终端会话不存在或已退出')
+  return info
+}
+
+/** 本地 shell 会话：pty 直接进注册表。 */
+function createLocalSession(owner: WebContents, request: TerminalCreateRequest): TerminalCreateResult {
   const pty = loadPty()
   if (!pty) throw new Error(ptyFailureReason())
   if (!owner || owner.isDestroyed()) throw new Error('终端宿主窗口已关闭')
 
-  const request = readCreateRequest(raw)
   const shell = resolveShell()
   const cwd = resolveCwd(request.cwd)
   const cols = request.cols ?? TERMINAL_DEFAULT_COLS
@@ -260,11 +155,9 @@ function createSession(owner: WebContents, raw: unknown): TerminalCreateResult {
   watchOwner(owner.id)
 
   // 页签即会话：每次 create 都起一个新 shell，同目录内自动编号。
-  const title = titleFor(owner.id, cwd, shell.label)
+  const title = terminalRegistry.titleFor(owner.id, cwd, shell.label)
 
-  if (countForOwner(owner.id) >= TERMINAL_MAX_SESSIONS) evictOldest(owner.id)
-
-  const proc = pty.spawn(shell.file, shell.args, {
+  const proc: IPty = pty.spawn(shell.file, shell.args, {
     name: 'xterm-256color',
     cols,
     rows,
@@ -272,50 +165,96 @@ function createSession(owner: WebContents, raw: unknown): TerminalCreateResult {
     env: buildShellEnv()
   })
 
-  const session: Session = {
-    id: randomUUID(),
-    proc,
-    ownerId: owner.id,
-    shell: shell.label,
+  const session = terminalRegistry.create({
+    origin: 'user',
     title,
     cwd,
+    shell: shell.label,
     cols,
     rows,
-    alive: true,
-    createdAt: Date.now(),
-    buffer: '',
-    pending: '',
-    flushTimer: null
-  }
-  sessions.set(session.id, session)
-  notifyChanged(owner.id)
-
-  proc.onData((chunk) => {
-    if (!session.alive) return
-    appendBuffer(session, chunk)
-    queue(session, chunk)
+    ownerId: owner.id,
+    proc: {
+      pid: proc.pid,
+      write: (data) => {
+        try {
+          proc.write(data)
+        } catch {
+          // 进程在写入瞬间退出，忽略
+        }
+      },
+      resize: (nextCols, nextRows) => {
+        try {
+          proc.resize(nextCols, nextRows)
+        } catch {
+          // Windows 上 ConPTY 在会话刚启动时可能 resize 失败，下一次再试
+        }
+      },
+      kill: () => {
+        // 只杀 shell 会留下它的子孙（npm run dev → node），进程组一起带走
+        killPtyTree(proc)
+      }
+    }
   })
 
-  proc.onExit(({ exitCode, signal }) => {
-    const wasAlive = session.alive
-    session.alive = false
-    sessions.delete(session.id)
-    flush(session)
-    if (!wasAlive) return
-    send(session.ownerId, TerminalChannel.exit, {
-      id: session.id,
-      exitCode: typeof exitCode === 'number' ? exitCode : 0,
-      signal: typeof signal === 'number' ? signal : undefined
-    })
+  proc.onData((chunk) => terminalRegistry.ingest(session.id, chunk))
+  proc.onExit(({ exitCode }) => {
+    terminalRegistry.markExit(session.id, typeof exitCode === 'number' ? exitCode : 0)
   })
 
-  return { info: infoOf(session), replay: '' }
+  return { info: infoFor(session.id), replay: '' }
+}
+
+/** SSH 远程会话：ssh2 流包装成 PtyLike 进注册表，页签/工具与本地 shell 同一套。 */
+async function createSshSession(
+  owner: WebContents,
+  request: TerminalCreateRequest
+): Promise<TerminalCreateResult> {
+  if (!owner || owner.isDestroyed()) throw new Error('终端宿主窗口已关闭')
+  const profileId = request.sshProfileId
+  if (!profileId) throw new Error('缺少 SSH 服务器')
+  const cols = request.cols ?? TERMINAL_DEFAULT_COLS
+  const rows = request.rows ?? TERMINAL_DEFAULT_ROWS
+  watchOwner(owner.id)
+
+  const connected = await connectSshProfile(profileId, cols, rows, {
+    onData: (id, chunk) => terminalRegistry.ingest(id, chunk),
+    onExit: (id, code) => terminalRegistry.markExit(id, code)
+  })
+
+  const remote = `${connected.profile.username}@${connected.profile.host}`
+  const title = terminalRegistry.titleFor(owner.id, remote, connected.profile.name)
+
+  const session = terminalRegistry.create({
+    id: connected.sessionId,
+    origin: 'ssh',
+    title,
+    cwd: remote,
+    shell: 'SSH',
+    remote,
+    cols,
+    rows,
+    ownerId: owner.id,
+    proc: connected.proc
+  })
+
+  connected.start()
+  notifyOwnerChanged(owner.id)
+  return { info: infoFor(session.id), replay: '' }
+}
+
+function createSession(
+  owner: WebContents,
+  raw: unknown
+): TerminalCreateResult | Promise<TerminalCreateResult> {
+  const request = readCreateRequest(raw)
+  if (request.sshProfileId) return createSshSession(owner, request)
+  return createLocalSession(owner, request)
 }
 
 function readAttachRequest(raw: unknown): TerminalAttachRequest {
   if (raw === null || raw === undefined) throw new Error('终端会话 id 无效')
+  if (typeof raw !== 'string' && typeof raw !== 'object') throw new Error('终端会话 id 无效')
   if (typeof raw === 'string') return { id: raw }
-  if (typeof raw !== 'object') throw new Error('终端参数必须是对象')
   const request = raw as Record<string, unknown>
   if (typeof request.id !== 'string' || !request.id.trim()) throw new Error('终端会话 id 无效')
   return {
@@ -327,84 +266,64 @@ function readAttachRequest(raw: unknown): TerminalAttachRequest {
   }
 }
 
-/** 接上一个已有会话：切页签、重新打开面板都走这里，把历史输出一起交回去。 */
+/**
+ * 接上一个已有会话：切页签、重新打开面板都走这里，把历史输出一起交回去。
+ * AI 会话退出后记录保留在注册表里，attach 仍能查看历史；user/ssh 退出即删除。
+ */
 function attachSession(owner: WebContents, raw: unknown): TerminalCreateResult {
   const request = readAttachRequest(raw)
-  const session = sessions.get(request.id)
-  if (!session || !session.alive) throw new Error('终端会话不存在或已退出')
-  if (!owner || owner.isDestroyed() || session.ownerId !== owner.id) {
-    throw new Error('终端会话不属于当前窗口')
-  }
-  if (request.cols && request.rows) resizeSession(session, request.cols, request.rows)
-  flush(session)
-  return { info: infoOf(session), replay: session.buffer }
+  const record = terminalRegistry.get(request.id)
+  if (!record) throw new Error('终端会话不存在或已退出')
+  void owner
+  if (request.cols && request.rows) terminalRegistry.resize(request.id, request.cols, request.rows)
+  return { info: infoFor(request.id), replay: record.buffer }
 }
 
-/** 列出本窗口还活着的会话：页面重开/切视图回来时用它恢复页签。 */
+/** 列出所有会话（含 AI / SSH，含已退出的 AI 记录）：页面重开/切视图/弹独立窗口时恢复页签。 */
 function listSessions(owner: WebContents): TerminalSessionInfo[] {
-  if (!owner || owner.isDestroyed()) return []
-  return Array.from(sessions.values())
-    .filter((session) => session.ownerId === owner.id && session.alive)
-    .sort((a, b) => a.createdAt - b.createdAt)
-    .map(infoOf)
-}
-
-function sessionFor(rawId: unknown): Session {
-  if (typeof rawId !== 'string' || !rawId.trim()) throw new Error('终端会话 id 无效')
-  const session = sessions.get(rawId)
-  if (!session) throw new Error('终端会话不存在或已退出')
-  return session
+  void owner
+  return terminalRegistry.listAll()
 }
 
 function writeInput(id: unknown, data: unknown): void {
-  if (typeof data !== 'string') return
-  const session = sessionFor(id)
-  if (!session.alive) return
+  if (typeof data !== 'string' || typeof id !== 'string' || !id.trim()) return
   try {
-    session.proc.write(data)
+    terminalRegistry.write(id, data, 'user')
   } catch {
-    // 进程在写入瞬间退出，忽略
+    // 会话已关闭 / 只读页签：静默丢弃，不打断用户输入
   }
 }
 
-function resizeSession(session: Session, cols: number, rows: number): void {
-  const nextCols = clampDimension(cols, session.cols)
-  const nextRows = clampDimension(rows, session.rows)
-  if (nextCols === session.cols && nextRows === session.rows) return
-  session.cols = nextCols
-  session.rows = nextRows
-  try {
-    session.proc.resize(nextCols, nextRows)
-  } catch {
-    // Windows 上 ConPTY 在会话刚启动时可能 resize 失败，下一次再试
-  }
-}
-
-function resize(id: unknown, cols: unknown, rows: unknown): void {
-  const session = sessionFor(id)
-  resizeSession(session, Number(cols), Number(rows))
-}
-
-/** 关闭会话：IPC 的 kill 和测试都走这里。 */
-export function killTerminalSession(rawId: unknown): void {
-  disposeSession(sessionFor(rawId))
+function watchOwner(ownerId: number): void {
+  const wc = ownerOf(ownerId)
+  if (!wc) return
+  // webContents 销毁时收掉它名下的用户会话；once 重复注册无害
+  wc.once('destroyed', () => {
+    terminalRegistry.killAllForOwner(ownerId)
+  })
 }
 
 export function registerTerminal(): void {
   if (registered) return
   registered = true
 
-  // 把本模块的页签交给「进程管理器」：用户在终端里跑的 dev server 也要能看见、能结束。
+  // 把用户页签交给「进程管理器」：用户在终端里跑的 dev server 也要能看见、能结束。
   // 走 processSources 的全局 Symbol 登记，避免 shell.ts 被打包成多份后读到空表。
+  // SSH 会话没有本地进程组，不登记，避免误杀本地进程树。
   setTerminalGroupsProvider(() =>
-    Array.from(sessions.values())
-      .filter((session) => session.alive)
-      .map((session) => ({
-        pgid: session.proc.pid,
-        title: session.title,
-        cwd: session.cwd,
-        startedAt: session.createdAt
-      }))
+    terminalRegistry
+      .listAll()
+      .filter((info) => info.origin === 'user' && !info.exited)
+      .map((info) => {
+        const record = terminalRegistry.get(info.id)
+        return {
+          pgid: record?.proc.pid ?? 0,
+          title: info.title,
+          cwd: info.cwd,
+          startedAt: info.createdAt
+        }
+      })
+      .filter((group) => group.pgid > 0)
   )
 
   ipcMain.handle(TerminalChannel.availability, () => describeAvailability())
@@ -415,41 +334,51 @@ export function registerTerminal(): void {
 
   ipcMain.handle(TerminalChannel.list, (event) => listSessions(event.sender))
 
-  ipcMain.handle(TerminalChannel.kill, (_event, rawId: unknown) => killTerminalSession(rawId))
+  ipcMain.handle(TerminalChannel.kill, (_event, rawId: unknown) => {
+    if (typeof rawId !== 'string' || !rawId.trim()) throw new Error('终端会话 id 无效')
+    terminalRegistry.kill(rawId)
+  })
 
   // 输入与尺寸是高频操作，走 send，省掉一次来回。
   ipcMain.on(TerminalChannel.write, (_event, rawId: unknown, data: unknown) => {
-    try {
-      writeInput(rawId, data)
-    } catch {
-      // 会话已关闭：静默丢弃，不打断用户输入
-    }
+    writeInput(rawId, data)
   })
 
   ipcMain.on(TerminalChannel.resize, (_event, rawId: unknown, cols: unknown, rows: unknown) => {
+    if (typeof rawId !== 'string' || !rawId) return
     try {
-      resize(rawId, cols, rows)
+      terminalRegistry.resize(
+        rawId,
+        clampDimension(cols, TERMINAL_DEFAULT_COLS),
+        clampDimension(rows, TERMINAL_DEFAULT_ROWS)
+      )
     } catch {
-      // 同上
+      // 会话已关闭：静默丢弃
     }
   })
 
-  app.once('before-quit', killAll)
+  // 渲染层切页签时上报激活会话：shell_exec({ session_id: 'active' }) 默认操作它。
+  ipcMain.on(TerminalChannel.active, (_event, rawId: unknown) => {
+    terminalRegistry.setActiveTerminalId(typeof rawId === 'string' && rawId ? rawId : null)
+  })
+  ipcMain.handle(TerminalChannel.getActive, () => terminalRegistry.getActiveTerminalId())
+
+  app.once('before-quit', () => terminalRegistry.killAll())
 }
 
 /** 测试用：拿到当前会话快照，确认清理逻辑没有漏。 */
 export function terminalSessionCount(): number {
-  return sessions.size
+  return terminalRegistry.countAll()
 }
 
-/** 测试用：会话列表（含 AI 收编进来的那些）。 */
+/** 测试用：会话列表（含 AI / SSH）。 */
 export function terminalSessionListForTest(): TerminalSessionInfo[] {
-  return Array.from(sessions.values()).map(infoOf)
+  return terminalRegistry.listAll()
 }
 
 /** 测试用：某个会话已有的历史输出，用来确认画面确实收到了数据。 */
 export function terminalSessionReplay(id: string): string {
-  return sessions.get(id)?.buffer ?? ''
+  return terminalRegistry.replayForTest(id)
 }
 
 /** 测试用：shell 解析结果。 */

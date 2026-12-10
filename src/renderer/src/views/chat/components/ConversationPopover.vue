@@ -22,9 +22,8 @@ const props = defineProps<{
   /** 当前目录下的会话 */
   conversations: Conversation[]
   activeId: number | null
+  /** 当前项目目录；空串表示还没建项目 */
   workspace: string
-  /** 系统默认目录路径，显示为「默认目录」 */
-  defaultWorkspace?: string
   /** 会话 id → 运行记录：正在跑显示绿点，跑完留个点等用户点掉 */
   runs?: Record<number, RunRecord>
 }>()
@@ -77,11 +76,7 @@ const items = computed(() =>
     )
 )
 
-const dirLabel = computed(() =>
-  ((props.workspace || '').trim() || (props.defaultWorkspace || '').trim() || '')
-    .split(/[\\/]/)
-    .pop()
-)
+const dirLabel = computed(() => (props.workspace || '').trim().split(/[\\/]/).filter(Boolean).pop())
 
 function runStatus(id: number): RunStatus | null {
   return props.runs?.[id]?.status ?? null
@@ -119,7 +114,7 @@ function rename(id: number): void {
           class="min-w-0 flex-1 truncate text-[11px] text-[var(--ec-fg-muted)]"
           :title="workspace"
         >
-          {{ dirLabel || '默认目录' }} · {{ items.length }}
+          {{ dirLabel || '新项目' }} · {{ items.length }}
         </span>
       </header>
 
@@ -128,7 +123,7 @@ function rename(id: number): void {
           v-if="items.length === 0"
           class="px-2 py-8 text-center text-xs leading-5 text-[var(--ec-fg-muted)]"
         >
-          当前目录还没有对话
+          这个项目还没有对话
         </p>
         <div
           v-for="item in items"

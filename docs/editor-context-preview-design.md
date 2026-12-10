@@ -15,7 +15,7 @@
 | 已有自定义协议范式：`ecpkg://` + `registerSchemesAsPrivileged` + `protocol.handle` | `src/main/loop/package/uiProtocol.ts` | 预览协议照抄这套结构，风险最低 |
 | 对话请求体只有 `{content, agentId, clientId, toolResults}` | `src/renderer/src/api/chat.ts` | **没有附件/上下文通道**，选中行只能编译进 `content`，或推动服务端加字段 |
 | 编辑器浮窗已有一条结构化通道 `add-context` | `DevOverlay.vue` → `ChatView.onDevAddContext` | 「加入对话」直接复用，按 block 合并、去重、限量 |
-| 现有搜索能力：`rg`/`fd` 优先 + 遍历兜底 | `src/main/loop/tool/builtin/lib/search.ts` | 文件搜索可复用同样的探测思路，但需要结构化结果，不能直接返回工具用的字符串 |
+| 现有搜索能力：纯 Node 目录遍历 + 字节级匹配 | `src/main/loop/tool/builtin/lib/search.ts` | 同样不调用外部命令；编辑器侧需要结构化结果，不能直接返回工具用的字符串 |
 | Markdown 渲染链路已完备（marked + highlight.js + DOMPurify） | `views/chat/components/markdown.ts` | Markdown 预览直接复用，只需补相对路径改写 |
 
 结论：不需要引入 Monaco，也不需要大改架构。CM6 能覆盖需求，主要成本在**主进程新增索引/协议**和**渲染进程新增预览路由**。
@@ -87,8 +87,8 @@ CodeEditorPanel (gutter 选中)
 
 索引构建三条路，按可用性降级（和现有工具探测思路一致）：
 
-1. `rg --files`：最快，天然尊重 `.gitignore`，输出一行一个路径；项目里已经在用 rg，探测方式可复用。
-2. `fd`：同上，rg 缺失时用。
+1. 纯 Node 递归遍历（`fs.readdir` 按目录广度优先，8 路并发），按 `IGNORED_DIRS` 跳过依赖/缓存目录。
+2. 不调用 `rg` / `fd` 等本机命令：从桌面启动的客户端没有完整 PATH，跨平台也不保证有这些二进制，行为必须一致。
 3. 递归遍历兜底：复用 `editor.ts` 里已有的 `IGNORED` 集合，加并发上限与总条目上限。
 
 索引缓存：
@@ -108,7 +108,7 @@ UI：浮窗内 `⌘P / Ctrl+P` 打开命令面板，输入即搜，↑↓ 选择
 
 新增 `editor:search-content(root, query, {ignoreCase, regex, glob})` → 结构化结果 `{ rel, line, col, length, preview }[]`，上限 200 条。
 
-- 主进程用 `rg --json` 解析（`grepWithRg` 已有解析逻辑，抽出来复用），无 rg 时退回逐文件正则（同样复用 `grepFallback` 的思路，但返回结构而不是拼字符串）。
+- 主进程逐文件扫描：固定字符串用 `Buffer.indexOf`（ASCII 大小写折叠在字节层做，偏移不变），正则模式才解码文本；8 路并发，单文件 4MB 上限，命中 200 条截断。
 - UI 放编辑器左侧栏第二个 tab「搜索」：结果按文件分组，点击 → 打开文件、滚动到行、临时高亮（`Decoration.line` + 600ms 后淡出）。
 - 文件内查找继续用 CM6 `basicSetup` 自带的搜索面板（⌘F），不重写。
 
@@ -312,7 +312,7 @@ list(rel) / searchFiles / searchContent / definition → IPC
 | 能力 | 实现落点 |
 | --- | --- |
 | 选中区域送对话 | `CodeEditorPanel.addSelectionToChat`（文本选区 + 选区上方浮动按钮）、`shared/editorSearch.ts`（合并/封顶/编译）、`ChatComposer.insertText()` + `ChatView.send` |
-| 文件名 / 内容搜索 | `main/loop/editorIndex.ts`（rg --files → fd → 遍历，30s TTL；内容 rg `--json` → 遍历兜底）、`FileQuickOpen.vue`（⌘P / ⌘⇧F） |
+| 文件名 / 内容搜索 | `main/loop/editorIndex.ts`（纯 Node 遍历，30s TTL；内容按字节扫描，无外部命令）、`FileQuickOpen.vue`（⌘P / ⌘⇧F） |
 | 多格式预览 | `main/loop/editorProtocol.ts`（`ecfile://`，Range/206、token、来源校验；`ecfile://asset` 供 pdfjs 中文 CMap/标准字体）、`PreviewPane.vue`、`PdfPreview.vue`（pdfjs + 分页/缩放） |
 | 代码跳转 | `editorIndex.definitionOf`（L2 符号索引，同文件优先、测试文件降权、多候选择）+ `CodeEditorPanel` 的 ⌘click / F12 与 `jumpToLine` 高亮 |
 

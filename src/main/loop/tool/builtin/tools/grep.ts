@@ -4,7 +4,7 @@ import { runGrep } from '../lib/search'
 export const grepTool: BuiltinToolDefinition = {
   name: 'grep',
   version: '1.0.0',
-  description: '按内容搜索文件。优先用 rg，没有时退回目录遍历',
+  description: '按内容递归搜索文件，正则或字面量',
   parameters: [
     { name: 'pattern', type: 'string', description: '搜索内容，默认按正则', required: true },
     { name: 'path', type: 'string', description: '搜索起点，默认工作目录', required: false },

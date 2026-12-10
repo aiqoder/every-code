@@ -1,6 +1,7 @@
 import { execFile } from 'child_process'
 import { statSync } from 'fs'
 import { resolve } from 'path'
+import { hasGit } from '../git/runner'
 
 /** 只用来读取目录的 Git 远端地址，不修改仓库；所有路径都按参数传，不拼 shell。 */
 function run(args: string[]): Promise<string> {
@@ -14,14 +15,6 @@ function run(args: string[]): Promise<string> {
       }
     )
   })
-}
-
-/** 本机是否装了 git；探测一次后缓存，安装状态不会在进程内反复变化。 */
-let gitAvailable: boolean | null = null
-
-async function hasGit(): Promise<boolean> {
-  if (gitAvailable === null) gitAvailable = Boolean(await run(['--version']))
-  return gitAvailable
 }
 
 /**

@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import SparklesIcon from '@/components/icons/SparklesIcon.vue'
-import SpinnerIcon from '@/components/icons/SpinnerIcon.vue'
 
 /**
  * 提交框：单个输入框，首行即标题，空行后可写正文（与 git 原始格式一致）。
@@ -10,8 +8,6 @@ import SpinnerIcon from '@/components/icons/SpinnerIcon.vue'
 const props = defineProps<{
   stagedCount: number
   busy?: boolean
-  /** 正在根据改动生成提交说明。 */
-  generating?: boolean
   hasCommit: boolean
   /** 上次提交的 hooks / git 原文输出。 */
   output?: string
@@ -21,8 +17,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   submit: [input: { message: string; amend: boolean; signoff: boolean }]
-  /** 点击输入框尾部的生成按钮：交给上层收集改动并调用服务端 git 工程师。 */
-  generate: []
 }>()
 
 const message = ref('')
@@ -64,20 +58,10 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-/** 生成说明期间禁用按钮，避免并发请求把两次结果来回覆盖。 */
-function requestGenerate(): void {
-  if (props.generating || props.busy) return
-  emit('generate')
-}
-
 defineExpose({
   clear(): void {
     message.value = ''
     amend.value = false
-  },
-  /** 回填上一条提交信息，amend 时省手打。 */
-  fill(commitMessage: string): void {
-    message.value = commitMessage.trim()
   },
   draft(): string {
     return message.value
@@ -87,36 +71,16 @@ defineExpose({
 
 <template>
   <div class="flex flex-col gap-2">
-    <div class="relative">
-      <textarea
-        ref="boxRef"
-        v-model="message"
-        rows="1"
-        spellcheck="false"
-        class="commit-input w-full resize-none overflow-y-hidden rounded-md border bg-[var(--ec-canvas-inset)] py-1.5 pl-2.5 pr-9 text-xs leading-5 text-[var(--ec-fg)] outline-none placeholder:text-[var(--ec-fg-muted)] focus:border-[var(--ec-accent)]"
-        :class="longTitle ? 'border-[var(--ec-attention,#f5a524)]' : 'border-[var(--ec-border)]'"
-        placeholder="提交信息（首行标题，另起一行写正文）"
-        @keydown="onKeydown"
-      />
-      <!-- 尾部生成按钮：根据暂存/工作区改动让服务端 git 工程师写提交说明 -->
-      <button
-        type="button"
-        class="absolute bottom-1 right-1 flex h-6 w-6 items-center justify-center rounded text-[var(--ec-fg-muted)] transition-colors hover:bg-[var(--ec-canvas)] hover:text-[var(--ec-accent)] disabled:cursor-not-allowed disabled:opacity-40"
-        :disabled="generating || busy"
-        :title="
-          generating
-            ? '正在根据改动生成提交说明…'
-            : stagedCount
-              ? '根据暂存区改动生成提交说明'
-              : '根据全部未提交改动生成提交说明'
-        "
-        :aria-label="'生成提交说明'"
-        @click="requestGenerate"
-      >
-        <SpinnerIcon v-if="generating" class="h-3.5 w-3.5 animate-spin" />
-        <SparklesIcon v-else class="h-3.5 w-3.5" />
-      </button>
-    </div>
+    <textarea
+      ref="boxRef"
+      v-model="message"
+      rows="1"
+      spellcheck="false"
+      class="commit-input w-full resize-none overflow-y-hidden rounded-md border bg-[var(--ec-canvas-inset)] py-1.5 pl-2.5 pr-2.5 text-xs leading-5 text-[var(--ec-fg)] outline-none placeholder:text-[var(--ec-fg-muted)] focus:border-[var(--ec-accent)]"
+      :class="longTitle ? 'border-[var(--ec-attention,#f5a524)]' : 'border-[var(--ec-border)]'"
+      placeholder="提交信息（首行标题，另起一行写正文）"
+      @keydown="onKeydown"
+    />
     <div class="flex items-center gap-3 text-[11px] text-[var(--ec-fg-muted)]">
       <label class="flex cursor-pointer items-center gap-1">
         <input v-model="amend" type="checkbox" class="accent-[var(--ec-accent)]" />

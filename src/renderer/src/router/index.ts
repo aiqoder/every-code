@@ -5,11 +5,24 @@ import {
   type RouteLocationRaw
 } from 'vue-router'
 import { routeWorkspaceId } from '@/api/workspaces'
+import { readRailScope } from '@/lib/railScope'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 
-/** 这些页面依附于一个工作空间，路由 query 里必须带 workspaceId。 */
-const WORKSPACE_ROUTES = new Set(['chat', 'schedules', 'schedule-detail'])
+/**
+ * 依附于一个工作空间、路由 query 里必须带 workspaceId 的页面。
+ * 任务已并入对话页的任务页签，只剩 chat；旧的 tasks 路由会在匹配阶段先重定向到 chat。
+ */
+const WORKSPACE_ROUTES = new Set(['chat'])
+
+/**
+ * 打开应用直接进对话页：没有主窗口了，
+ * 上次停在哪个分组就回到哪个分组（记录不存在时进未分组作用域）。
+ */
+function entryRoute(): { name: 'chat'; query?: { workspaceId: string } } {
+  const saved = readRailScope()
+  return saved ? { name: 'chat', query: { workspaceId: String(saved) } } : { name: 'chat' }
+}
 
 function withWorkspaceId(query: LocationQuery, id: number): LocationQuery {
   return { ...query, workspaceId: String(id) }
@@ -19,28 +32,37 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     {
+      path: '/detail-popout',
+      name: 'detail-popout',
+      component: () => import('@/views/detail/DetailPopoutView.vue')
+    },
+    {
       path: '/',
       component: () => import('@/layouts/AppLayout.vue'),
       children: [
         {
           path: '',
-          name: 'home',
-          component: () => import('@/views/home/HomeView.vue')
+          redirect: entryRoute
         },
         {
           path: 'chat',
           name: 'chat',
           component: () => import('@/views/chat/ChatView.vue')
         },
+        // 任务不再是独立整页：统一落到对话页，由主区域「任务」页签铺开展示。
+        // 旧链接（含定时任务通知）通过 query 透传，ChatView 读到后自动切到任务页签。
         {
           path: 'schedules',
           name: 'schedules',
-          component: () => import('@/views/schedules/ScheduleView.vue')
+          redirect: (to) => ({ name: 'chat', query: { ...to.query, tab: 'schedules' } })
         },
         {
           path: 'schedules/:id',
           name: 'schedule-detail',
-          component: () => import('@/views/schedules/ScheduleDetailView.vue')
+          redirect: (to) => ({
+            name: 'chat',
+            query: { ...to.query, tab: 'schedules', task: String(to.params.id) }
+          })
         },
         {
           path: 'agents',
@@ -81,24 +103,13 @@ const router = createRouter({
           path: 'agents/:id/config',
           name: 'agent-config',
           component: () => import('@/views/agents/AgentConfigView.vue')
-        },
-        {
-          path: 'settings',
-          component: () => import('@/views/settings/SettingsView.vue'),
-          children: [
-            {
-              path: '',
-              name: 'settings',
-              component: () => import('@/views/settings/GeneralPanel.vue')
-            },
-            {
-              path: 'models',
-              name: 'settings-models',
-              component: () => import('@/views/settings/ModelsPanel.vue')
-            }
-          ]
         }
       ]
+    },
+    // 旧链接兜底：主窗口与设置页都已撤掉，统一回到对话页。
+    {
+      path: '/:pathMatch(.*)*',
+      redirect: entryRoute
     }
   ]
 })
@@ -107,8 +118,8 @@ const router = createRouter({
  * 空间页面统一补齐 workspaceId：
  * - 从空间内其他页面跳转（如任务页跳到对话页）时，沿用来源路由的空间；
  * - 旧链接里的 conversation/run 深链接交给 ChatView 解析归属空间；
- * - 无 workspaceId 的普通旧链接回主窗口；
- * - workspaceId 失效时也回主窗口，避免悄悄进入别的空间。
+ * - 无 workspaceId 的普通旧链接按「未分组」作用域进入；
+ * - workspaceId 失效时退回同一页面的「未分组」作用域，不悄悄进入别的空间。
  */
 router.beforeEach(async (to) => {
   if (!WORKSPACE_ROUTES.has(String(to.name))) return true
@@ -135,14 +146,15 @@ router.beforeEach(async (to) => {
   if (!targetId && fromId && !explicitUngrouped) return redirect(fromId)
 
   if (!targetId) {
-    // 旧深链接：会话/定时任务运行归 ChatView 解析，解析不到时它会把普通 /chat 转回主窗口。
-    const hasConversationIntent =
-      typeof to.query.conversation === 'string' || typeof to.query.run === 'string'
-    if (to.name === 'chat' && hasConversationIntent) return true
-    // 无 workspaceId 的 /chat 表示「未分组」作用域：分组只是目录容器，允许没有分组。
-    if (to.name === 'chat') return true
-    // 任务必须归属某个分组，没有 workspaceId 的 tasks / schedule-detail 回主窗口。
-    return { name: 'home' }
+    // 旧深链接：会话 / 定时任务运行 / 任务页签归 ChatView 解析，解析不到时按未分组作用域继续。
+    const hasDeepLinkIntent =
+      typeof to.query.conversation === 'string' ||
+      typeof to.query.run === 'string' ||
+      to.query.tab === 'schedules'
+    if (to.name === 'chat' && hasDeepLinkIntent) return true
+    // 没有 workspaceId 的对话/任务页都是「未分组」作用域：
+    // 分组只是目录容器，未分组目录同样有自己的对话和任务（workspaceId = 0）。
+    return true
   }
 
   const store = useWorkspaceStore()
@@ -154,7 +166,14 @@ router.beforeEach(async (to) => {
   if (spaces.some((item) => item.id === targetId)) return true
   // 空间列表暂时读不到（离线/后端未升级）时保留深链接给页面自己处理。
   if (!spaces.length) return true
-  return { name: 'home' }
+  // 分组已不存在：留在当前页面，切到未分组作用域。
+  return {
+    name: to.name,
+    params: to.params,
+    query: { ...to.query, workspaceId: undefined, ungrouped: '1' },
+    hash: to.hash,
+    replace: true
+  }
 })
 
 export default router

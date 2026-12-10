@@ -9,6 +9,8 @@ import { buildShellEnv, killPtyTree, resolveShell, taskkillTree } from './shellS
 import { createPaths, type WorkspacePaths } from './paths'
 import { guardShellCommand } from './guard'
 import { readTerminalGroups, type TerminalGroupInfo } from './processSources'
+import { terminalRegistry, type RegistrySession } from '../../../../terminal/session'
+import { resolveTerminalTarget, type TerminalTarget } from './terminalTarget'
 import { systemPath } from '../../../mcp/env'
 import type {
   ProcessInfo,
@@ -34,6 +36,8 @@ const MAX_TIMEOUT_MS = 600_000
 /** 后台任务结束后保留多久可读，以及多久扫一次过期 */
 const BACKGROUND_RETENTION_MS = 30 * 60_000
 const BACKGROUND_CLEANUP_MS = 60_000
+/** 快速前台命令的 AI 页签结束后停留多久自动撤掉：留时间看清刚跑了什么，又不让页签越攒越多 */
+const AI_MIRROR_RETENTION_MS = 10_000
 /** 同时存活的后台 shell 上限，和 WorkBuddy 保持一致 */
 const MAX_BACKGROUND_SHELLS = 6
 /** 后台输出只保留尾部，避免 long-running server 把内存吃光 */
@@ -61,6 +65,11 @@ const maxYield = 30_000
 const emptyPollFloor = 5_000
 const ttyCols = 120
 const ttyRows = 30
+/** 在已有终端里执行命令时的轮询间隔 / 原始按键的安静判定窗口 */
+const TERMINAL_EXEC_POLL_MS = 50
+const TERMINAL_RAW_IDLE_MS = 400
+/** 单次从终端回放缓冲里读多少字符（注册表缓冲上限 80 万） */
+const TERMINAL_EXEC_MAX_READ = 800_000
 
 /**
  * 每个 AI 会话注入的环境标记：所有后代都继承它。
@@ -100,6 +109,10 @@ interface ShellSession {
   waiters: Array<() => void>
   write(data: string): void
   kill(): void
+  /** 调整 pty 列宽行数；管道模式是空操作 */
+  resize(cols: number, rows: number): void
+  /** 登记到终端浮窗的镜像 id（仅后台会话）；为空表示不镜像 */
+  mirrorId?: string
 }
 
 type BackgroundStatus = 'running' | 'completed' | 'failed' | 'killed'
@@ -208,6 +221,13 @@ export async function runShellExec(
   raw: Record<string, unknown>,
   workspace: string
 ): Promise<string> {
+  // 显式 session_id / "active" 时，把命令写进用户看得见的那个终端（本地 / SSH），
+  // 不新建会话。这是原 terminal_write + terminal_read 的能力合并点。返回 null
+  // 表示模型没指定终端，走下面的本机新终端——沿用哪个终端由模型自己决定，
+  // 依据是上一次结果里回显的 session_id。
+  const target = resolveTerminalTarget(raw)
+  if (target) return runShellExecInTerminal(raw, target)
+
   const command = String(raw.command ?? '').trim()
   if (!command) throw new Error('command 不能为空')
   guardShellCommand(command)
@@ -238,6 +258,10 @@ export async function runShellExec(
   const session = useTty
     ? spawnTty(command, cwdAbs, description, shellPath)
     : spawnPipe(command, cwdAbs, shellPath)
+
+  // 运行即登记 AI 页签：快速前台命令也实时可见（结束后由 markExit 延时撤掉）。
+  // 管道兜底模式没有真终端流，不值得为它开页签，只走后台登记。
+  if (useTty) ensureMirror(session, command, description, cwdAbs, started)
 
   if (useBackground) {
     const bg = registerBackground(session, command, description, cwdAbs, 'explicit', started)
@@ -274,6 +298,193 @@ export async function runShellExec(
     ...timeoutBody,
     note: `命令超过 ${Math.round(timeoutMs / 1000)} 秒被终止。需要长时间运行请传 run_in_background: true`
   })
+}
+
+/**
+ * 在用户已打开的终端（本地页签 / SSH 会话）里执行一条命令。
+ *
+ * 命令直接写进用户看得见的那个终端，所以执行过程天然实时展示；结束后从
+ * 注册表回放缓冲里取「本次新增」的输出返回。POSIX shell 用打印随机标记 +
+ * $? 判断结束，不依赖提示符格式；raw 模式不追加标记，按「输出安静」判断。
+ */
+async function runShellExecInTerminal(
+  raw: Record<string, unknown>,
+  target: TerminalTarget
+): Promise<string> {
+  const sessionId = target.id
+  const record = terminalRegistry.get(sessionId)
+  if (!record) throw new Error('终端会话不存在或已退出')
+  if (!record.alive) throw new Error('终端会话已退出')
+  if (record.origin === 'ai') {
+    throw new Error(
+      'AI 页签是一次性命令会话，不能再往里执行命令；后台任务请用 bash_output / write_stdin'
+    )
+  }
+  if (raw.run_in_background === true || raw.run_in_background === 'true') {
+    throw new Error(
+      'session_id 为 active 或具体 id 时不能 run_in_background；需要后台任务请用 session_id "new" 调用 shell_exec'
+    )
+  }
+
+  const command = String(raw.command ?? '')
+  if (!command) throw new Error('command 不能为空')
+  const rawMode = raw.raw === true || raw.raw === 'true'
+  if (!rawMode) guardShellCommand(command)
+
+  const timeoutMs = clampTimeout(numOf(raw.timeout))
+  const started = Date.now()
+  const from = terminalRegistry.bufferLength(sessionId)
+
+  let marker: string | null = null
+  if (rawMode) {
+    terminalRegistry.write(sessionId, command, 'ai')
+  } else {
+    marker = `__EVERYCODE_${randomBytes(6).toString('hex')}__`
+    terminalRegistry.write(sessionId, buildTerminalCommand(command, marker, record), 'ai')
+  }
+
+  const outcome = await waitTerminalOutcome(sessionId, from, marker, timeoutMs, rawMode)
+  return JSON.stringify(terminalExecPayload(record, outcome, marker, rawMode, started))
+}
+
+/**
+ * 把命令包成「执行 + 打印结束标记」一次写入。用 \r 模拟回车；
+ * POSIX 用 printf + $?，Windows 本地页签按 PowerShell / cmd 换语法。
+ */
+function buildTerminalCommand(command: string, marker: string, record: RegistrySession): string {
+  // 终端里回车是 \r；多行命令逐行发送，heredoc 会照常等待结束符。
+  const body = command.replace(/\r\n/g, '\n').replace(/\n/g, '\r').replace(/\r+$/, '')
+  const isWinLocal = process.platform === 'win32' && record.origin === 'user'
+  const label = (record.shell || '').toLowerCase()
+  if (isWinLocal && (label.includes('powershell') || label.includes('pwsh'))) {
+    return `${body}\rWrite-Output ("${marker}:" + $LASTEXITCODE)\r`
+  }
+  if (isWinLocal && label === 'cmd') {
+    return `${body}\recho ${marker}:%errorlevel%\r`
+  }
+  return `${body}\rprintf '\\n${marker}:%s\\n' "$?"\r`
+}
+
+interface TerminalExecOutcome {
+  text: string
+  code: number | null
+  exited: boolean
+  timedOut: boolean
+}
+
+/** 轮询回放缓冲，直到看到结束标记 / 输出安静（raw）/ 会话退出 / 超时。 */
+async function waitTerminalOutcome(
+  id: string,
+  from: number,
+  marker: string | null,
+  timeoutMs: number,
+  rawMode: boolean
+): Promise<TerminalExecOutcome> {
+  const deadline = Date.now() + timeoutMs
+  const markerRe = marker ? new RegExp(`${escapeRegExp(marker)}:(-?\\d*)`) : null
+  let text = ''
+  let lastChangeAt = Date.now()
+
+  for (;;) {
+    const record = terminalRegistry.get(id)
+    if (!record) {
+      // 用户 / SSH 会话退出后注册表立即删记录；保留上一轮已经拿到的输出
+      return { text, code: null, exited: true, timedOut: false }
+    }
+    const current = readTerminalSince(id, from)
+    if (current !== text) {
+      text = current
+      lastChangeAt = Date.now()
+    }
+    if (markerRe) {
+      const match = markerRe.exec(text)
+      if (match) {
+        return {
+          text: text.slice(0, match.index),
+          code: match[1] ? Number(match[1]) : 0,
+          exited: false,
+          timedOut: false
+        }
+      }
+    }
+    if (!record.alive) {
+      return { text, code: record.exitCode, exited: true, timedOut: false }
+    }
+    if (rawMode && Date.now() - lastChangeAt >= TERMINAL_RAW_IDLE_MS) {
+      return { text, code: null, exited: false, timedOut: false }
+    }
+    if (Date.now() >= deadline) {
+      return { text, code: null, exited: false, timedOut: true }
+    }
+    await sleep(TERMINAL_EXEC_POLL_MS)
+  }
+}
+
+/** 读「从 from 开始到当前」的新增输出；缓冲被裁剪时退化为读尾部。 */
+function readTerminalSince(id: string, from: number): string {
+  const total = terminalRegistry.bufferLength(id)
+  if (total <= 0) return ''
+  const want = total > from ? total - from : total
+  return terminalRegistry.readTail(id, Math.min(want, TERMINAL_EXEC_MAX_READ))
+}
+
+function terminalExecPayload(
+  record: RegistrySession,
+  outcome: TerminalExecOutcome,
+  marker: string | null,
+  rawMode: boolean,
+  started: number
+): Record<string, unknown> {
+  const cleaned = cleanTerminalOutput(outcome.text, marker)
+  const spillPath = cleaned.length > MAX_INLINE_CHARS ? spillOutput(cleaned) : null
+  const text = limitOutput(cleaned, MAX_INLINE_CHARS, spillPath)
+  const body: Record<string, unknown> = {
+    session_id: record.id,
+    terminal:
+      record.origin === 'ssh' ? `${record.title}（ssh ${record.remote ?? ''}）` : record.title,
+    origin: record.origin,
+    output: text.text || '（暂无输出）',
+    wall_time_ms: Date.now() - started
+  }
+  if (rawMode) {
+    body.raw = true
+  } else {
+    body.exit_code = outcome.timedOut ? -1 : (outcome.code ?? 0)
+  }
+  if (outcome.exited) body.exited = true
+  if (outcome.timedOut) {
+    body.timed_out = true
+    body.note =
+      '命令在 timeout 内没有结束，可能仍在目标终端里运行；返回的是当时的输出快照。' +
+      '可再次用 shell_exec({ session_id }) 读取，或传 raw: true 发送 Ctrl+C（"\\u0003"）。'
+  }
+  if (spillPath) {
+    body.output_path = spillPath
+    body.output_bytes = Buffer.byteLength(cleaned)
+    body.output_truncated = true
+  }
+  if (text.omitted) body.output_omitted_bytes = text.omitted
+  return body
+}
+
+/** 剥 ANSI，并去掉命令回显里那行结束标记（含随机 nonce，不会误伤正常输出）。 */
+function cleanTerminalOutput(text: string, marker: string | null): string {
+  let out = normalizeTtyOutput(text)
+  if (marker) {
+    out = out
+      .split('\n')
+      .filter((line) => !line.includes(marker))
+      .join('\n')
+  }
+  return out.trim()
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 export async function runWriteStdin(
@@ -409,6 +620,7 @@ export async function runKillShell(
   bg.session.kill()
   await collect(bg.session, 300)
   // 落盘文件留给过期清理回收（bg 仍持有会话），这里只把最后几帧收进内存窗口
+  if (bg.session.mirrorId) terminalRegistry.remove(bg.session.mirrorId)
   sessions.delete(bg.session.id)
   const paths = createPaths(workspace)
   const normalized = normalize(sessionText(bg.session))
@@ -424,6 +636,73 @@ export async function runKillShell(
     output_truncated: clipped.omitted > 0,
     cwd: paths.workspaceRelative(bg.cwdAbs),
     message: 'Command killed successfully.'
+  })
+}
+
+/**
+ * shell_session_list：把「现在能操作哪些会话」摊开给模型，避免它靠上一次结果猜 id。
+ *
+ * 只列真正可操作的句柄，分两组：
+ * - terminals：用户本地 / SSH 页签。`session_id` 交给 shell_exec 在同一终端继续执行。
+ * - backgrounds：后台任务。`shell_id` 交给 bash_output / kill_shell，
+ *   其中的数字 `session_id` 交给 write_stdin。
+ *
+ * AI 镜像页签（origin=ai）是一次性命令会话，不能再写命令，后台任务已用 backgrounds
+ * 的句柄表示，所以这里统一不列，免得模型拿到 `ai-<n>` 这种用不了的 id。
+ */
+export function runShellSessionList(_raw: Record<string, unknown>, workspace: string): string {
+  const paths = createPaths(workspace)
+  const activeId = terminalRegistry.getActiveTerminalId()
+
+  const terminals: Record<string, unknown>[] = []
+  for (const info of terminalRegistry.listAll()) {
+    const origin = info.origin ?? 'user'
+    // AI 镜像页签只读且无法再执行命令；后台任务的镜像已由 backgrounds 表达，跳过。
+    if (origin === 'ai') continue
+    const entry: Record<string, unknown> = {
+      kind: 'terminal',
+      session_id: info.id,
+      origin,
+      title: info.title,
+      cwd: info.cwd,
+      active: info.id === activeId,
+      next: `shell_exec({ session_id: "${info.id}" })`
+    }
+    if (info.exited) entry.exited = true
+    if (origin === 'ssh' && info.remote) entry.remote = info.remote
+    terminals.push(entry)
+  }
+
+  const backgrounds: Record<string, unknown>[] = []
+  for (const bg of backgroundShells.values()) {
+    refreshBackgroundStatus(bg)
+    backgrounds.push({
+      kind: 'background',
+      shell_id: bg.id,
+      // 数字 session_id 是 write_stdin 的入参；shell_id 是 bash_output / kill_shell 的入参。
+      session_id: bg.session.id,
+      status: bg.status,
+      running: bg.status === 'running',
+      reason: bg.reason,
+      command: clipCommand(bg.command),
+      cwd: paths.workspaceRelative(bg.cwdAbs),
+      elapsed_ms: (bg.endedAt ?? Date.now()) - bg.startedAt,
+      next: `bash_output({ shell_id: "${bg.id}" }) 读输出，kill_shell({ shell_id: "${bg.id}" }) 结束`
+    })
+  }
+
+  return JSON.stringify({
+    active_terminal: activeId,
+    terminals,
+    backgrounds,
+    counts: {
+      terminals: terminals.length,
+      backgrounds: backgrounds.length,
+      running_background: backgrounds.filter((item) => item.running).length
+    },
+    note:
+      'terminals 的 session_id 交给 shell_exec 在同一终端继续执行；' +
+      'backgrounds 的 shell_id 交给 bash_output / kill_shell，其中的数字 session_id 交给 write_stdin。'
   })
 }
 
@@ -521,7 +800,51 @@ function registerBackground(
   const group = aiGroups.get(session.pid)
   if (group) group.taskId = bg.id
   startBackgroundCleanup()
+  // 后台会话沿用统一会话注册表里的 AI 页签（spawn 时已登记，这里兜底补齐）
+  if (!session.mirrorId) {
+    ensureMirror(session, command, description, cwdAbs, bg.startedAt, sessionText(session))
+  }
   return bg
+}
+
+/**
+ * 把 AI 会话登记进统一终端注册表：运行期间在对应目录的终端里
+ * 以只读「AI」页签实时显示输出流——用户全程看得见 agent 在跑什么。
+ * 幂等（mirrorId 已存在直接跳过）；转后台的会话沿用这条流继续喂输出。
+ */
+function ensureMirror(
+  session: ShellSession,
+  command: string,
+  description: string,
+  cwdAbs: string,
+  startedAt: number,
+  seed?: string
+): void {
+  if (session.mirrorId) return
+  const mirrorId = `ai-${session.id}`
+  session.mirrorId = mirrorId
+  terminalRegistry.create({
+    id: mirrorId,
+    origin: 'ai',
+    cwd: cwdAbs,
+    title: description || command.split('\n')[0].slice(0, 40),
+    description,
+    cols: ttyCols,
+    rows: ttyRows,
+    createdAt: startedAt,
+    userWritable: false,
+    // 登记时已经产出的输出直接进回放缓冲；之后的输出由 pushChunk 喂 ingest
+    seed,
+    proc: {
+      pid: session.pid,
+      write: (data) => session.write(data),
+      resize: (cols, rows) => session.resize(cols, rows),
+      // 进程管理器同一条路径：连同 shell 拉起的进程树一起结束
+      kill: () => {
+        void killManagedProcess({ sessionId: session.id })
+      }
+    }
+  })
 }
 
 function refreshBackgroundStatus(bg: BackgroundShell): void {
@@ -548,6 +871,7 @@ function startBackgroundCleanup(): void {
           // 文件被占用（Windows 上偶发）就留给临时目录的 TTL 清理
         }
       }
+      terminalRegistry.remove(bg.session.mirrorId)
       backgroundShells.delete(id)
       backgroundBySession.delete(bg.session.id)
       sessions.delete(bg.session.id)
@@ -565,7 +889,7 @@ function startBackgroundCleanup(): void {
  */
 function spawnPipe(command: string, cwd: string, shellPath: string): ShellSession {
   const tag = newAiTag()
-  const env = buildShellEnv('dumb', false)
+  const env = buildShellEnv({ term: 'dumb', color: false, noPager: true })
   env.PATH = shellPath
   env[AI_TAG_ENV] = tag
   const child: ChildProcess = spawnShell(command, cwd, env)
@@ -618,7 +942,9 @@ function spawnTty(
   if (!pty) throw new Error(ptyFailureReason())
   const shell = resolveShell()
   const tag = newAiTag()
-  const env = buildShellEnv('xterm-256color', false)
+  // 彩色要开着：这条 pty 同时镜像成终端页签给用户看，关掉颜色页签就是一片灰。
+  // 模型读到的输出在 normalizeTtyOutput 里统一剥 ANSI，不会把转义序列塞进上下文。
+  const env = buildShellEnv({ noPager: true })
   env.PATH = shellPath
   env[AI_TAG_ENV] = tag
   const term: IPty = pty.spawn(shell.file, commandArgs(shell, command), {
@@ -642,6 +968,13 @@ function spawnTty(
       kill: () => {
         // 只杀 shell 会留下它的子孙（npm run dev → node），进程组一起带走
         killPtyTree(term)
+      },
+      resize: (cols, rows) => {
+        try {
+          term.resize(cols, rows)
+        } catch {
+          // 进程在调整瞬间退出，忽略
+        }
       }
     },
     { pid: term.pid, command, description, tag }
@@ -651,7 +984,36 @@ function spawnTty(
     // 让最后一帧输出先落进 chunks，再标记退出（pty 的 data / exit 事件顺序不保证）
     setTimeout(() => markExit(session, typeof exitCode === 'number' ? exitCode : 0), 10)
   })
+  watchPtyExit(session, term.pid)
   return session
+}
+
+/**
+ * pty 的 exit 事件偶尔会丢（助手进程先退、socket 没关，或者退出发生在监听挂上之前），
+ * 丢了以后 collect 只能干等到前台超时，短命令也要卡两分钟。
+ * 这里用 pid 探活兜底：进程确实没了就补一次退出，onExit 正常时不重复。
+ */
+function watchPtyExit(session: ShellSession, pid: number): void {
+  if (!Number.isFinite(pid) || pid <= 0) return
+  const deadline = Date.now() + 10_000
+  const timer = setInterval(() => {
+    if (session.exited || Date.now() > deadline) {
+      clearInterval(timer)
+      return
+    }
+    try {
+      process.kill(pid, 0)
+    } catch (err) {
+      // ESRCH = 进程不存在；EPERM 只是没权限，进程还活着。
+      if ((err as NodeJS.ErrnoException).code !== 'ESRCH') return
+      clearInterval(timer)
+      // 留一拍让 exit 事件先到，避免重复标记。
+      setTimeout(() => {
+        if (!session.exited) markExit(session, 0)
+      }, 50)
+    }
+  }, 250)
+  timer.unref?.()
 }
 
 function pushChunk(session: ShellSession, chunk: string): void {
@@ -673,6 +1035,8 @@ function pushChunk(session: ShellSession, chunk: string): void {
   if (session.recent.length > BACKGROUND_TAIL_CHARS * 2) {
     session.recent = session.recent.slice(-BACKGROUND_TAIL_CHARS)
   }
+  // 转后台的会话同时在统一会话注册表里：页签渲染、回放、AI 工具共用这一条流
+  if (session.mirrorId) terminalRegistry.ingest(session.mirrorId, chunk)
   wake(session)
 }
 
@@ -685,13 +1049,24 @@ function markExit(session: ShellSession, code: number): void {
     bg.status = code === 0 ? 'completed' : 'failed'
     bg.endedAt = Date.now()
   }
+  if (session.mirrorId) {
+    terminalRegistry.markExit(session.mirrorId, code)
+    // 没转后台的快速前台命令：页签停留片刻给用户看清刚跑了什么，然后自动撤掉
+    if (!backgroundBySession.has(session.id)) {
+      const mirrorId = session.mirrorId
+      const timer = setTimeout(() => {
+        if (!backgroundBySession.has(session.id)) terminalRegistry.remove(mirrorId)
+      }, AI_MIRROR_RETENTION_MS)
+      timer.unref?.()
+    }
+  }
   wake(session)
 }
 
 function newSession(
   cwdAbs: string,
   tty: boolean,
-  io: { write(data: string): void; kill(): void },
+  io: { write(data: string): void; kill(): void; resize?(cols: number, rows: number): void },
   meta: { pid: number; command: string; description: string; tag: string }
 ): ShellSession {
   const session: ShellSession = {
@@ -710,7 +1085,8 @@ function newSession(
     startedAt: Date.now(),
     waiters: [],
     write: io.write,
-    kill: io.kill
+    kill: io.kill,
+    resize: io.resize ?? (() => {})
   }
   sessions.set(session.id, session)
   if (meta.pid > 0 && process.platform !== 'win32') {
@@ -848,7 +1224,7 @@ function normalize(text: string, tty = true): string {
  * 这里剥掉 ANSI、丢掉 \r（进度条反复刷新时它会把一行拆得很难读）。
  */
 /* eslint-disable no-control-regex -- 这里要匹配的就是 ANSI 控制序列本身 */
-function normalizeTtyOutput(text: string): string {
+export function normalizeTtyOutput(text: string): string {
   return text
     .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
     .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
@@ -1736,6 +2112,7 @@ export async function killManagedProcess(request: ProcessKillRequest): Promise<b
     }
     session.kill()
     await collect(session, 300)
+    terminalRegistry.remove(session.mirrorId)
     sessions.delete(session.id)
     // 组杀之后再把带 tag 的漏网进程补掉（Windows 读不到别的进程的环境，没这条路）
     if (process.platform !== 'win32') {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch, type CSSProperties } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue'
 import TerminalPromptIcon from '@/components/icons/TerminalPromptIcon.vue'
 import XLineSlashIcon from '@/components/icons/XLineSlashIcon.vue'
 import { onClickOutside } from '@vueuse/core'
@@ -7,7 +7,7 @@ import TerminalPanel from './TerminalPanel.vue'
 import type { TerminalSessionInfo } from '../../../../shared/terminal'
 
 /**
- * 终端弹窗：挂在「待办」图标正下方的锚定浮层，内部是页签式的多个 shell。
+ * 终端弹窗：挂在工具条「终端」图标正下方的锚定浮层，内部是页签式的多个 shell。
  *
  * 位置不写死在 CSS 里：图标在右侧工具条上，不同窗口宽度下它离右边界的距离
  * 不一样，所以每次打开都按 anchor 的矩形算一遍——底边对齐图标底边、
@@ -18,11 +18,11 @@ import type { TerminalSessionInfo } from '../../../../shared/terminal'
  * 或退出应用才会真的杀掉对应进程。
  *
  * 顶栏可以拖动：拖过一次后窗口就跟着用户走（`pos` 非空时不再自动贴锚点），
- * 双击顶栏回到「贴住待办图标」的默认位置。
+ * 双击顶栏回到「贴住终端图标」的默认位置。
  */
 const props = defineProps<{
   show: boolean
-  /** 锚点元素：待办按钮 */
+  /** 锚点元素：终端按钮 */
   anchor: HTMLElement | null
   cwd?: string
   /** 工作目录的展示名，比如「文档/every-code」 */
@@ -120,7 +120,7 @@ function onDragEnd(): void {
   window.removeEventListener('pointerup', onDragEnd)
 }
 
-/** 双击顶栏：忘掉拖动位置，回到「贴住待办图标」的默认落点。 */
+/** 双击顶栏：忘掉拖动位置，回到「贴住终端图标」的默认落点。 */
 function resetPos(): void {
   pos.value = null
   place()
@@ -194,15 +194,29 @@ function activate(id: string): void {
   void nextTick(() => panels.get(id)?.refit())
 }
 
-/** 同一窗口里的会话可能被主进程淘汰或自己退出，拿到最新列表后把消失的页签摘掉。 */
-async function prune(): Promise<void> {
+/** 防止并发的 list() 旧结果覆盖新结果。 */
+let syncSeq = 0
+
+/**
+ * 按当前目录对账页签：以主进程 `list()` 为准，新增的（含 AI 后台会话）出现，消失的摘掉。
+ * 不抢焦点、不自动 refit —— 只在显式打开/切页签时才算列数，避免 onChanged 高频触发时打架。
+ * ensureUserTab：需要保证至少有一个可交互的用户页签（打开浮窗时用），若只剩 AI 页签就补一个。
+ */
+async function syncTabs(options: { ensureUserTab?: boolean } = {}): Promise<void> {
   const api = window.api?.terminal
   if (!api) return
+  const seq = ++syncSeq
   const live = await api.list().catch(() => [])
-  tabs.value = tabs.value.filter((tab) => live.some((item) => item.id === tab.id))
-  if (tabs.value.length && !tabs.value.some((tab) => tab.id === activeId.value)) {
-    activeId.value = tabs.value[tabs.value.length - 1].id
+  if (seq !== syncSeq) return
+  const mine = live.filter((info) => info.cwd === (props.cwd || live[0]?.cwd))
+  tabs.value = mine
+  if (!mine.some((tab) => tab.id === activeId.value)) {
+    // 优先落到最后一个用户页签，别让只读的 AI 页签抢走焦点
+    const lastUser = [...mine].reverse().find((tab) => tab.origin !== 'ai')
+    activeId.value = (lastUser ?? mine[mine.length - 1])?.id ?? ''
   }
+  const hasUserTab = mine.some((tab) => tab.origin !== 'ai')
+  if (options.ensureUserTab && !hasUserTab) await newTab()
 }
 
 async function newTab(): Promise<void> {
@@ -220,8 +234,8 @@ async function newTab(): Promise<void> {
     }
     const { info } = await api.create({ cwd: props.cwd || undefined })
     // 主进程有上限（默认 6 个），刚建就可能把最老的挤掉，先对齐一次列表。
-    await prune()
-    tabs.value = [...tabs.value, info]
+    await syncTabs()
+    if (!tabs.value.some((tab) => tab.id === info.id)) tabs.value = [...tabs.value, info]
     activeId.value = info.id
     await nextTick()
     panels.get(info.id)?.refit()
@@ -230,14 +244,20 @@ async function newTab(): Promise<void> {
   }
 }
 
-async function closeTab(id: string): Promise<void> {
+/**
+ * 关页签。respawn：关掉最后一个用户页签后要不要顺手补一个。
+ * × 关闭维持「补一个」的顺手体验；「结束」不补，结束就是断开，面板留空等用户自己再开。
+ */
+async function closeTab(id: string, options: { respawn?: boolean } = {}): Promise<void> {
   const index = tabs.value.findIndex((tab) => tab.id === id)
   if (index < 0) return
+  const closing = tabs.value[index]
   tabs.value = tabs.value.filter((tab) => tab.id !== id)
   panels.delete(id)
   await window.api?.terminal.kill(id).catch(() => undefined)
   if (tabs.value.length === 0) {
-    await newTab()
+    // 关掉的是 AI 页签就留空壳，不顺手再开一个用户 shell；关的是用户页签才补一个。
+    if ((options.respawn ?? true) && closing?.origin !== 'ai') await newTab()
     return
   }
   if (activeId.value === id) {
@@ -249,6 +269,8 @@ async function closeTab(id: string): Promise<void> {
 /** 重开 = 关掉当前页签再起一个新的（相当于结束这个 shell 再换一个干净的）。 */
 async function restartActive(): Promise<void> {
   const current = activeTab.value
+  // AI 只读页签不能重开：那是模型的后台任务，重开会丢掉它。
+  if (current?.origin === 'ai') return
   if (!current) {
     await newTab()
     return
@@ -273,16 +295,12 @@ async function recover(): Promise<void> {
     tabError.value = '当前环境没有终端能力（preload 未暴露 terminal）'
     return
   }
-  const live = await api.list().catch(() => [])
-  const mine = live.filter((info) => info.cwd === (props.cwd || live[0]?.cwd))
-  tabs.value = mine
-  if (mine.length) {
-    activeId.value = mine[mine.length - 1].id
+  // 对账本目录的页签（含 AI 后台会话），并保证至少有一个可交互的用户 shell。
+  await syncTabs({ ensureUserTab: true })
+  if (activeId.value) {
     await nextTick()
     panels.get(activeId.value)?.refit()
-    return
   }
-  await newTab()
 }
 
 // 换目录：旧目录的 shell 继续常驻，这里换成新目录的页签集合。
@@ -309,8 +327,7 @@ watch(
     if (tabs.value.length === 0) {
       await recover()
     } else {
-      await prune()
-      if (tabs.value.length === 0) await recover()
+      await syncTabs({ ensureUserTab: true })
       panels.get(activeId.value)?.refit()
     }
     await activateRequested()
@@ -349,7 +366,20 @@ onClickOutside(
   { ignore: [anchorRef] }
 )
 
-onBeforeUnmount(unbind)
+/** 主进程会话增删（含 AI 后台会话启动/结束）时增量对账页签，不自动激活、不自动展开浮窗。 */
+let offChanged: (() => void) | null = null
+onMounted(() => {
+  offChanged =
+    window.api?.terminal?.onChanged(() => {
+      if (props.show) void syncTabs({ ensureUserTab: false })
+    }) ?? null
+})
+
+onBeforeUnmount(() => {
+  offChanged?.()
+  offChanged = null
+  unbind()
+})
 </script>
 
 <template>
@@ -385,7 +415,12 @@ onBeforeUnmount(unbind)
         <button
           type="button"
           class="terminal-pop__action"
-          title="重开当前页签（结束这个 shell 再起一个）"
+          :disabled="activeTab?.origin === 'ai'"
+          :title="
+            activeTab?.origin === 'ai'
+              ? 'AI 后台任务的页签不能重开'
+              : '重开当前页签（结束这个 shell 再起一个）'
+          "
           @click="restartActive"
         >
           重开
@@ -394,8 +429,8 @@ onBeforeUnmount(unbind)
           type="button"
           class="terminal-pop__action"
           :disabled="!activeTab"
-          title="结束当前页签的 shell（进程会被杀掉）"
-          @click="activeTab && closeTab(activeTab.id)"
+          title="结束当前页签的 shell（进程会被杀掉，终端断开）"
+          @click="activeTab && closeTab(activeTab.id, { respawn: false })"
         >
           结束
         </button>
@@ -417,10 +452,21 @@ onBeforeUnmount(unbind)
           type="button"
           class="terminal-tab"
           :class="{ 'terminal-tab--active': tab.id === activeId }"
-          :title="tab.cwd"
+          :title="tab.description ? `${tab.description}\n${tab.cwd}` : tab.cwd"
           @click="activate(tab.id)"
         >
+          <span v-if="tab.origin === 'ai'" class="terminal-tab__ai" title="AI 后台任务（只读）"
+            >AI</span
+          >
           <span class="truncate">{{ tab.title }}</span>
+          <span
+            v-if="tab.exited"
+            class="terminal-tab__exited"
+            title="进程已退出"
+            aria-hidden="true"
+          >
+            ·
+          </span>
           <span
             class="terminal-tab__close"
             role="button"
@@ -449,6 +495,7 @@ onBeforeUnmount(unbind)
           :ref="(el) => setPanelRef(tab.id, el)"
           :session-id="tab.id"
           :cwd="tab.cwd"
+          :readonly="tab.origin === 'ai'"
           :style="{
             position: 'absolute',
             top: '0px',
@@ -458,8 +505,15 @@ onBeforeUnmount(unbind)
             visibility: tab.id === activeId ? 'visible' : 'hidden'
           }"
           @ready="focusActive"
-          @exit="() => void prune()"
+          @exit="() => void syncTabs({ ensureUserTab: false })"
         />
+        <div
+          v-if="!tabs.length && !tabError"
+          class="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center"
+        >
+          <p class="text-sm text-[var(--ec-fg-muted)]">终端已断开</p>
+          <button type="button" class="terminal-pop__action" @click="newTab">新建终端</button>
+        </div>
         <div
           v-if="tabError"
           class="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center"
@@ -534,6 +588,24 @@ onBeforeUnmount(unbind)
 .terminal-tab__close:hover {
   background: var(--ec-canvas-inset);
   color: var(--ec-fg);
+}
+
+.terminal-tab__ai {
+  flex-shrink: 0;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--ec-accent) 22%, transparent);
+  padding: 0 3px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  color: var(--ec-accent);
+}
+
+.terminal-tab__exited {
+  flex-shrink: 0;
+  color: var(--ec-fg-muted);
+  opacity: 0.6;
 }
 
 .terminal-tab--add {

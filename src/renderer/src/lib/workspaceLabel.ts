@@ -1,11 +1,10 @@
 /**
- * 目录显示名：系统默认目录（含未指定目录）固定显示为「默认目录」，
- * 其余优先用用户起的名字，没有则取末级文件夹名。
+ * 项目目录的显示名：优先用用户起的名字，没有则取末级文件夹名。
+ * 空路径表示「还没建项目」，返回空串，由调用方决定占位文案。
  */
-export function folderLabel(path: string, defaultPath = '', customName = ''): string {
+export function folderLabel(path: string, customName = ''): string {
   const value = (path || '').trim()
-  if (!value) return '默认目录'
-  if (defaultPath && value === defaultPath.trim()) return '默认目录'
+  if (!value) return ''
   const name = (customName || '').trim()
   if (name) return name
   const parts = value.split(/[/\\]/).filter((part) => part.length > 0)

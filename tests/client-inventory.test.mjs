@@ -5,7 +5,8 @@
  *
  * 规则：
  * 1. 清单只上报「服务端要求客户端实现」的内置工具，名单与 chengzi-agent-server
- *    internal/agentdef/coding_tools.go 的 CodingToolNames 一致；
+ *    internal/agentdef/predefined.go 的 PredefinedClientToolNames（ProtocolWS）一致；
+ *    invoke_agent 已在服务端本地执行，不再上报；
  * 2. 用户工具、插件工具、MCP 工具不进清单——服务端 handler.sanitizeInventory 只认
  *    预定义客户端工具名，其它名字会被丢弃并打日志；
  * 3. 清单条目只带 name，不再带 source / packageId / version / toolVersion
@@ -35,7 +36,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error(msg)
 }
 
-/** 服务端 internal/agentdef/coding_tools.go 的 CodingToolNames，逐字对齐。 */
+/** 服务端 internal/agentdef/predefined.go 的 PredefinedClientToolNames，逐字对齐。 */
 const serverClientToolNames = [
   'read',
   'write',
@@ -44,6 +45,7 @@ const serverClientToolNames = [
   'grep',
   'find',
   'shell_exec',
+  'shell_session_list',
   'bash_output',
   'kill_shell',
   'write_stdin',
@@ -77,18 +79,32 @@ await withMainModules(
     builtin: '/src/main/loop/tool/builtin/index.ts'
   },
   async ({ loop, tool, builtin }) => {
-    await check('名单与服务端 CodingToolNames 一致', () => {
+    await check('名单与服务端 PredefinedClientToolNames 一致', () => {
       assert(
         JSON.stringify([...loop.CLIENT_TOOL_NAMES]) === JSON.stringify(serverClientToolNames),
         `客户端名单 ${loop.CLIENT_TOOL_NAMES.join(', ')} 与 服务端 ${serverClientToolNames.join(', ')} 不一致`
       )
     })
 
-    await check('内置工具都在名单内，且覆盖全部名单', () => {
+    await check('内置工具覆盖全部名单，且只有两类不进清单', () => {
+      // 服务端名单里的客户端工具必须一个不少；
+      // agent_browser_codemode 是纯客户端工具：服务端列在 CodingToolNames 里，
+      // 但客户端清单从来不上报它（浏览器面板能力由本机直接提供）。
+      const extras = ['agent_browser_codemode']
       const names = builtin.builtinToolNames()
+      for (const name of serverClientToolNames) {
+        assert(names.includes(name), `内置工具缺 ${name}：${names.join(', ')}`)
+      }
+      const unexpected = names.filter(
+        (name) => !serverClientToolNames.includes(name) && !extras.includes(name)
+      )
       assert(
-        JSON.stringify([...names].sort()) === JSON.stringify([...serverClientToolNames].sort()),
-        `内置工具 ${names.sort().join(', ')} 与名单不匹配`
+        unexpected.length === 0,
+        `出现未登记的内置工具 ${unexpected.join(', ')}：新增客户端工具时同步更新名单或本用例的 extras`
+      )
+      assert(
+        names.filter((name) => extras.includes(name)).length === extras.length,
+        `extras 已过期：${extras.join(', ')}`
       )
     })
 

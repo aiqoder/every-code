@@ -16,7 +16,7 @@ const fixture = JSON.parse(readFileSync(resolve(here, 'fixtures/legacy-schedules
 
 let failed = 0
 /** 记录一条断言结果。 */
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+
 function check(name, ok, detail = '') {
   if (!ok) failed += 1
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail && !ok ? `  — ${detail}` : ''}`)

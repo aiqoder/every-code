@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import UiSwitch from '@/components/ui/UiSwitch.vue'
+import ClockIcon from '@/components/icons/ClockIcon.vue'
 import EditIcon from '@/components/icons/EditIcon.vue'
 import PlayIcon from '@/components/icons/PlayIcon.vue'
 import TrashIcon from '@/components/icons/TrashIcon.vue'
@@ -41,9 +42,11 @@ const active = computed(() => Boolean(activeRun.value) || props.task.lastStatus 
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col">
+  <!-- 区块: 任务详情 · .task-detail -->
+  <div class="task-detail flex min-h-0 flex-1 flex-col">
+    <!-- 区块: 任务详情头 · .task-detail__header -->
     <header
-      class="window-drag flex h-12 shrink-0 items-center gap-3 border-b border-[var(--ec-border)] px-5"
+      class="task-detail__header flex h-10 shrink-0 items-center gap-2 border-b border-[var(--ec-border)] px-4"
     >
       <div class="min-w-0 flex-1">
         <p class="truncate text-sm font-semibold">{{ task.name }}</p>
@@ -100,101 +103,142 @@ const active = computed(() => Boolean(activeRun.value) || props.task.lastStatus 
       />
     </header>
 
-    <div class="min-h-0 flex-1 overflow-auto px-5 py-4">
-      <div class="mx-auto flex max-w-3xl flex-col gap-4">
-        <section class="rounded-md border border-[var(--ec-border)] ec-skin-raised px-4 py-3">
-          <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-            <dt class="text-[var(--ec-fg-muted)]">类别</dt>
-            <dd>{{ isDaily ? '日常任务（手动执行）' : '定时任务（按计划执行）' }}</dd>
-            <dt class="text-[var(--ec-fg-muted)]">智能体</dt>
-            <dd>{{ task.agentName || '未命名智能体' }}</dd>
-            <template v-if="!isDaily">
-              <dt class="text-[var(--ec-fg-muted)]">计划</dt>
-              <dd>
-                {{ describeRule(task.rule) }}
-                <span v-if="validityLabel(task.rule)" class="text-xs text-[var(--ec-fg-muted)]">
-                  · {{ validityLabel(task.rule) }}
-                </span>
-              </dd>
-              <dt class="text-[var(--ec-fg-muted)]">下次运行</dt>
-              <dd>
-                <template v-if="!task.enabled">已暂停</template>
-                <template v-else-if="task.nextRunAt">{{ formatDateTime(task.nextRunAt) }}</template>
-                <template v-else>没有后续执行</template>
-              </dd>
-            </template>
-          </dl>
-        </section>
-
-        <section>
-          <p class="text-xs tracking-wide text-[var(--ec-fg-muted)]">提示词</p>
-          <p
-            class="mt-1 rounded-md border border-[var(--ec-border)] ec-skin-raised px-4 py-3 text-sm leading-6 whitespace-pre-wrap"
+    <!-- 容器查询锚点：两栏按「详情区自身宽度」切，而不是按整个窗口宽度 -->
+    <div class="task-detail__body @container flex min-h-0 flex-1 flex-col overflow-auto px-4 py-3">
+      <!--
+        两栏用容器查询：详情区被侧栏 / 详情面板挤窄时，lg: 仍按窗口算会强行并排，
+        中文属性名被压成竖排。@3xl（48rem）以下一律单列堆叠。
+      -->
+      <div
+        class="task-detail__grid mx-auto grid min-h-0 w-full max-w-5xl flex-1 grid-cols-1 gap-3 @3xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] @3xl:items-stretch"
+      >
+        <div class="flex min-h-0 min-w-0 flex-col gap-3">
+          <section
+            class="task-detail__card rounded-xl border border-[var(--ec-border)] bg-[var(--ec-canvas-subtle)] px-4 py-3.5"
           >
-            {{ task.prompt }}
-          </p>
-        </section>
+            <dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1.5 text-[13px]">
+              <dt class="whitespace-nowrap text-[var(--ec-fg-muted)]">类别</dt>
+              <dd>{{ isDaily ? '待办任务（手动执行）' : '定时任务（按计划执行）' }}</dd>
+              <dt class="whitespace-nowrap text-[var(--ec-fg-muted)]">智能体</dt>
+              <dd class="truncate">{{ task.agentName || '默认智能体' }}</dd>
+              <template v-if="!isDaily">
+                <dt class="whitespace-nowrap text-[var(--ec-fg-muted)]">计划</dt>
+                <dd class="break-words">
+                  {{ describeRule(task.rule) }}
+                  <span v-if="validityLabel(task.rule)" class="text-xs text-[var(--ec-fg-muted)]">
+                    · {{ validityLabel(task.rule) }}
+                  </span>
+                </dd>
+                <dt class="whitespace-nowrap text-[var(--ec-fg-muted)]">下次运行</dt>
+                <dd>
+                  <template v-if="!task.enabled">已暂停</template>
+                  <template v-else-if="task.nextRunAt">{{
+                    formatDateTime(task.nextRunAt)
+                  }}</template>
+                  <template v-else>没有后续执行</template>
+                </dd>
+              </template>
+              <dt class="whitespace-nowrap text-[var(--ec-fg-muted)]">创建于</dt>
+              <dd class="tabular-nums">{{ formatDateTime(task.createdAt) }}</dd>
+              <template v-if="task.lastRunAt">
+                <dt class="whitespace-nowrap text-[var(--ec-fg-muted)]">上次运行</dt>
+                <dd class="tabular-nums">{{ formatDateTime(task.lastRunAt) }}</dd>
+              </template>
+            </dl>
+          </section>
 
-        <section>
-          <p class="text-xs tracking-wide text-[var(--ec-fg-muted)]">
+          <section
+            class="task-detail__card flex min-h-[8rem] flex-1 flex-col rounded-xl border border-[var(--ec-border)] bg-[var(--ec-canvas-subtle)] px-4 py-3.5"
+          >
+            <p class="shrink-0 text-[11px] tracking-wide text-[var(--ec-fg-muted)]">提示词</p>
+            <p
+              class="mt-1.5 min-h-0 flex-1 overflow-auto text-[13px] leading-6 whitespace-pre-wrap select-text"
+            >
+              {{ task.prompt }}
+            </p>
+          </section>
+        </div>
+
+        <section
+          class="task-detail__card flex min-h-[10rem] flex-1 flex-col rounded-xl border border-[var(--ec-border)] bg-[var(--ec-canvas-subtle)] px-4 py-3.5"
+        >
+          <p class="shrink-0 text-[11px] tracking-wide text-[var(--ec-fg-muted)]">
             运行记录（{{ runs.length }}）
           </p>
-          <p v-if="runs.length === 0" class="mt-2 text-xs text-[var(--ec-fg-muted)]">
-            还没有运行记录。
-          </p>
-          <ul v-else class="mt-1 flex flex-col">
+          <div
+            v-if="runs.length === 0"
+            class="flex flex-1 flex-col items-center justify-center gap-1.5 text-center"
+          >
+            <ClockIcon class="h-5 w-5 text-[var(--ec-fg-muted)] opacity-40" />
+            <p class="text-xs text-[var(--ec-fg-muted)]">还没有运行记录</p>
+            <p class="text-[11px] text-[var(--ec-fg-muted)] opacity-60">
+              {{
+                isDaily
+                  ? '点右上角运行按钮，手动执行一次'
+                  : '到达计划时间后会自动执行，也可以手动运行'
+              }}
+            </p>
+          </div>
+          <ul v-else class="mt-1 flex min-h-0 flex-1 flex-col overflow-auto">
             <li
               v-for="item in runs.slice(0, 20)"
               :key="item.id"
-              class="flex items-center gap-3 border-b border-[var(--ec-border)] px-1 py-2 last:border-b-0"
+              class="task-detail__run flex flex-col gap-1 border-b border-[var(--ec-border)] px-1 py-2 last:border-b-0"
             >
-              <span
-                class="w-16 shrink-0 text-xs"
-                :class="
-                  item.status === 'failed'
-                    ? 'text-[var(--ec-danger)]'
-                    : item.status === 'success'
-                      ? 'text-[var(--ec-success)]'
-                      : item.status === 'waiting'
-                        ? 'text-[var(--ec-attention)]'
-                        : 'text-[var(--ec-accent)]'
-                "
-              >
-                {{ runStatusLabel(item.status) }}
-              </span>
-              <span class="shrink-0 text-xs text-[var(--ec-fg-muted)]">
-                {{ formatDateTime(item.startedAt) }}
-              </span>
-              <span class="shrink-0 text-xs text-[var(--ec-fg-muted)]">
-                {{ item.status === 'running' ? '进行中' : formatDuration(item.durationMs) }}
-              </span>
-              <span class="shrink-0 text-xs text-[var(--ec-fg-muted)]">
-                {{ item.trigger === 'manual' ? '手动' : '计划' }}
-              </span>
-              <span
-                class="min-w-0 flex-1 truncate text-xs text-[var(--ec-fg-muted)]"
+              <div class="flex min-w-0 items-center gap-2">
+                <span
+                  class="shrink-0 text-xs"
+                  :class="
+                    item.status === 'failed'
+                      ? 'text-[var(--ec-danger)]'
+                      : item.status === 'success'
+                        ? 'text-[var(--ec-success)]'
+                        : item.status === 'waiting'
+                          ? 'text-[var(--ec-attention)]'
+                          : 'text-[var(--ec-accent)]'
+                  "
+                >
+                  {{ runStatusLabel(item.status) }}
+                </span>
+                <span class="shrink-0 text-[11px] tabular-nums text-[var(--ec-fg-muted)]">
+                  {{ formatDateTime(item.startedAt) }}
+                </span>
+                <span class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">
+                  {{ item.status === 'running' ? '进行中' : formatDuration(item.durationMs) }}
+                </span>
+                <span class="shrink-0 text-[11px] text-[var(--ec-fg-muted)]">
+                  {{ item.trigger === 'manual' ? '手动' : '计划' }}
+                </span>
+                <span class="flex-1" />
+                <button
+                  type="button"
+                  class="bar shrink-0"
+                  title="查看运行详情"
+                  @click="emit('open-run', item)"
+                >
+                  详情
+                </button>
+                <button
+                  type="button"
+                  class="del shrink-0"
+                  :disabled="item.status === 'running'"
+                  :data-tip="item.status === 'running' ? '正在运行，无法删除' : '删除记录'"
+                  :aria-label="
+                    item.status === 'running' ? '正在运行，无法删除' : '删除这次运行记录'
+                  "
+                  @click="emit('remove-run', item)"
+                >
+                  <TrashIcon class="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <p
+                v-if="item.error || item.summary"
+                class="truncate text-[11px] leading-4"
+                :class="item.error ? 'text-[var(--ec-danger)]' : 'text-[var(--ec-fg-muted)]'"
                 :title="item.summary || item.error || ''"
               >
-                {{ item.error || item.summary || '' }}
-              </span>
-              <button
-                type="button"
-                class="bar shrink-0"
-                title="查看运行详情"
-                @click="emit('open-run', item)"
-              >
-                详情
-              </button>
-              <button
-                type="button"
-                class="del shrink-0"
-                :disabled="item.status === 'running'"
-                :data-tip="item.status === 'running' ? '正在运行，无法删除' : '删除记录'"
-                :aria-label="item.status === 'running' ? '正在运行，无法删除' : '删除这次运行记录'"
-                @click="emit('remove-run', item)"
-              >
-                <TrashIcon class="h-3.5 w-3.5" />
-              </button>
+                {{ item.error || item.summary }}
+              </p>
             </li>
           </ul>
         </section>
@@ -204,6 +248,26 @@ const active = computed(() => Boolean(activeRun.value) || props.task.lastStatus 
 </template>
 
 <style scoped>
+/* 区块: 任务详情 · .task-detail —— 列表右侧的详情整块，底色与 Git / 编辑器页签一致 */
+.task-detail {
+  background: var(--ec-canvas);
+}
+
+/* 区块: 任务详情头 · .task-detail__header —— 任务名 + 操作按钮，高度与页签栏对齐 */
+.task-detail__header {
+  background: var(--ec-canvas-subtle);
+}
+
+/* 区块: 任务详情卡片 · .task-detail__card —— 信息块统一圆角与留白 */
+.task-detail__card {
+  min-width: 0;
+}
+
+/* 信息栏里长期不换行的日期保持等宽数字，避免右缘参差 */
+.task-detail__card .tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 .bar {
   border-radius: 0.375rem;
   padding: 0.25rem 0.5rem;

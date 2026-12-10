@@ -15,10 +15,10 @@
 :root,
 html[data-theme='github-dark'] {
   color-scheme: dark;
-  --ec-canvas: #09090b;
-  --ec-canvas-subtle: #141418;
+  --ec-canvas: #0a0a10;
+  --ec-canvas-subtle: #15151d;
   --ec-canvas-inset: rgba(255, 255, 255, 0.05);
-  --ec-border: rgba(255, 255, 255, 0.1);
+  --ec-border: rgba(165, 175, 255, 0.12);
   --ec-fg: #f4f4f5;
   --ec-fg-muted: #a1a1aa;
   --ec-accent: #6d8bff;
@@ -47,19 +47,28 @@ html[data-theme='github-dark'] {
   --radius: 12px;
   --radius-lg: 16px;
   --shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
-  --ec-nav: #09090b;
+  --ec-nav: #0a0a12;
   /* 三栏层级：图标栏最暗 → 列表 → 正文最亮 */
-  --ec-rail: #08080a;
-  --ec-rail-active: rgba(255, 255, 255, 0.1);
-  --ec-list: #0f0f12;
+  --ec-rail: #08080e;
+  --ec-rail-active: rgba(140, 160, 255, 0.14);
+  --ec-list: #101018;
+  /* 彩色小图标调色板：暗色主题用提亮的色相，保证在深底上不发闷 */
+  --ec-icon-blue: #6ea8ff;
+  --ec-icon-violet: #b18cff;
+  --ec-icon-teal: #41d6c3;
+  --ec-icon-amber: #ffc14d;
+  --ec-icon-pink: #ff8fc7;
+  --ec-icon-green: #4ade80;
+  --ec-icon-orange: #ff9f5a;
+  --ec-icon-cyan: #4cc9f0;
 }
 
 html[data-theme='github-light'] {
   color-scheme: light;
-  --ec-canvas: #f5f5f7;
+  --ec-canvas: #f5f5fa;
   --ec-canvas-subtle: #ffffff;
-  --ec-canvas-inset: rgba(17, 17, 19, 0.04);
-  --ec-border: rgba(17, 17, 19, 0.08);
+  --ec-canvas-inset: rgba(30, 36, 80, 0.045);
+  --ec-border: rgba(30, 36, 80, 0.09);
   --ec-fg: #111113;
   --ec-fg-muted: #6b6b76;
   --ec-accent: #3557f5;
@@ -88,10 +97,19 @@ html[data-theme='github-light'] {
   --radius: 12px;
   --radius-lg: 16px;
   --shadow: 0 8px 28px rgba(17, 17, 19, 0.08);
-  --ec-nav: #f7f7f7;
-  --ec-rail: #ececee;
-  --ec-rail-active: rgba(17, 17, 19, 0.08);
-  --ec-list: #f7f7f8;
+  --ec-nav: #f5f6fa;
+  --ec-rail: #e9eaf2;
+  --ec-rail-active: rgba(53, 87, 245, 0.1);
+  --ec-list: #f5f6fb;
+  /* 彩色小图标调色板：亮色主题用饱和度更高的深色相，保证白底上够清楚 */
+  --ec-icon-blue: #2f6fe8;
+  --ec-icon-violet: #7c4dff;
+  --ec-icon-teal: #0e9384;
+  --ec-icon-amber: #c9820a;
+  --ec-icon-pink: #e0479e;
+  --ec-icon-green: #0a8a45;
+  --ec-icon-orange: #dc6a1e;
+  --ec-icon-cyan: #0b84b6;
 }
 
 :root {
@@ -155,6 +173,20 @@ summary:disabled {
  */
 
 .select-text {
+  user-select: text;
+}
+
+/*
+ * 侧栏（图标导航 + 列表）整块不可选中：点目录、拖排序时不会顺带刷出一片蓝色选区。
+ * 输入框 / 文本域 / 可编辑区必须放行，否则侧栏里的重命名、搜索没法打字选字。
+ */
+.sidebar-no-select {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.sidebar-no-select :is(input, textarea, [contenteditable='true']) {
+  -webkit-user-select: text;
   user-select: text;
 }
 

@@ -1,14 +1,17 @@
 import { ElectronAPI } from '@electron-toolkit/preload'
 import type {
+  AgentPackageIcon,
+  AgentPackageInstallResult,
   ConnectorCatalog,
   ConnectorConfig,
+  InstalledAgentPackage,
   LocalKind,
   LocalLibrary
 } from '../shared/local'
-import type { LoopExecutionStatus, WorkspaceEntry } from '../shared/loop'
+import type { LoopExecutionStatus, WorkspaceEntry, WorkspaceProject } from '../shared/loop'
 import type { UpdateCheckResult, UpdateStatus } from '../shared/updater'
 import type { LegacyScheduleRead } from '../shared/schedule'
-import type { TodoReminderEntry } from '../shared/todo'
+import type { DetailWindowClosedEvent, DetailWindowOpenRequest } from '../shared/detailWindow'
 import type { ProcessTree, ProcessKillRequest } from '../shared/processManager'
 import type {
   TerminalAttachRequest,
@@ -19,6 +22,17 @@ import type {
   TerminalCreateResult,
   TerminalSessionInfo
 } from '../shared/terminal'
+import type { SshProfile, SshSaveRequest, SshTestResult } from '../shared/ssh'
+import type {
+  BrowserBounds,
+  BrowserChangedEvent,
+  BrowserCreateRequest,
+  BrowserTabInfo,
+  BrowserWindowFocusEvent,
+  BrowserOpenRequestEvent,
+  BrowserPanelOpenEvent,
+  BrowserTabCreatedEvent
+} from '../shared/browser'
 import type {
   EditorContentSearch,
   EditorDefinitionResult,
@@ -32,7 +46,6 @@ import type {
 import type {
   BlameResult,
   GitBranchListResult,
-  GitCommitContext,
   GitCommitDetail,
   GitCommitInput,
   GitDiffResult,
@@ -68,7 +81,10 @@ export interface DesktopApi {
     onExecutionStatus: (cb: (status: LoopExecutionStatus) => void) => () => void
     getWorkspace: () => Promise<string>
     defaultWorkspace: () => Promise<string>
+    forgetWorkspace: (path: string) => Promise<WorkspaceEntry[]>
     listWorkspaceEntries: () => Promise<WorkspaceEntry[]>
+    /** 在作品根目录下按会话标题新建项目目录；本机没装 git 时不会建仓库。 */
+    createProject: (title: string) => Promise<WorkspaceProject>
     setWorkspace: (path: string) => Promise<string>
     setWorkspaceName: (path: string, name: string) => Promise<WorkspaceEntry[]>
     clearWorkspace: () => Promise<void>
@@ -90,6 +106,27 @@ export interface DesktopApi {
     openDir: (kind: LocalKind) => Promise<void>
     /** 登记服务端 MCP slug → 本机 slug 的映射，供回调路由。 */
     saveAliases: (pairs: Record<string, string>) => Promise<void>
+    /** 选一个 .cpk / .agent 解包安装；取消时返回 null。 */
+    installPackage: () => Promise<AgentPackageInstallResult | null>
+    /** 按文件路径安装（商店下载后落临时文件、或窗口拖入）。 */
+    installPackageFile: (file: string) => Promise<AgentPackageInstallResult>
+    /** 按字节安装（商店下载的 base64）；sha256 由商店版本记录提供。 */
+    installPackageBytes: (
+      base64: string,
+      source: string,
+      sha256?: string
+    ) => Promise<AgentPackageInstallResult>
+    listPackages: () => Promise<InstalledAgentPackage[]>
+    /** 按包 id 删除它落盘的技能、工具和资产；服务端条目由渲染层先行删除。 */
+    uninstallPackage: (id: string) => Promise<InstalledAgentPackage>
+    /** 读一个安装包的落盘信息；没装过返回 null。 */
+    packageGet: (id: string) => Promise<InstalledAgentPackage | null>
+    /** 包自带头像图片（data URL）；没带图标时返回 null。 */
+    packageIcon: (id: string) => Promise<AgentPackageIcon | null>
+    /** 包配置界面读写自己的配置值。 */
+    packageEnv: (id: string) => Promise<Record<string, string>>
+    savePackageEnv: (id: string, values: Record<string, string>) => Promise<Record<string, string>>
+    clearPackageEnv: (id: string) => Promise<Record<string, string>>
   }
   files: {
     pathForFile: (file: File) => string
@@ -145,7 +182,6 @@ export interface DesktopApi {
       options?: { limit?: number; skip?: number; rel?: string; ref?: string }
     ) => Promise<GitLogResult>
     commitDetail: (root: string, oid: string) => Promise<GitCommitDetail>
-    commitContext: (root: string) => Promise<GitCommitContext>
     branches: (root: string) => Promise<GitBranchListResult>
     branch: (root: string, op: unknown) => Promise<GitMutationResult>
     worktrees: (root: string) => Promise<GitWorktreeListResult>
@@ -168,15 +204,15 @@ export interface DesktopApi {
   schedule: {
     legacyTasks: () => Promise<LegacyScheduleRead>
   }
-  todo: {
-    notify: (entries: TodoReminderEntry[]) => Promise<{ ok: boolean; reason?: string }>
-    setBadge: (count: number) => void
-    onPoll: (cb: () => void) => () => void
-    onOpen: (cb: (id: string) => void) => () => void
-  }
   processManager: {
     tree: () => Promise<ProcessTree>
     kill: (request: ProcessKillRequest) => Promise<boolean>
+  }
+  ssh: {
+    list: () => Promise<SshProfile[]>
+    save: (request: SshSaveRequest) => Promise<SshProfile[]>
+    remove: (id: string) => Promise<SshProfile[]>
+    test: (request: SshSaveRequest) => Promise<SshTestResult>
   }
   terminal: {
     availability: () => Promise<TerminalAvailability>
@@ -189,6 +225,50 @@ export interface DesktopApi {
     onChanged: (cb: () => void) => () => void
     onData: (cb: (event: TerminalDataEvent) => void) => () => void
     onExit: (cb: (event: TerminalExitEvent) => void) => () => void
+    setActive: (id: string | null) => void
+    getActive: () => Promise<string | null>
+  }
+  browser: {
+    create: (request?: BrowserCreateRequest) => Promise<BrowserTabInfo>
+    close: (id: string) => Promise<void>
+    list: () => Promise<BrowserTabInfo[]>
+    navigate: (id: string, url: string) => Promise<BrowserTabInfo>
+    back: (id: string) => Promise<void>
+    forward: (id: string) => Promise<void>
+    reload: (id: string) => Promise<void>
+    stop: (id: string) => Promise<void>
+    setBounds: (id: string, bounds: BrowserBounds) => void
+    setActive: (id: string) => void
+    onChanged: (cb: (event: BrowserChangedEvent) => void) => () => void
+    onClosed: (cb: (event: { tabId: string }) => void) => () => void
+    onCloseHotkey: (cb: (event: { tabId: string }) => void) => () => void
+    onWindowFocus: (cb: (event: BrowserWindowFocusEvent) => void) => () => void
+    onOpenRequest: (cb: (event: BrowserOpenRequestEvent) => void) => () => void
+    /** 应用窗口被要求跳到外部网页：主进程拦下后交给面板打开。 */
+    onOpenInPanel: (cb: (event: BrowserPanelOpenEvent) => void) => () => void
+    /** AI 直接建好的标签：面板把它收进标签栏并激活。 */
+    onTabCreated: (cb: (event: BrowserTabCreatedEvent) => void) => () => void
+  }
+  detailWindow: {
+    open: (request: DetailWindowOpenRequest) => Promise<boolean>
+    close: () => Promise<void>
+    ensureVisible: () => Promise<void>
+    openFile: (rel: string) => void
+    onClosed: (cb: (event: DetailWindowClosedEvent) => void) => () => void
+    onOpenFile: (cb: (rel: string) => void) => () => void
+    selectConversation: (id: number) => void
+    renameConversation: (id: number) => void
+    removeConversation: (id: number) => void
+    acknowledgeRun: (id: number) => void
+    requestActive: () => void
+    setActiveConversation: (id: number | null) => void
+    notifyConversationsChanged: () => void
+    onSelectConversation: (cb: (id: number) => void) => () => void
+    onRenameConversation: (cb: (id: number) => void) => () => void
+    onRemoveConversation: (cb: (id: number) => void) => () => void
+    onAcknowledgeRun: (cb: (id: number) => void) => () => void
+    onActiveConversation: (cb: (id: number | null) => void) => () => void
+    onConversationsChanged: (cb: () => void) => () => void
   }
   updater: {
     version: () => Promise<string>

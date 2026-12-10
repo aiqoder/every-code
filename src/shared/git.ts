@@ -249,32 +249,6 @@ export interface GitWorktreeListResult {
   root?: string
 }
 
-/**
- * 生成提交说明用的上下文：一次改动涉及的文件、补丁与仓库近期风格。
- * 暂存区非空时取暂存区，否则取工作区（含未跟踪文件）。
- */
-export interface GitCommitFileSummary {
-  rel: string
-  status: string
-  additions: number
-  deletions: number
-  binary: boolean
-}
-
-export interface GitCommitContext {
-  ok: boolean
-  error?: string
-  /** true 表示 patch 来自暂存区。 */
-  staged: boolean
-  branch?: string
-  files: GitCommitFileSummary[]
-  /** 拼好的统一 diff 文本，超长会被截断。 */
-  patch: string
-  /** 最近提交的首行，供模型模仿仓库风格。 */
-  recent: string[]
-  truncated?: boolean
-}
-
 /** 写操作统一返回：失败时带 git 原始 stderr 和本次命令，便于用户自查。 */
 export interface GitMutationResult {
   ok: boolean
@@ -341,7 +315,6 @@ export const GitChannel = {
   discard: 'git:discard',
   diff: 'git:diff',
   imageDiff: 'git:image-diff',
-  commitContext: 'git:commit-context',
   commit: 'git:commit',
   log: 'git:log',
   commitDetail: 'git:commit-detail',

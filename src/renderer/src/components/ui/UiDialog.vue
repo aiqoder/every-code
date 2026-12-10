@@ -143,6 +143,8 @@ onBeforeUnmount(release)
       >
         <header v-if="hasTitle" class="head">
           <h3 :id="titleId" class="title">{{ title }}</h3>
+          <!-- 标题右侧的附加操作（页签、切换器等），紧随标题，关闭按钮单独靠右 -->
+          <slot name="head-extra" />
           <button
             v-if="closable"
             type="button"
@@ -209,13 +211,16 @@ onBeforeUnmount(release)
 }
 
 .title {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   margin: 0;
   color: var(--text);
   font-size: var(--ec-text-title);
   font-weight: 600;
   line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .close {

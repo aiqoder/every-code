@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import ArrowUpIcon from '@/components/icons/ArrowUpIcon.vue'
 import BoltIcon from '@/components/icons/BoltIcon.vue'
 import FileDocIcon from '@/components/icons/FileDocIcon.vue'
@@ -10,6 +10,7 @@ import UiSelect from '@/components/ui/UiSelect.vue'
 import { useMessage } from '@/components/ui/feedback'
 import ChatInput from './ChatInput.vue'
 import SkillSlashMenu from './SkillSlashMenu.vue'
+import AgentMentionMenu from './AgentMentionMenu.vue'
 import QuickSendPanel from './QuickSendPanel.vue'
 import type { SelectOption } from '@/components/ui/types'
 import type { EditorLineRef } from '@shared/editor'
@@ -17,6 +18,7 @@ import { type AgentItem, type ModelItem } from '@/api/catalog'
 import type { ChatAttachmentInput } from '@/api/chat'
 import type { QuickAction, SkillOption } from '../skillSlash'
 import { useSkillSlash } from '../useSkillSlash'
+import { useAgentMention } from '../useAgentMention'
 
 const props = defineProps<{
   agents: AgentItem[]
@@ -24,6 +26,8 @@ const props = defineProps<{
   agentId: string
   modelId: number | null
   sending: boolean
+  /** 正在建会话 / 提交这条消息：消息还没上屏，发送键显示 loading */
+  posting?: boolean
   /** 已点停止、等服务端确认的这一小段：按钮切成「正在停止会话…」并禁止再点 */
   stopping?: boolean
   seed?: string
@@ -34,10 +38,19 @@ const props = defineProps<{
   agentsLoading?: boolean
   /** 智能体列表加载失败：给出重试入口 */
   agentsError?: string
+  /**
+   * 会话已经落库：主智能体在创建时就定了，这里只展示徽章、不再给选择。
+   * 想临时借力就用 @ 召唤别的智能体。
+   */
+  /**
+   * 这条会话「每条消息都自动召唤」的智能体；和主智能体分开，
+   * 空表示不自动召唤，由主智能体自己干。
+   */
+  summonAgentId?: string
 }>()
 
 const emit = defineEmits<{
-  'update:agentId': [value: string]
+  'update:summonAgentId': [value: string]
   'update:modelId': [value: number]
   send: [text: string, attachments: ChatAttachmentInput[]]
   stop: []
@@ -67,21 +80,6 @@ watch(
 )
 
 /**
- * 智能体全部来自服务端，客户端不设「默认智能体」：
- * 用户没做任何选择时，请求里不带 agentId，由服务端用它自己配置的默认智能体。
- */
-const agentOptions = computed<SelectOption[]>(() =>
-  props.agents
-    .filter((agent) => agent.agentId)
-    .map((agent) => ({
-      // 服务端标记的默认项，没选智能体时实际跑的就是它，列表里标出来。
-      label: agent.isDefault ? `${agent.name}（默认）` : agent.name,
-      value: agent.agentId,
-      avatar: agent.avatar || ''
-    }))
-)
-
-/**
  * 当前会话主动选中的智能体：只认仍在服务端列表里的 id。
  * 为空表示「跟随服务端默认」，输入框里就显示一个「+」。
  */
@@ -90,10 +88,36 @@ const selectedAgentId = computed(() => {
   return id && props.agents.some((agent) => agent.agentId === id) ? id : ''
 })
 
+/** 自动召唤候选：主智能体自己去不掉（召唤自己会被子运行守卫拒绝）。 */
+const summonOptions = computed<SelectOption[]>(() =>
+  props.agents
+    .filter((agent) => agent.agentId && agent.agentId !== selectedAgentId.value)
+    .map((agent) => ({
+      label: agent.isDefault ? `${agent.name}（默认）` : agent.name,
+      value: agent.agentId,
+      avatar: agent.avatar || ''
+    }))
+)
+
+const summonSelectedId = computed(() => {
+  const id = (props.summonAgentId || '').trim()
+  return id && summonOptions.value.some((item) => item.value === id) ? id : ''
+})
+
+function onSummonChange(value: string | number): void {
+  emit('update:summonAgentId', String(value))
+}
+
+function onSummonClear(): void {
+  emit('update:summonAgentId', '')
+}
+
 const modelOptions = computed<SelectOption[]>(() =>
   props.models.map((model) => ({
     label: model.providerName ? `${model.providerName} / ${model.name}` : model.name,
-    value: model.id
+    value: model.id,
+    // 平台名 + 模型名一起参与关键字检测，包含 deepseek 就能认出 DeepSeek 图标。
+    brand: `${model.providerName || ''} ${model.name}`
   }))
 )
 
@@ -223,6 +247,7 @@ function submit(): void {
   // 服务端要求附件必须带正文，所以附件不单独发。
   if (!text) return
   slash.close()
+  mention.close()
   quickOpen.value = false
   emit('send', text, attachments.value)
   draft.value = ''
@@ -258,6 +283,40 @@ function onQuickPick(text: string): void {
   areaRef.value?.focusAt()
 }
 
+// ---- 「@」召唤智能体 ----
+/** 可召唤的候选：本机可用智能体，排除当前会话自己的主智能体。 */
+const mentionAgents = computed(() =>
+  props.agents
+    .filter((agent) => agent.agentId && agent.agentId !== selectedAgentId.value)
+    .map((agent) => ({
+      agentId: agent.agentId,
+      name: agent.name,
+      description: agent.description,
+      avatar: agent.avatar || ''
+    }))
+)
+
+const mention = useAgentMention({
+  agents: () => mentionAgents.value,
+  excludeAgentId: () => selectedAgentId.value,
+  text: () => draft.value,
+  setText: (value) => {
+    draft.value = value
+  },
+  area: () => areaRef.value
+})
+
+const mentionOpen = mention.open
+const mentionItems = mention.items
+const mentionActive = mention.active
+const mentionTotal = mention.total
+
+/** 「@」菜单和「/」菜单不会同时出现：后触发的那个接管按键。 */
+function activeMenuKeys(event: KeyboardEvent): boolean {
+  if (mention.open.value) return mention.handleKeys(event)
+  return slash.handleKeys(event)
+}
+
 // ---- 「/」选技能 ----
 const areaRef = ref<InstanceType<typeof ChatInput> | null>(null)
 /** 斜杠菜单的交互状态与「编辑消息」共用一套实现，两处行为保持一致。 */
@@ -281,16 +340,24 @@ const skillNames = slash.skillNames
 function onInput(value: string, pos: number): void {
   draft.value = value
   slash.track(pos)
+  mention.track(pos)
 }
 
 function onCaret(pos: number): void {
   slash.track(pos)
+  mention.track(pos)
+}
+
+/** 失焦：两个菜单都收起，别留一个悬空的面板。 */
+function onBlur(): void {
+  slash.close()
+  mention.close()
 }
 
 function onKeydown(event: KeyboardEvent): void {
   // 输入法组合中的 Enter 是确认候选词，不能触发发送或选中。
   if (event.isComposing || event.keyCode === 229) return
-  if (slash.handleKeys(event)) return
+  if (activeMenuKeys(event)) return
   const withModifier = event.metaKey || event.ctrlKey
   // 回车直接发送；Shift+Enter 换行。Cmd/Ctrl+Enter 作为输入法上屏后的显式发送，
   // 避免中文输入法把确认候选词的回车吞掉后还要再按一次。
@@ -300,23 +367,32 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-function onAgentChange(value: string | number | null): void {
-  if (typeof value === 'string') {
-    emit('update:agentId', value)
-    return
-  }
-  if (typeof value === 'number') emit('update:agentId', String(value))
-}
-
-/** 清除已选智能体：回到「跟随服务端默认」。 */
-function onAgentClear(): void {
-  emit('update:agentId', '')
-}
-
 function onModelChange(value: string | number | null): void {
   const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
   if (Number.isFinite(parsed)) emit('update:modelId', parsed)
 }
+
+// ---- 页面收窄：模型选择只留官方小图标 ----
+/** 输入卡窄于此宽度时，选中的模型只留官方小图标（认不出厂商的照常显示文字）。 */
+const NARROW_WIDTH = 560
+/** 观察输入卡宽度，低于阈值就把选中的模型收成一个小图标。 */
+const cardRef = ref<HTMLElement | null>(null)
+const narrow = ref(false)
+let cardObserver: ResizeObserver | null = null
+
+onMounted(() => {
+  if (!cardRef.value) return
+  cardObserver = new ResizeObserver((entries) => {
+    const width = entries[0]?.contentRect.width ?? 0
+    narrow.value = width > 0 && width < NARROW_WIDTH
+  })
+  cardObserver.observe(cardRef.value)
+})
+
+onUnmounted(() => {
+  cardObserver?.disconnect()
+  cardObserver = null
+})
 
 function insertText(text: string): void {
   areaRef.value?.insertText(text)
@@ -346,6 +422,7 @@ defineExpose({ insertText, focus })
       </div>
 
       <div
+        ref="cardRef"
         class="composer-card relative rounded-2xl border px-3 pt-1 pb-2"
         :class="dragActive ? 'border-[var(--ec-accent)]' : ''"
       >
@@ -397,6 +474,14 @@ defineExpose({ insertText, focus })
           accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,text/*,.md,.json,.csv,.log,.yml,.yaml"
           @change="onFilePicked"
         />
+        <AgentMentionMenu
+          v-if="mentionOpen"
+          :items="mentionItems"
+          :active="mentionActive"
+          :total="mentionTotal"
+          @pick="mention.pick"
+          @hover="mention.setActive"
+        />
         <SkillSlashMenu
           v-if="slashOpen"
           :items="slashItems"
@@ -410,16 +495,18 @@ defineExpose({ insertText, focus })
           v-model="draft"
           :rows="2"
           :skill-names="skillNames"
-          placeholder="想干什么就告诉我？输入 / 打开快捷功能或选技能"
+          placeholder="想干什么就告诉我？@ 召唤别的智能体，/ 打开快捷功能"
           class="select-text"
           @keydown="onKeydown"
           @input="onInput"
           @caret="onCaret"
           @open-ref="(ref) => emit('open-ref', ref)"
           @focus="slash.refresh()"
-          @blur="slash.close()"
+          @blur="onBlur"
         />
         <div class="mt-1 flex items-center gap-1">
+          <!-- 原来那个智能体位置只放一个选择器：选中的就是「每条消息自动召唤」的目标，
+               没选时还是原来的 + 号，不额外显示默认智能体 -->
           <div class="min-w-0 max-w-48 shrink">
             <button
               v-if="agentsError"
@@ -432,17 +519,18 @@ defineExpose({ insertText, focus })
             </button>
             <UiSelect
               v-else
-              class="agent-select"
+              class="summon-select"
               variant="ghost"
               size="medium"
               compact-empty
-              :model-value="selectedAgentId || null"
-              :options="agentOptions"
-              :disabled="agentOptions.length === 0"
-              :placeholder="agentsLoading ? '加载智能体…' : '选择智能体'"
+              :model-value="summonSelectedId || null"
+              :options="summonOptions"
+              :disabled="summonOptions.length === 0"
+              :placeholder="agentsLoading ? '加载智能体…' : '自动召唤智能体'"
+              title="选中后每条消息都会自动召唤它（等同于每轮 @）"
               clearable
-              @update:model-value="onAgentChange"
-              @clear="onAgentClear"
+              @update:model-value="onSummonChange"
+              @clear="onSummonClear"
             />
           </div>
           <button
@@ -475,6 +563,7 @@ defineExpose({ insertText, focus })
             <UiSelect
               variant="ghost"
               size="medium"
+              :condensed="narrow"
               :model-value="modelId"
               :options="modelOptions"
               placeholder="模型"
@@ -482,8 +571,21 @@ defineExpose({ insertText, focus })
             />
           </div>
           <!-- 点了停止先把按钮切成「正在停止会话…」：看得见反馈，也不会被连点重复触发 -->
+          <!-- 消息还没上屏：发送键转圈，等这条消息进了时间轴再交回「停止生成」 -->
           <button
-            v-if="stopping"
+            v-if="posting"
+            type="button"
+            class="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--ec-fg)] text-[var(--ec-canvas)]"
+            disabled
+            aria-label="正在发送"
+            title="正在发送消息…"
+          >
+            <span
+              class="h-3 w-3 shrink-0 animate-spin rounded-full border border-current border-t-transparent"
+            />
+          </button>
+          <button
+            v-else-if="stopping"
             type="button"
             class="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--ec-fg)] px-3 text-[11px] text-[var(--ec-canvas)]"
             disabled

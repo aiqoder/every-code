@@ -12,7 +12,7 @@
  *
  * 不写任何真实目录：只做路径计算，目录读写交给调用方。
  */
-/* eslint-disable @typescript-eslint/explicit-function-return-type */
+
 import { mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'

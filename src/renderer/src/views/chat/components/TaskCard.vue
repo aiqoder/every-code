@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { ToolTimelineItem } from '../types'
+import ChevronRightIcon from '@/components/icons/ChevronRightIcon.vue'
 import MarkdownBody from './MarkdownBody.vue'
 
 const props = defineProps<{ item: ToolTimelineItem }>()
 
 const open = ref(props.item.pending)
 
+// 只自动展开，不自动收起：跑完那一刻把结果藏回去，用户会以为子代理什么都没产出。
 watch(
   () => props.item.pending,
   (pending) => {
-    open.value = pending
+    if (pending) open.value = true
   }
 )
 
@@ -81,7 +83,10 @@ function readString(rec: Record<string, unknown> | null, key: string): string {
     <summary
       class="flex cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2 select-none hover:bg-[color-mix(in_srgb,var(--ec-fg)_6%,transparent)] [&::-webkit-details-marker]:hidden"
     >
-      <span class="text-xs text-[var(--ec-fg-muted)]">{{ open ? '▾' : '▸' }}</span>
+      <ChevronRightIcon
+        class="size-3 shrink-0 text-[var(--ec-fg-muted)] transition-transform"
+        :class="open ? 'rotate-90' : ''"
+      />
       <span class="min-w-0 flex-1 truncate text-sm text-[var(--ec-fg)]">{{ view.title }}</span>
       <span
         v-if="view.kind"
@@ -103,8 +108,17 @@ function readString(rec: Record<string, unknown> | null, key: string): string {
         {{ item.pending ? '执行中' : failed ? '失败' : '完成' }}
       </span>
     </summary>
-    <div v-if="view.body" class="border-t border-[var(--ec-border)] px-3 py-2">
-      <MarkdownBody :content="view.body" />
+    <div
+      v-if="view.body"
+      class="ec-md-task-body max-h-[420px] overflow-auto border-t border-[var(--ec-border)] px-3 py-2"
+    >
+      <MarkdownBody :content="view.body" breaks />
+    </div>
+    <div
+      v-else-if="item.pending"
+      class="border-t border-[var(--ec-border)] px-3 py-2 text-xs text-[var(--ec-fg-muted)]"
+    >
+      子代理运行中，输出完成后显示。
     </div>
   </details>
 </template>

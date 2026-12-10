@@ -26,9 +26,6 @@ import {
   saveHidden,
   toHiddenEntry
 } from '@/lib/gitHidden'
-import { resolveCommitAgentId } from '@/lib/commitAgent'
-import { generateCommitMessage } from '@/api/gitCommit'
-import { listServerAgents } from '@/api/catalog'
 import { useDialog, useMessage } from '@/components/ui/feedback'
 import GitChangeList from './GitChangeList.vue'
 import GitDiffView from './GitDiffView.vue'
@@ -81,8 +78,6 @@ const busy = ref(false)
 const busyLabel = ref('')
 const actionError = ref('')
 const actionOutput = ref('')
-/** 正在等服务端 git 工程师写提交说明；与 busy（执行 git 写操作）分开，互不阻塞。 */
-const generatingCommit = ref(false)
 
 const commitBox = ref<InstanceType<typeof GitCommitBox> | null>(null)
 
@@ -359,49 +354,6 @@ async function doCommit(input: {
   commitBox.value?.clear()
   await Promise.all([refreshStatus(), refreshLog(), refreshBranches()])
   message.success(input.amend ? '已改写上一次提交' : '提交完成')
-}
-
-/**
- * 生成提交说明：服务端内置 git 工程师一次性处理补丁，不建会话、不留聊天记录。
- * 暂存区有内容就按暂存区写，否则按全部未提交改动写。
- */
-async function generateMessage(): Promise<void> {
-  if (generatingCommit.value || busy.value) return
-  generatingCommit.value = true
-  actionError.value = ''
-  try {
-    const context = await gitService.commitContext(props.dir)
-    if (!context.ok) {
-      message.error(context.error || '没有可生成说明的改动')
-      return
-    }
-    // 智能体定义在服务端，本地只记用哪个；没选过时跟随默认智能体。
-    const agents = await listServerAgents().catch(() => [])
-    const agentId = resolveCommitAgentId(agents)
-    if (!agentId) {
-      message.error('还没有可用的提交说明智能体，请先在能力中心新建一个，再到「设置 - 通用」里选择')
-      return
-    }
-    // 沿用聊天里选过的模型；没有时交给服务端取该账号第一个可用模型。
-    const remembered = Number(localStorage.getItem('everycode.modelId'))
-    const modelId = Number.isFinite(remembered) && remembered > 0 ? remembered : 0
-    const result = await generateCommitMessage(context, { agentId, modelId })
-    commitBox.value?.fill(result.message)
-    const scope = context.staged ? '暂存区' : '未提交改动'
-    message.success(
-      `已由${result.agent || 'Git 工程师'}根据${scope} ${context.files.length} 个文件生成提交说明${
-        result.model ? `（${result.model}）` : ''
-      }`
-    )
-  } catch (err) {
-    const text = err instanceof Error ? err.message : String(err)
-    // 旧服务端没有这条路由时，把排查方向说清楚，别只丢一个 404。
-    message.error(
-      /404|not found/i.test(text) ? '服务端还没有提交说明接口，请更新并重启服务端' : text
-    )
-  } finally {
-    generatingCommit.value = false
-  }
 }
 
 async function fetchRemote(): Promise<void> {
@@ -940,12 +892,10 @@ defineExpose({
           ref="commitBox"
           :staged-count="staged.length"
           :busy="busy"
-          :generating="generatingCommit"
           :has-commit="!!repo?.head"
           :output="actionOutput || undefined"
           :error="actionError || undefined"
           @submit="doCommit"
-          @generate="generateMessage"
         />
 
         <section class="rounded-lg border border-[var(--ec-border)] p-2.5">

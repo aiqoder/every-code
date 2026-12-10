@@ -11,6 +11,7 @@ import {
   tickSchedules
 } from '@/api/schedules'
 import { clientSocketOpened, retainClientSocket } from '@/lib/clientSocket'
+import { useActivityStore } from '@/stores/activityStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import {
@@ -42,6 +43,15 @@ let pumping = false
 let queued = false
 /** 最近一次拉到的任务列表，tick/run-now 返回的 run 需要靠它补齐任务信息。 */
 let knownTasks: ScheduledTask[] = []
+
+/**
+ * 任务列表变化时同步给侧栏活动 store。
+ * 侧栏要在每个目录下显示待办数量，但列表本来就由这里定时刷新，不再重复拉一份。
+ */
+function publishTasks(next: ScheduledTask[]): void {
+  knownTasks = next
+  useActivityStore().setTasks(next)
+}
 
 /** 一次运行发起时的登录身份。身份每切换一次就换一个序号。 */
 interface RunToken {
@@ -106,7 +116,7 @@ export function startScheduleRunner(): () => void {
     () => {
       bumpIdentity()
       for (const controller of controllers.values()) controller.abort()
-      knownTasks = []
+      publishTasks([])
       pendingRuns.clear()
       chatOwnedTasks.clear()
       manualStops.clear()
@@ -136,14 +146,14 @@ export function startScheduleRunner(): () => void {
 export async function refreshTasks(): Promise<ScheduledTask[]> {
   const session = useSessionStore()
   if (!session.loggedIn) {
-    knownTasks = []
+    publishTasks([])
     return []
   }
   const token = identityNow()
   const tasks = await listScheduleTasks().catch(() => null)
   // 换账号后旧请求返回，不能覆盖新身份的任务列表。
   if (!alive(token)) return []
-  if (tasks) knownTasks = tasks
+  if (tasks) publishTasks(tasks)
   emitChanged()
   return knownTasks
 }
@@ -184,14 +194,14 @@ export async function beginScheduledRun(task: ScheduledTask): Promise<ManualRun>
     if (!modelId) throw new Error('没有可用的模型')
     const workspace = await resolveWorkspace(task)
     ensureAlive(token, task.id)
-    if (!workspace) throw new Error('未选择分组')
+    if (!workspace) throw new Error('未选择执行目录')
     const conversation = await createConversation({
       modelId,
       clientId: session.clientId,
       title: task.name.slice(0, 24),
       workspace,
-      // 0 表示历史任务，没有确定的空间归属，按未归属创建会话。
-      workspaceId: task.workspaceId && task.workspaceId > 0 ? task.workspaceId : undefined
+      // 未分组任务按 0 落到未分配，和未分组对话保持一致。
+      workspaceId: task.workspaceId ?? 0
     })
     ensureAlive(token, task.id)
     const started = await runScheduleNow(task)
@@ -412,14 +422,14 @@ async function execute(
     if (!modelId) throw new Error('没有可用的模型')
     const workspace = await resolveWorkspace(task)
     ensureAlive(token, task.id)
-    if (!workspace) throw new Error('未选择分组')
+    if (!workspace) throw new Error('未选择执行目录')
     const conversation = await createConversation({
       modelId,
       clientId: session.clientId,
       title: task.name.slice(0, 24),
       workspace,
-      // 0 表示历史任务，没有确定的空间归属，按未归属创建会话。
-      workspaceId: task.workspaceId && task.workspaceId > 0 ? task.workspaceId : undefined
+      // 未分组任务按 0 落到未分配，和未分组对话保持一致。
+      workspaceId: task.workspaceId ?? 0
     })
     ensureAlive(token, task.id)
     conversationId = conversation.id
@@ -508,17 +518,19 @@ async function resolveModel(modelId: number | null): Promise<number | null> {
 }
 
 /**
- * 任务实际执行目录：任务自己记录过目录就用它；旧任务没记录时按所属空间取当前目录。
- * 只有完全不归属空间的旧任务才退回本机当前目录。这里只读取，不切换全局工作目录，
+ * 任务实际执行目录：任务自己记录过目录就用它；旧任务没记录时按作用域取当前目录：
+ * 分组取该分组当前目录，未分组（0）取未分组当前目录。
+ * 只有完全不归属的旧任务才退回本机当前目录。这里只读取，不切换全局工作目录，
  * 避免后台任务互相干扰。
  */
 async function resolveWorkspace(task: ScheduledTask): Promise<string> {
   const picked = task.workspace.trim()
   if (picked) return picked
-  if (task.workspaceId && task.workspaceId > 0) {
-    const spaces = useWorkspaceStore()
-    return spaces.currentDirectory(task.workspaceId)
-  }
+  const spaces = useWorkspaceStore()
+  const scope = task.workspaceId ?? 0
+  if (scope > 0) return spaces.currentDirectory(scope)
+  const ungrouped = spaces.ungroupedCurrentDirectory()
+  if (ungrouped) return ungrouped
   if (!window.api?.loop) return ''
   return (await window.api.loop.getWorkspace().catch(() => '')) || ''
 }
@@ -528,11 +540,15 @@ function notify(task: ScheduledTask, body: string): void {
   const note = new Notification(`定时任务：${task.name}`, { body })
   note.onclick = () => {
     window.focus()
-    const workspaceId = task.workspaceId
+    const workspaceId = task.workspaceId ?? 0
+    // 任务已并入对话页的任务页签：直接落到对话页并带上切页签 / 选中任务的参数。
     void router.push({
-      name: 'schedule-detail',
-      params: { id: task.id },
-      query: workspaceId ? { workspaceId: String(workspaceId) } : {}
+      name: 'chat',
+      query: {
+        tab: 'schedules',
+        task: task.id,
+        ...(workspaceId > 0 ? { workspaceId: String(workspaceId) } : { ungrouped: '1' })
+      }
     })
   }
 }

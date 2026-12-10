@@ -20,7 +20,28 @@ function load(file) {
   const module = { exports: {} }
   modules.set(file, module)
   const localRequire = createRequire(file)
+  // 这两条依赖在 node 环境里没有 Electron 主体，置成最小替身，
+  // 否则只是「引入工具注册表」也会因为 desktop-only 的顶层初始化直接抛错。
+  const electronStubs = new Map([
+    [
+      'electron',
+      {
+        ipcMain: { on() {}, handle() {} },
+        BrowserWindow: { getAllWindows: () => [] },
+        app: { isPackaged: false, getPath: () => temporaryHome }
+      }
+    ],
+    [
+      '@electron-toolkit/utils',
+      {
+        is: { dev: false, macOS: false, windows: false, linux: true },
+        electronApp: { setAppUserModelId() {} },
+        optimizer: { watchWindowShortcuts() {} }
+      }
+    ]
+  ])
   const requireModule = (name) => {
+    if (electronStubs.has(name)) return electronStubs.get(name)
     if (!name.startsWith('.')) return localRequire(name)
     const base = path.resolve(path.dirname(file), name)
     const target = fs.existsSync(`${base}.ts`) ? `${base}.ts` : path.join(base, 'index.ts')
@@ -41,6 +62,7 @@ function load(file) {
 }
 
 const expectedBuiltinTools = [
+  'agent_browser_codemode',
   'bash_output',
   'edit',
   'find',
@@ -49,6 +71,7 @@ const expectedBuiltinTools = [
   'read',
   'rm',
   'shell_exec',
+  'shell_session_list',
   'webfetch',
   'write',
   'write_stdin'

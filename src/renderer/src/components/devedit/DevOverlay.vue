@@ -5,12 +5,9 @@ import FolderLineIcon from '@/components/icons/FolderLineIcon.vue'
 import SearchLineIcon from '@/components/icons/SearchLineIcon.vue'
 import XLineIcon from '@/components/icons/XLineIcon.vue'
 import type { EditorContextBlock, EditorOpenTarget } from '@shared/editor'
-import type { TodoRef } from '@shared/todo'
 import CodeEditorPanel from './CodeEditorPanel.vue'
 import GitPanel from './git/GitPanel.vue'
 import DevRail from './DevRail.vue'
-import TodoView from '@/components/todo/TodoView.vue'
-import { useTodoStore } from '@/stores/todoStore'
 
 /**
  * 开发浮窗：会话顶部「代码编辑器」入口打开。
@@ -28,32 +25,23 @@ const emit = defineEmits<{
   'update:show': [value: boolean]
   /** 编辑器选中区域「添加到对话」：写入 ChatView 的引用条 */
   'add-context': [blocks: EditorContextBlock[]]
-  /** 待办「去处理」：交给 ChatView 填进输入框 */
-  'fill-chat': [{ text: string; refs: TodoRef[]; itemId: string }]
 }>()
 
 const editorRef = ref<InstanceType<typeof CodeEditorPanel> | null>(null)
 /** 打开时间：从输入框点引用时浮窗是按下鼠标就弹出的，避免那一下的 click 立刻把遮罩关掉。 */
 let openedAt = 0
 
-const todoStore = useTodoStore()
-
-type ViewKey = 'editor' | 'git' | 'todo'
+type ViewKey = 'editor' | 'git'
 const VIEW_KEY = 'everybuddy.devOverlay.view'
 const savedView = localStorage.getItem(VIEW_KEY)
-/** 当前视图：编辑器 / Git / 待办。 */
-const view = ref<ViewKey>(savedView === 'git' || savedView === 'todo' ? savedView : 'editor')
-const todoRef = ref<InstanceType<typeof TodoView> | null>(null)
+/** 当前视图：编辑器 / Git。 */
+const view = ref<ViewKey>(savedView === 'git' ? savedView : 'editor')
 
 watch(view, (next) => {
   localStorage.setItem(VIEW_KEY, next)
 })
 
-const viewLabel = computed(() => {
-  if (view.value === 'git') return 'Git'
-  if (view.value === 'todo') return '待办'
-  return '代码编辑器'
-})
+const viewLabel = computed(() => (view.value === 'git' ? 'Git' : '代码编辑器'))
 
 const SEARCH_MODE_KEY = 'everybuddy.devOverlay.searchMode'
 const searchModes = [
@@ -157,7 +145,7 @@ watch(
   }
 )
 
-/** 切到 Git / 待办时收起搜索，避免顶栏输入框悬在那儿。 */
+/** 切到 Git 时收起搜索，避免顶栏输入框悬在那儿。 */
 watch(view, (next) => {
   if (next !== 'editor') closeSearch()
 })
@@ -174,12 +162,6 @@ defineExpose({
     searching.value = false
     view.value = target
     if (target === 'editor') void nextTick(() => editorRef.value?.focusEditor())
-  },
-  /** 系统通知点进来：切到待办并选中对应条目。 */
-  openTodo: (id?: string): void => {
-    searching.value = false
-    view.value = 'todo'
-    if (id) void nextTick(() => todoRef.value?.select(id))
   },
   hasDirty,
   focusEditor: () => editorRef.value?.focusEditor()
@@ -299,7 +281,7 @@ defineExpose({
         </header>
 
         <div class="flex min-h-0 flex-1">
-          <DevRail v-model:view="view" :badge="todoStore.badgeCount" />
+          <DevRail v-model:view="view" />
           <div v-show="view === 'editor'" class="relative min-w-0 flex-1">
             <CodeEditorPanel
               ref="editorRef"
@@ -318,9 +300,6 @@ defineExpose({
             class="min-w-0 flex-1"
             @open-file="onGitOpenFile"
           />
-          <div v-if="view === 'todo'" class="relative min-w-0 flex-1">
-            <TodoView ref="todoRef" :dir="dir" @fill="emit('fill-chat', $event)" />
-          </div>
         </div>
       </div>
     </div>

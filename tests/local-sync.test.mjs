@@ -104,7 +104,12 @@ await withMainModules({ sync: '/src/shared/sync.ts' }, async ({ sync }) => {
 
   await check('工具跳过错误条目与同名条目', () => {
     const inputs = sync.toolSyncInputs(
-      [tool(), tool({ error: '加载失败' }), tool({ id: 'echo2', name: 'echo' }), tool({ id: 'x', name: '' })],
+      [
+        tool(),
+        tool({ error: '加载失败' }),
+        tool({ id: 'echo2', name: 'echo' }),
+        tool({ id: 'x', name: '' })
+      ],
       clientId
     )
     assert(inputs.length === 1, `实际 ${inputs.length}`)

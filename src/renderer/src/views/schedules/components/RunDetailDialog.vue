@@ -51,7 +51,7 @@ function openConversation(): void {
       <dt class="text-[var(--ec-fg-muted)]">任务</dt>
       <dd class="min-w-0 break-words">{{ run.taskName || '未命名任务' }}</dd>
       <dt class="text-[var(--ec-fg-muted)]">智能体</dt>
-      <dd class="min-w-0 break-words">{{ run.agentName || '未命名智能体' }}</dd>
+      <dd class="min-w-0 break-words">{{ run.agentName || '默认智能体' }}</dd>
       <dt class="text-[var(--ec-fg-muted)]">触发方式</dt>
       <dd>{{ run.trigger === 'manual' ? '手动运行' : '按计划运行' }}</dd>
       <dt class="text-[var(--ec-fg-muted)]">开始时间</dt>

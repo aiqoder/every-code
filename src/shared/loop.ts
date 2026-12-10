@@ -1,6 +1,16 @@
 /** 与 chengzi-agent-server pkg/clienthub/protocol 对齐的 WebSocket 帧。 */
 
 /**
+ * 单次工具调用的宿主上限。
+ *
+ * chengzi-agent-sdk 的 Dispatcher 用这个值 race 每一次本地工具调用，而且
+ * ToolDefinition 不接受按工具配置的 timeoutMs——写死 150 秒会把 shell_exec
+ * （前台最长 600 秒）这类长工具直接砍掉。因此放到最长工具的预算之上，
+ * 普通工具仍由 callJsTool 按「自身 timeoutMs / 默认 150 秒」收口。
+ */
+export const MAX_TOOL_CALL_TIMEOUT_MS = 660_000
+
+/**
  * 工具定义的默认版本。用户/插件工具没有在模块里写 version 时按这个版本注册；
  * 版本只用于「服务端定义 ↔ 客户端实现」的匹配，不参与排序，不做语义比较。
  */
@@ -71,6 +81,17 @@ export interface WorkspaceEntry {
   name: string
 }
 
+/**
+ * 自动创建的项目目录。
+ * path 是绝对路径；name 是文件夹名（时间戳 + 英文 slug）；
+ * displayName 是会话标题，界面里用它代替文件夹名显示。
+ */
+export interface WorkspaceProject {
+  path: string
+  name: string
+  displayName: string
+}
+
 export type LoopToolSource = 'builtin' | 'user'
 
 export interface LoopToolInfo {
@@ -125,6 +146,7 @@ export const CLIENT_TOOL_NAMES = [
   'grep',
   'find',
   'shell_exec',
+  'shell_session_list',
   'bash_output',
   'kill_shell',
   'write_stdin',

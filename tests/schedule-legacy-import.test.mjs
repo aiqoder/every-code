@@ -17,13 +17,12 @@ import { legacyTaskKey } from '../src/shared/schedule.ts'
 const keyOf = legacyTaskKey
 
 let failed = 0
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+
 function check(name, ok, detail = '') {
   if (!ok) failed += 1
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail && !ok ? `  — ${detail}` : ''}`)
 }
 
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function legacy(id, workspace, extra = {}) {
   return {
     legacyId: id,
@@ -56,7 +55,6 @@ function legacy(id, workspace, extra = {}) {
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function base(overrides = {}) {
   return {
     tasks: [],
@@ -90,7 +88,7 @@ const plan = planLegacyImport(
     marked: new Set(['done'])
   })
 )
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+
 const statusOf = (id) => plan.items.find((item) => item.task.legacyId === id)?.status
 check(
   '只导入当前空间目录的旧任务',
@@ -231,7 +229,6 @@ check('规划不改变已导入列表', draftEnabled.importable[0].task.enabled 
 // 执行阶段：逐个上传并逐次落标记；换账号后立即停止。
 const identity = { apiBase: 'http://a', apiKey: 'k1', clientId: 'c1', userId: '1' }
 
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function planFor(tasks, marked = new Set()) {
   return planLegacyImport(
     base({
@@ -243,7 +240,6 @@ function planFor(tasks, marked = new Set()) {
   )
 }
 
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function applyInput(plan, overrides = {}) {
   return {
     plan,

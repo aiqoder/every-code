@@ -5,7 +5,9 @@ import type { ChatAttachmentInput, ChatEvent, ChatToolResult } from '@/api/chat'
 import { getConversation } from '@/api/conversations'
 import { clientSocketOpened, retainClientSocket } from '@/lib/clientSocket'
 import { sdkClient } from '@/lib/sdk'
-import { nextId, type TimelineItem } from '@/views/chat/types'
+import { nextId, type TimelineItem, type ToolTimelineItem } from '@/views/chat/types'
+import { lacksLastReply, mergeTimeline } from '@/views/chat/keepReply'
+import { messagesToTimeline } from '@/views/chat/applyEvent'
 import { useRunStore } from './runStore'
 import { useSessionStore } from './sessionStore'
 
@@ -38,6 +40,8 @@ export interface ChatRunInput {
   /** 定时任务手动运行会带着页面给的句柄进来 */
   controller?: AbortController
   onEvent?: (event: ChatEvent) => void
+  /** 会话所属空间/分组。 */
+  workspaceId?: number
 }
 
 const EMPTY: TimelineItem[] = []
@@ -70,7 +74,7 @@ const EMPTY_QUEUE: QueuedChat[] = []
  *
  * - 切会话/切空间后运行继续，回来还能看到实时过程；
  * - 会话列表用 runStore 的状态显示绿色 loading / 绿点；
- * - 跑完按目录记一条，终端/待办胶囊据此跳回对话；
+ * - 跑完按目录记一条，后台胶囊据此跳回对话；
  * - 手机等其他终端发起/停止的运行实时同步到本机。
  */
 export const useChatRunStore = defineStore('chatRuns', () => {
@@ -111,6 +115,34 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   const remoteRuns = new Set<number>()
   /** 远端运行期间额外保活的 socket。 */
   const remoteReleases = new Map<number, () => void>()
+  /** 被用户停掉的那一轮留下的说明，等下一条消息发出去时附给模型。 */
+  const stoppedPrompts = new Map<number, string>()
+  /**
+   * 刚跑完/刚停下不久的时间点。
+   *
+   * 服务端把这一轮写库比 SSE 慢，紧接着刷回来的历史可能是「旧一版」：缺本轮的用户
+   * 消息或最后一条正文。这个窗口内宁可留着屏幕上的时间轴，也不要被旧历史抹掉。
+   */
+  const settledAt = new Map<number, number>()
+  const SETTLE_GUARD_MS = 20_000
+
+  /**
+   * 本机这一轮结束的兜底信号。
+   *
+   * SDK 靠 SSE 的 run_finished 结算 run()，一旦这一帧丢了（断流重连时从 cursor 恢复也可能
+   * 漏首帧），run() 的 Promise 就永远不 resolve，页面会一直停在「正在生成」、停止按钮一直
+   * 转。SDK 自己已经把 status 改回 idle 了，这里见到「idle + 本轮已有正文」就替它收尾。
+   */
+  const idleHooks = new Map<number, () => void>()
+  const localStartedAt = new Map<number, number>()
+  const seenRunning = new Set<number>()
+
+  function settleGuard(id: number): boolean {
+    const at = settledAt.get(id)
+    // 本机这一轮还没在 finally 里收尾时，同样算「刚结束」：服务端刷历史可能比 run()
+    // 返回还早，这段空档里也不能让旧历史把刚出现的回复抹掉。
+    return localRuns.has(id) || (Boolean(at) && Date.now() - (at ?? 0) < SETTLE_GUARD_MS)
+  }
 
   function itemsOf(id: number): TimelineItem[] {
     return timelines.value[id] ?? EMPTY
@@ -129,6 +161,208 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     setItems(id, [...itemsOf(id), { kind: 'note', id: nextId('note'), text, tone: 'info' }])
   }
 
+  /** 服务端停止时会自己塞一条「已停止」，本地已有更详细的结算，去掉重复的那条。 */
+  function dropStoppedNote(id: number): void {
+    const items = itemsOf(id)
+    const kept = items.filter((item) => !(item.kind === 'note' && item.text.trim() === '已停止'))
+    if (kept.length !== items.length) setItems(id, kept)
+  }
+
+  /** 这一轮（最后一条用户消息之后）被停止前到底动过什么：写了几次文件、跑了几条命令。 */
+  function turnItems(id: number): TimelineItem[] {
+    const all = itemsOf(id)
+    for (let i = all.length - 1; i >= 0; i--) {
+      if (all[i].kind === 'user') return all.slice(i + 1)
+    }
+    return all
+  }
+
+  function stopStats(id: number): { writes: number; commands: number } {
+    const tools = turnItems(id).filter((item): item is ToolTimelineItem => item.kind === 'tool')
+    return {
+      writes: tools.filter((item) => /write|edit|patch|create/i.test(item.name)).length,
+      commands: tools.filter((item) => /bash|shell|exec|run|command|terminal/i.test(item.name))
+        .length
+    }
+  }
+
+  /** 这一轮模型有没有留下正文：有就说明它已经自己收过尾，不用再补上下文。 */
+  function turnHasText(id: number): boolean {
+    return turnItems(id).some((item) => item.kind === 'assistant' && item.text.trim().length > 0)
+  }
+
+  /** 同上，但直接对一份时间轴判断（快照落盘前用）。 */
+  function itemsHaveReply(items: TimelineItem[]): boolean {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]
+      if (item.kind === 'user') return false
+      if (item.kind === 'assistant' && item.text.trim()) return true
+    }
+    return false
+  }
+
+  /** 本轮最后一段助手正文：SDK 丢结束帧时用它作为这一轮的 summary。 */
+  function lastReplyText(id: number): string {
+    const items = itemsOf(id)
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]
+      if (item.kind === 'user') return ''
+      if (item.kind === 'assistant' && item.text.trim()) return item.text
+    }
+    return ''
+  }
+
+  /**
+   * 用户点停止后的落地说明。
+   *
+   * 服务端停止会把这一轮整轮丢掉（含已经流出来的正文），界面上能留下的只有本地
+   * 这份时间轴，所以要趁它还在把「做过什么」结算清楚：改了几个文件、跑了几条命令，
+   * 并说清没做完的不会自己继续。比光丢一句「已停止」有用得多。
+   */
+  function stopRecap(id: number): string {
+    const { writes, commands } = stopStats(id)
+    const acted: string[] = []
+    if (writes) acted.push(`写入了 ${writes} 次文件`)
+    if (commands) acted.push(`执行了 ${commands} 条命令`)
+    if (!acted.length) {
+      return '已停止 · 这一轮还没落到文件或命令上，不需要清理什么。想接着说就行。'
+    }
+    return `已停止 · 这一轮${acted.join('、')}，改动都留在磁盘上。没做完的部分不会自己继续，要接着做直接说一声。`
+  }
+
+  /**
+   * 给模型看的停止说明：附在下一条消息的最前面发出去。
+   *
+   * 停止接口没有「保留这一轮」的选项，被停的那一轮不会落库，模型事后完全不知道
+   * 自己被打断过。所以只能等用户下一次开口时补一句上下文，让它先看磁盘现状再动手。
+   */
+  function stopPrompt(id: number): string {
+    const { writes, commands } = stopStats(id)
+    const did: string[] = []
+    if (writes) did.push(`写入/修改了 ${writes} 次文件`)
+    if (commands) did.push(`执行了 ${commands} 条命令`)
+    const tail = did.length ? `（${did.join('、')}）` : ''
+    return `（上一轮你被用户中途停止，没有跑完${tail}。产物可能只写了一半：先看磁盘上的实际内容再继续，不要假设上一步已经完成；也不要重复已经做完的步骤。）`
+  }
+
+  /* ---------- 被停止那一轮的本地留档 ---------- */
+
+  /**
+   * 服务端的停止接口会把被停的整轮丢掉（含已经流出来的正文），重新打开会话/重启后
+   * 只剩一个孤零零的用户气泡，看起来像「最后一次答复不见了」。
+   *
+   * 所以停止时把那一轮的正文和结算说明按会话存到本地，任何一次加载（REST 历史或
+   * SDK 快照）发现这一轮只有提问没答案，就把它们补回原来的位置。
+   */
+  interface StopSnapshot {
+    userText: string
+    assistantText: string
+    note: string
+    assistantId: string
+    noteId: string
+    at: number
+  }
+
+  const STOP_KEY = (id: number): string => `everybuddy.stopped.${id}`
+  /** 每帧都会查留档，解析结果缓存起来，避免反复 JSON.parse。 */
+  const stopSnapCache = new Map<number, StopSnapshot | null>()
+
+  function saveStopSnapshot(id: number, snapshot: StopSnapshot): void {
+    stopSnapCache.set(id, snapshot)
+    try {
+      localStorage.setItem(STOP_KEY(id), JSON.stringify(snapshot))
+    } catch {
+      // 隐私模式或配额满了：留档失败不影响当前这一轮，只是重启后看不到结算。
+    }
+  }
+
+  function loadStopSnapshot(id: number): StopSnapshot | null {
+    const cached = stopSnapCache.get(id)
+    if (cached !== undefined) return cached
+    let parsed: StopSnapshot | null = null
+    try {
+      const raw = localStorage.getItem(STOP_KEY(id))
+      if (raw) {
+        const value = JSON.parse(raw) as StopSnapshot
+        if (value && typeof value.userText === 'string') parsed = value
+      }
+    } catch {
+      parsed = null
+    }
+    stopSnapCache.set(id, parsed)
+    return parsed
+  }
+
+  function clearStopSnapshot(id: number): void {
+    stopSnapCache.delete(id)
+    try {
+      localStorage.removeItem(STOP_KEY(id))
+    } catch {
+      // 同上，清不掉也只是多一条过期留档。
+    }
+  }
+
+  /** 本轮（最后一条用户消息之后）已经流出来的助手正文。 */
+  function turnAssistantText(id: number): string {
+    return turnItems(id)
+      .filter(
+        (item): item is Extract<TimelineItem, { kind: 'assistant' }> => item.kind === 'assistant'
+      )
+      .map((item) => item.text.trim())
+      .filter(Boolean)
+      .join('\n\n')
+  }
+
+  function lastTurnUserText(id: number): string {
+    const items = itemsOf(id)
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]
+      if (item.kind === 'user') return item.text.trim()
+    }
+    return ''
+  }
+
+  /**
+   * 把留档补回时间轴：锚点是「最后一条内容一致的用户消息」。
+   * 同一句话可能被重复发过，取最近的那条；这一轮已经有真实答复就不补（留档过期）。
+   */
+  function restoreStopped(id: number, items: TimelineItem[]): TimelineItem[] {
+    const snap = loadStopSnapshot(id)
+    if (!snap || !snap.userText) return items
+    let at = -1
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]
+      if (item.kind === 'user' && item.text.trim() === snap.userText) {
+        at = i
+        break
+      }
+    }
+    if (at < 0) return items
+    const tail = items.slice(at + 1)
+    const end = tail.findIndex((item) => item.kind === 'user')
+    const seg = end < 0 ? tail : tail.slice(0, end)
+    // 这一轮已经有正文或已经有结算说明，说明补过了，别重复追加。
+    const done =
+      seg.some((item) => item.kind === 'assistant' && item.text.trim()) ||
+      seg.some((item) => item.kind === 'note' && item.text.trim() === snap.note.trim())
+    if (done) return items
+    const inject: TimelineItem[] = []
+    if (snap.assistantText.trim()) {
+      inject.push({
+        kind: 'assistant',
+        id: snap.assistantId,
+        text: snap.assistantText,
+        reasoning: ''
+      })
+    }
+    if (snap.note.trim()) {
+      inject.push({ kind: 'note', id: snap.noteId, text: snap.note, tone: 'info' })
+    }
+    if (!inject.length) return items
+    const rest = end < 0 ? [] : tail.slice(end)
+    return [...items.slice(0, at + 1), ...inject, ...rest]
+  }
+
   function setStopping(id: number, value: boolean): void {
     const has = stoppingIds.value.includes(id)
     if (value && !has) stoppingIds.value = [...stoppingIds.value, id]
@@ -144,20 +378,77 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   }
 
   /**
+   * SDK 视角还在跑：runStore 是页面状态，SDK 丢结束帧时会比它更早退回 idle，
+   * 判断「能不能用服务端历史覆盖」要看 SDK，而不是被卡住的 runStore。
+   */
+  function sdkRunning(id: number): boolean {
+    const run = snapshots.get(id)?.run
+    if (!run) return false
+    return run.status === 'running' || run.status === 'queued' || run.status === 'stopping'
+  }
+
+  /** 服务端历史比内存快照更完整时（多出一轮，或补上了最后一条正文），用服务端的。 */
+  function moreComplete(next: TimelineItem[], live: TimelineItem[]): boolean {
+    const usersOf = (items: TimelineItem[]): number =>
+      items.filter((item) => item.kind === 'user').length
+    if (usersOf(next) > usersOf(live)) return true
+    return lacksLastReply(live) && !lacksLastReply(next)
+  }
+
+  /**
    * 打开会话时把服务端消息灌进来。
-   * 该会话正在跑（本机或远端）就保持实时时间轴，别被一次慢请求覆盖掉。
+   *
+   * 这里只认「谁的最后一轮更完整」：服务端历史比 SDK 快照多一轮、或补上了快照缺的正文，
+   * 就用服务端的。以前这里还会看 SDK 的 run 状态，一旦那个状态卡在 stopping，完整的
+   * 历史就被挡在门外，界面上只剩最后一个提问——正是重启后看到的现象。
    */
   function hydrate(id: number, items: TimelineItem[]): void {
-    // SDK 已经在这条会话上跑过（哪怕只是刚 focus 完读了历史），以它的时间轴为准：
-    // 它比这次 REST 返回的内容更新，也带着还没落库的流式过程。
+    const current = itemsOf(id)
     const live = snapshots.get(id)
-    if (live?.items.length) {
-      if (itemsOf(id) !== live.items) setTimeline(id, live.items)
+    if (live?.items.length && !moreComplete(items, live.items)) {
+      // 快照更新：以它为准，合并时仍把这一轮缺的正文补回去。
+      const merged = restoreStopped(id, mergeTimeline(current, live.items, settleGuard(id)))
+      if (current !== merged) setTimeline(id, merged)
       return
     }
-    // 正在跑就保护实时时间轴；本地还没有任何内容时仍要落历史，否则页面会一直空白。
-    if (isKnownRunning(id) && itemsOf(id).length > 0) return
-    setItems(id, items)
+    if (isKnownRunning(id) && current.length > 0 && !lacksLastReply(items)) return
+    const merged = restoreStopped(id, mergeTimeline(current, items, true))
+    if (merged !== current) setItems(id, merged)
+    // 服务端也还没落上最后一条回复（刚跑完就重启、或写库慢），过一会儿再拉一次。
+    scheduleBackfill(id)
+  }
+
+  /* ---------- 补拉最后一条回复 ---------- */
+
+  /**
+   * 最后一轮只有提问没有答案时，隔几秒重新拉一次服务端历史。
+   *
+   * 重新打开/重启时最常撞上的就是这种：那一轮 SSE 已经结束、界面也看到过正文，
+   * 但服务端落库慢一步，重启后客户端手里只有提问。这里补拉几次，等它写进来。
+   */
+  const BACKFILL_DELAYS = [1200, 3000, 7000]
+  const backfillTimers = new Map<number, ReturnType<typeof setTimeout>>()
+
+  function scheduleBackfill(id: number, index = 0): void {
+    if (index >= BACKFILL_DELAYS.length || backfillTimers.has(id)) return
+    // 只认 SDK 的运行状态：它丢结束帧时 runStore/localRuns 会一直停在 running，
+    // 那正是最需要补拉的时候，不能拿它来挡。
+    if (sdkRunning(id)) return
+    if (!lacksLastReply(itemsOf(id))) return
+    const timer = setTimeout(() => {
+      backfillTimers.delete(id)
+      if (!lacksLastReply(itemsOf(id)) || sdkRunning(id)) return
+      void getConversation(id)
+        .then((detail) => {
+          if (!detail?.messages?.length) return
+          hydrate(id, messagesToTimeline(detail.messages))
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (lacksLastReply(itemsOf(id))) scheduleBackfill(id, index + 1)
+        })
+    }, BACKFILL_DELAYS[index] ?? 7000)
+    backfillTimers.set(id, timer)
   }
 
   /* ---------- 队列 ---------- */
@@ -232,15 +523,46 @@ export const useChatRunStore = defineStore('chatRuns', () => {
 
   function applySnapshot(snapshot: ChatHubSnapshot): void {
     const id = snapshot.conversationId
+    // 收尾时 SDK 会用历史整表替换时间轴，服务端落库若晚一步，刚流出来的正文会丢。
+    // 先按上一条时间轴把这一轮补回来，再落快照；刚结束的 20 秒里，连「这一轮用户消息
+    // 都还没进历史」这种更旧的历史也拒收，否则屏幕上的最后一问一答会整段消失又冒出来。
+    const items = restoreStopped(
+      id,
+      mergeTimeline(timelines.value[id] ?? EMPTY, snapshot.items, settleGuard(id))
+    )
+    if (items !== snapshot.items) snapshot = { ...snapshot, items }
     snapshots.set(id, snapshot)
     if (timelines.value[id] !== snapshot.items) setTimeline(id, snapshot.items)
     setStopping(id, snapshot.run.stopping || snapshot.run.status === 'stopping')
+
+    // SDK 丢了 run_finished 时 run() 会一直挂着，但它自己的 status 已经退回 idle：
+    // 只要本轮已经有正文，就以它为准收尾，别让界面一直转「正在生成」。
+    const run = snapshot.run
+    if (run.status === 'running' || run.id) seenRunning.add(id)
+    const idle =
+      !run.id && run.status !== 'running' && run.status !== 'queued' && run.status !== 'stopping'
+    const startedAt = localStartedAt.get(id) ?? 0
+    if (
+      localRuns.has(id) &&
+      idle &&
+      (itemsHaveReply(items) || Date.now() - startedAt > 4000) &&
+      (seenRunning.has(id) || Date.now() - startedAt > 3000)
+    ) {
+      const hook = idleHooks.get(id)
+      if (hook) {
+        idleHooks.delete(id)
+        hook()
+      }
+    }
 
     if (snapshot.run.remote && snapshot.run.id) {
       trackRemote(id, snapshot)
     } else if (remoteRuns.has(id)) {
       finishRemote(id, snapshot)
     }
+
+    // 快照停在「最后一问没有答复」：可能是服务端还没落库，补拉几次等它写进来。
+    if (!sdkRunning(id) && lacksLastReply(items)) scheduleBackfill(id)
 
     // 切走、也没在跑的会话：SDK 自己会断订阅，这里只要把快照清出缓存。
     if (watched !== id && !isKnownRunning(id) && !queueOf(id).length) {
@@ -282,6 +604,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   /** 远端运行结束：按最后一条 note 判断是正常完成、停止还是出错。 */
   function finishRemote(id: number, snapshot: ChatHubSnapshot): void {
     releaseRemote(id)
+    settledAt.set(id, Date.now())
     const last = snapshot.items[snapshot.items.length - 1]
     if (last?.kind === 'note') {
       const error = last.text || (last.tone === 'error' ? '执行失败' : '已停止')
@@ -333,8 +656,13 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     hub?.close()
     hub = null
     hubClient = null
+    for (const timer of backfillTimers.values()) clearTimeout(timer)
+    backfillTimers.clear()
+    stopSnapCache.clear()
     snapshots.clear()
     localRuns.clear()
+    stoppedPrompts.clear()
+    settledAt.clear()
     stoppingIds.value = []
     timelines.value = {}
     queues.value = {}
@@ -342,9 +670,15 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   }
 
   function forget(id: number): void {
+    const backfill = backfillTimers.get(id)
+    if (backfill) clearTimeout(backfill)
+    backfillTimers.delete(id)
+    clearStopSnapshot(id)
     stop(id)
     clearQueue(id)
     snapshots.delete(id)
+    settledAt.delete(id)
+    stoppedPrompts.delete(id)
     hubOf().evict(id)
     runStore.acknowledge(id)
     const next = { ...timelines.value }
@@ -376,14 +710,22 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     controllers.set(id, controller)
     localRuns.add(id)
     runStore.begin(id, input.workspace, controller)
+    // 上一轮被用户停掉时留了一句上下文：这次开口顺手带给模型，
+    // 只改发给服务端的正文，用户气泡仍然是原话（displayText）。
+    const carried = stoppedPrompts.get(id)
+    if (carried) stoppedPrompts.delete(id)
+    const content = carried ? `${carried}\n\n${input.content}` : input.content
     releases.set(
       id,
       retainClientSocket(session.clientId, () => undefined)
     )
 
+    /** 这一轮是不是用户亲手点的停止（换账号 reset 不算，不该触发收尾）。 */
+    let userStopped = false
     const stopOnAbort = (): void => {
       // 换账号 reset 会先摘引用再 abort：那时不再请求服务端，避免误停新账号的运行。
       if (controllers.get(id) !== controller) return
+      userStopped = true
       void chat.stop({ conversationId: id }).catch(() => undefined)
     }
     controller.signal.addEventListener('abort', stopOnAbort, { once: true })
@@ -399,9 +741,12 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     try {
       await clientSocketOpened()
       if (controller.signal.aborted) throw new DOMException('已停止', 'AbortError')
-      const result = await chat.run({
+      localStartedAt.set(id, Date.now())
+      // 正常路径由 chat.run() 返回；SDK 丢结束帧时由 applySnapshot 的 idle 信号兜底。
+      const settled = new Promise<void>((resolve) => idleHooks.set(id, resolve))
+      const runner = chat.run({
         conversationId: id,
-        content: input.content,
+        content,
         // 没选智能体时不带 agentId，SDK 会把 body 里的 agentId 置空，由服务端用它自己的默认智能体。
         agentId: input.agentId?.trim() || undefined,
         clientId: session.clientId,
@@ -413,13 +758,51 @@ export const useChatRunStore = defineStore('chatRuns', () => {
         workspace: input.workspace,
         onEvent: input.onEvent
       })
-      outcome = {
-        conversationId: id,
-        ok: result.ok,
-        stopped: result.stopped,
-        error: result.error,
-        title: result.title,
-        summary: result.summary
+      type Settled =
+        | { kind: 'run'; result: ChatRunOutcome; error: null }
+        | { kind: 'bad'; result: null; error: unknown }
+        | { kind: 'idle'; result: null; error: null }
+      const first = await Promise.race<Settled>([
+        runner.then(
+          (result): Settled => ({ kind: 'run', result, error: null }),
+          (error): Settled => ({ kind: 'bad', result: null, error })
+        ),
+        settled.then((): Settled => ({ kind: 'idle', result: null, error: null }))
+      ])
+      if (first.kind === 'idle') {
+        // 兜底收尾：SDK 的 Promise 不会再回来，挂个 catch 消化掉它可能迟到的结果。
+        void runner.catch(() => undefined)
+        const conversation = snapshots.get(id)?.conversation
+        // 用户点的停止同样会让 SDK 退回 idle，不能把它当成正常跑完，否则停止结算会丢。
+        outcome = userStopped
+          ? {
+              conversationId: id,
+              ok: false,
+              stopped: true,
+              error: '已停止',
+              title: conversation?.title || '',
+              summary: lastReplyText(id)
+            }
+          : {
+              conversationId: id,
+              ok: true,
+              stopped: false,
+              error: '',
+              title: conversation?.title || '',
+              summary: lastReplyText(id)
+            }
+      } else if (first.kind === 'bad') {
+        throw first.error
+      } else {
+        const result = first.result
+        outcome = {
+          conversationId: id,
+          ok: result.ok,
+          stopped: result.stopped,
+          error: result.error,
+          title: result.title,
+          summary: result.summary
+        }
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -431,7 +814,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
           title: '',
           summary: ''
         }
-        pushNote(id, '已停止')
+        // 这一轮的结算统一放到 try/finally 之后，避免两条路径各写一遍。
       } else {
         outcome = {
           conversationId: id,
@@ -448,16 +831,43 @@ export const useChatRunStore = defineStore('chatRuns', () => {
       controller.signal.removeEventListener('abort', stopOnAbort)
       controllers.delete(id)
       localRuns.delete(id)
+      idleHooks.delete(id)
+      localStartedAt.delete(id)
+      seenRunning.delete(id)
       const release = releases.get(id)
       releases.delete(id)
       release?.()
       runStore.finish(id, outcome.ok ? 'done' : 'failed', outcome.error)
+      // 这一轮刚落库：接下来刷回来的历史可能还落后一版，先开一小段保护窗。
+      settledAt.set(id, Date.now())
       // 正常跑完就接着发排队的那几条；停止/失败时保留队列，等用户处理。
       if (outcome.ok) drainQueue(id)
       // 页面已经切走且没有后续任务时，快照就不必留着。
       if (watched !== id && !controllers.has(id) && !queueOf(id).length) {
         snapshots.delete(id)
       }
+    }
+    // 用户亲手停的这一轮：先给一句落地说明，再把「被打断」这件事挂到下一条消息前面。
+    // 走这里而不是只写在 catch 里——SDK 有时是正常返回 stopped，有时是抛 AbortError。
+    if (userStopped && outcome.stopped) {
+      // 模型自己已经收过尾就不必再教它一遍，只在它被打断得没来得及说话时补上下文。
+      const silent = !turnHasText(id)
+      dropStoppedNote(id)
+      const recap = stopRecap(id)
+      pushNote(id, recap)
+      if (silent) stoppedPrompts.set(id, stopPrompt(id))
+      // 服务端把这一轮整段丢了，本地留一份，重启/切回来时补上。
+      saveStopSnapshot(id, {
+        userText: lastTurnUserText(id),
+        assistantText: turnAssistantText(id),
+        note: recap,
+        assistantId: nextId('assistant'),
+        noteId: nextId('note'),
+        at: Date.now()
+      })
+    } else if (outcome.ok) {
+      // 正常跑完的这一轮服务端会落库，之前的停止留档就不需要了。
+      clearStopSnapshot(id)
     }
     return outcome
   }

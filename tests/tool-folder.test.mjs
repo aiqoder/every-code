@@ -89,11 +89,11 @@ await withMainModules(
     })
 
     await check('本机工具目录外的文件被拒绝', () => {
-      throwsMessage(() => jsTool.loadJsToolAt(outsideFile), '不在本机工具目录内')
+      throwsMessage(() => jsTool.loadJsToolAt(outsideFile), '不在本机工具目录')
     })
 
     await check('软链指向目录外时被拒绝', () => {
-      throwsMessage(() => jsTool.loadJsToolAt(linkFile), '不在本机工具目录内')
+      throwsMessage(() => jsTool.loadJsToolAt(linkFile), '不在本机工具目录')
     })
 
     await check('非 .js 后缀被拒绝', () => {

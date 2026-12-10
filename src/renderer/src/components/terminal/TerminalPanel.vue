@@ -22,6 +22,8 @@ const props = defineProps<{
   sessionId?: string
   /** 没有 sessionId 时的兜底工作目录（独立使用面板时） */
   cwd?: string
+  /** 只读：AI 镜像页签用，不接收键盘输入、不能写回 pty */
+  readonly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -150,8 +152,14 @@ async function start(): Promise<void> {
     attachedId = result.info.id
     emit('ready', result.info)
     // 复用的会话把之前的输出重放一遍，画面能接上（包括正在跑的构建日志）。
-    if (result.replay) term.write(result.replay)
+    // 前置 \x1b[0m：replay 是从滚动尾部截的，可能断在半个转义序列上，先复位避免首行错色。
+    if (result.replay) term.write(`\x1b[0m${result.replay}`)
     exited.value = false
+    // 迟到 attach：进程早就退出、exit 广播已经错过了，这里补一行退出提示（AI 页签会保留到清理前）。
+    if (result.info.exited) {
+      exited.value = true
+      term.write(`\r\n\x1b[90m[进程已退出]\x1b[0m\r\n`)
+    }
   } catch (err) {
     errorText.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -262,7 +270,9 @@ function buildTerminal(): boolean {
     lineHeight: 1.25,
     fontFamily:
       '"SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, "Noto Sans Mono CJK SC", monospace',
-    cursorBlink: true,
+    // 只读页签（AI 镜像）不接受键盘输入，也不显示可输入的闪烁光标。
+    cursorBlink: !props.readonly,
+    disableStdin: props.readonly,
     scrollback: 5000,
     theme: palette(),
     allowTransparency: true
@@ -272,9 +282,11 @@ function buildTerminal(): boolean {
   term.open(host.value)
   bindLinkClicks()
   fit()
-  term.onData((data) => {
-    if (attachedId) window.api?.terminal.write(attachedId, data)
-  })
+  if (!props.readonly) {
+    term.onData((data) => {
+      if (attachedId) window.api?.terminal.write(attachedId, data)
+    })
+  }
   term.onResize(({ cols, rows }) => {
     if (attachedId) window.api?.terminal.resize(attachedId, cols, rows)
   })
@@ -295,6 +307,12 @@ async function boot(): Promise<void> {
   if (!buildTerminal()) return
   const api = window.api?.terminal
   if (!api) return
+  // 只读页签（AI 镜像）的数据来自主进程已有的 pty，只是把文本写进 xterm，
+  // 不依赖本机能否新开终端，跳过可用性门槛直接接上。
+  if (props.readonly) {
+    await start()
+    return
+  }
   // 先问一遍可用性：Linux 上 node-pty 需要编译，加载失败时给出可读原因。
   const availability = await api.availability().catch(() => null)
   if (disposed) return
@@ -371,10 +389,10 @@ function focus(): void {
   term?.focus()
 }
 
-/** 面板从隐藏恢复显示时用：先按当前尺寸重算列数，再交还焦点。 */
+/** 面板从隐藏恢复显示时用：先按当前尺寸重算列数，再交还焦点（只读页签不抢焦点）。 */
 function refit(): void {
   fit()
-  term?.focus()
+  if (!props.readonly) term?.focus()
 }
 
 defineExpose({ clear, focus, refit })

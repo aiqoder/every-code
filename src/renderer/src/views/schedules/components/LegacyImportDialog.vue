@@ -35,7 +35,8 @@ const message = useMessage()
 const busy = ref(false)
 
 const plan = computed(() => {
-  if (!props.payload?.fileFound || !props.workspaceId) return null
+  if (!props.payload?.fileFound || !Number.isInteger(props.workspaceId) || props.workspaceId < 0)
+    return null
   return previewLegacyImport(props.payload, {
     workspaceId: props.workspaceId,
     currentPath: props.workspacePath,

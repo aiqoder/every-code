@@ -1,32 +1,19 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import CheckSquareIcon from '@/components/icons/CheckSquareIcon.vue'
 import CodeIcon from '@/components/icons/CodeIcon.vue'
 import GitBranchIcon from '@/components/icons/GitBranchIcon.vue'
-import TerminalIcon from '@/components/icons/TerminalIcon.vue'
 
 /**
- * 浮窗最左侧的竖向图标导航：代码 / Git / 待办。
- * 只给图标，名称和快捷键放 title；待办上带逾期+今日到期角标。
+ * 浮窗最左侧的竖向图标导航：代码 / Git。
+ * 只给图标，名称和快捷键放 title。
  * 进程管理器是全局浮窗，不在这里。
  */
-const props = defineProps<{
-  view: 'editor' | 'git' | 'todo'
-  badge?: number
-}>()
+defineProps<{ view: 'editor' | 'git' }>()
 
-const emit = defineEmits<{ 'update:view': [value: 'editor' | 'git' | 'todo'] }>()
-
-const badgeText = computed(() => {
-  const count = props.badge || 0
-  if (count <= 0) return ''
-  return count > 99 ? '99+' : String(count)
-})
+const emit = defineEmits<{ 'update:view': [value: 'editor' | 'git'] }>()
 
 const items = [
   { key: 'editor' as const, title: '代码编辑器（⌘P 搜文件）' },
-  { key: 'git' as const, title: 'Git 源代码管理' },
-  { key: 'todo' as const, title: '待办（⌘⇧T）' }
+  { key: 'git' as const, title: 'Git 源代码管理' }
 ]
 </script>
 
@@ -50,16 +37,7 @@ const items = [
       @click="emit('update:view', item.key)"
     >
       <CodeIcon v-if="item.key === 'editor'" width="15" height="15" />
-      <GitBranchIcon v-else-if="item.key === 'git'" width="15" height="15" />
-      <CheckSquareIcon v-else-if="item.key === 'todo'" width="15" height="15" />
-      <TerminalIcon v-else width="15" height="15" />
-      <span
-        v-if="item.key === 'todo' && badgeText"
-        class="absolute -right-1 -top-1 min-w-[16px] rounded-full bg-[var(--ec-danger)] px-1 py-[1px] text-center text-[10px] font-semibold leading-none text-white"
-        :title="`${badge} 条待办需要关注`"
-      >
-        {{ badgeText }}
-      </span>
+      <GitBranchIcon v-else width="15" height="15" />
     </button>
   </nav>
 </template>
