@@ -208,7 +208,7 @@ const hasAnything = computed(
     <div class="flex shrink-0 flex-col gap-1 px-2 pt-2 pb-1">
       <button
         type="button"
-        title="新建项目：发送第一条消息后自动创建目录"
+        title="新建对话：新建项目或从 Git 克隆"
         class="flex h-8 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-[var(--ec-fg)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]"
         @click="emit('create')"
       >

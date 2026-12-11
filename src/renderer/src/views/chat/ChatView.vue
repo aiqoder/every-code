@@ -27,6 +27,7 @@ import { routeWorkspaceId, setWorkspaceDirectories } from '@/api/workspaces'
 import { feedbackState, useDialog, useMessage } from '@/components/ui/feedback'
 import WorkspaceDialog from '@/components/WorkspaceDialog.vue'
 import WorkspaceEditorDialog from '@/components/WorkspaceEditorDialog.vue'
+import NewProjectDialog, { type NewProjectResult } from './components/NewProjectDialog.vue'
 import type { Workspace } from '@/api/workspaces'
 import { finishScheduledRun, takePendingRun } from '@/views/schedules/runner'
 import { submitChatErrorFeedback } from '@/api/feedback'
@@ -245,9 +246,12 @@ watch(
   },
   { deep: true }
 )
+/** 新建项目弹窗：选分组、项目名与可选 Git 地址。 */
+const newProjectOpen = ref(false)
+const newProjectSeed = ref('')
+/** 编辑项目弹窗（只改显示名）：复用 WorkspaceDialog 的 edit 模式。 */
 const workspaceDialogOpen = ref(false)
 const workspaceDialogSeed = ref('')
-const workspaceDialogMode = ref<'create' | 'edit'>('create')
 const workspaceDialogName = ref('')
 /** 分组编辑器（新建/编辑分组）：分组只是目录容器。 */
 const groupDialogOpen = ref(false)
@@ -644,6 +648,7 @@ const directoryActivity = computed<Record<string, DirectoryActivityData>>(() => 
 const detailSuspended = computed(
   () =>
     processManagerStore.open ||
+    newProjectOpen.value ||
     workspaceDialogOpen.value ||
     groupDialogOpen.value ||
     renameOpen.value ||
@@ -863,6 +868,14 @@ const sidebarGroups = computed(() =>
 )
 const ungroupedDirs = computed(() =>
   spaces.ungroupedDirectories().filter((dir) => !isLegacyProjectsRoot(dir))
+)
+/** 新建项目弹窗里的分组选项（不含归档分组）。 */
+const newProjectGroups = computed(() =>
+  spaces.items.map((item) => ({
+    id: item.id,
+    name: item.name || `分组 #${item.id}`,
+    count: spaces.directories(item.id).length
+  }))
 )
 /** 目录 → 所属分组 id（未分组为 null）。 */
 function groupIdOfDirectory(path: string): number | null {
@@ -1263,21 +1276,21 @@ async function selectConversation(id: number): Promise<void> {
   await openConversation(id)
 }
 
-/** 侧栏新建：带路径＝在已有项目里新开对话，不带＝新项目。 */
+/** 侧栏新建：带路径＝在已有项目里新开对话，不带＝打开新建项目弹窗。 */
 function onCreateFromSidebar(path?: string): void {
   const target = (path || '').trim()
   if (target) {
     void createConversationFromNav(target)
     return
   }
-  startNewProject()
+  void openNewProjectDialog()
 }
 
 async function createConversationFromNav(workspacePath = ''): Promise<void> {
   const next = workspacePath.trim()
-  // 没有指定项目目录：新建项目，目录等第一条消息再说。
+  // 没有指定项目目录：打开新建项目弹窗，选分组 / 填 Git 地址后建项目。
   if (!next) {
-    startNewProject()
+    void openNewProjectDialog()
     return
   }
   if (window.api?.loop && next !== workspace.value) {
@@ -1446,9 +1459,9 @@ async function selectDirectory(path: string): Promise<void> {
     return
   }
   const key = directoryKey(path)
-  // 空路径表示「新项目」：清掉当前目录，等第一条消息再建，不写默认目录。
+  // 空路径表示「新项目」：打开新建项目弹窗，不再只清空目录等第一条消息。
   if (!key) {
-    startNewProject()
+    void openNewProjectDialog()
     return
   }
   const targetGroupId = groupIdOfDirectory(key)
@@ -1674,15 +1687,6 @@ function focusComposer(): void {
   })
 }
 
-/**
- * 新项目：清空当前目录，第一条消息发送时再自动建目录。
- * 侧栏顶部「新建对话」走这里，项目行上的「在该目录新建对话」才复用已有目录。
- */
-function startNewProject(): void {
-  startNew()
-  workspace.value = ''
-}
-
 async function editAndSend(messageId: number, text: string): Promise<void> {
   const content = text.trim()
   if (!content || sending.value) return
@@ -1765,8 +1769,8 @@ async function refreshWorkspaces(): Promise<void> {
   // 监听器会写缓存；这里不用额外处理。
 }
 
-/** 打开新建目录弹窗；拖入文件夹时直接带上路径。 */
-async function openWorkspaceDialog(seed = ''): Promise<void> {
+/** 打开新建项目弹窗；拖入文件夹时直接把它预填成「已有文件夹」。 */
+async function openNewProjectDialog(seed = ''): Promise<void> {
   if (!window.api?.loop) {
     errorText.value = '工作目录只能在桌面端创建'
     return
@@ -1779,10 +1783,8 @@ async function openWorkspaceDialog(seed = ''): Promise<void> {
       return
     }
   }
-  workspaceDialogSeed.value = preset
-  workspaceDialogMode.value = 'create'
-  workspaceDialogName.value = ''
-  workspaceDialogOpen.value = true
+  newProjectSeed.value = preset
+  newProjectOpen.value = true
 }
 
 /** 打开编辑目录弹窗：只改显示名，不动本机目录绑定。 */
@@ -1794,9 +1796,61 @@ function openWorkspaceEdit(path: string): void {
   const target = path.trim()
   if (!target) return
   workspaceDialogSeed.value = target
-  workspaceDialogMode.value = 'edit'
   workspaceDialogName.value = workspaceNames.value[target] || ''
   workspaceDialogOpen.value = true
+}
+
+/**
+ * 新建项目弹窗确认：把目录登记到所选分组（或未分组），切过去并打开它的对话。
+ *
+ * 新建/克隆出来的目录已经在本机落盘；选已有文件夹时只需登记。目录归属以
+ * 服务端为准，登记后由 store 排队同步，和侧栏添加目录走同一条链路。
+ * 新目录没有历史会话，切过去自然是空白对话；已有文件夹则回到它最近的会话。
+ */
+async function onNewProjectCreated(result: NewProjectResult): Promise<void> {
+  const path = result.path.trim()
+  if (!path) return
+  const groupId = result.groupId ?? null
+  const currentGroup = activeGroupId.value
+
+  // 记显示名：克隆/新建时用用户起的项目名，侧栏显示人话。
+  if (result.name) {
+    workspaceNames.value = { ...workspaceNames.value, [path]: result.name }
+    void window.api?.loop?.setWorkspaceName(path, result.name).catch(() => [])
+  }
+
+  // 登记归属：已有文件夹若挂在别处，先移走；新目录直接加进目标位置。
+  if (groupId) {
+    const from = groupIdOfDirectory(path)
+    if (from !== groupId) spaces.moveDirectory(path, from, groupId)
+    else spaces.addDirectory(groupId, path)
+    spaces.setCurrentDirectory(groupId, path)
+    void spaces.rememberGit(groupId, [path])
+  } else {
+    const from = groupIdOfDirectory(path)
+    if (from !== null) spaces.moveDirectory(path, from, null)
+    else if (!spaces.ungroupedDirectories().includes(path)) spaces.addUngrouped(path)
+    spaces.setUngroupedCurrentDirectory(path)
+  }
+  await refreshWorkspaces()
+
+  // 目标分组和当前不同：改路由让页面按新作用域重挂载，重挂载时按刚记的当前目录进入。
+  if (groupId !== currentGroup) {
+    const query: Record<string, string> = { ...(route.query as Record<string, string>) }
+    delete query.workspaceId
+    delete query.ungrouped
+    if (groupId) query.workspaceId = String(groupId)
+    else query.ungrouped = '1'
+    // 新建的项目开空白对话；否则重挂载会去开该分组里最近的一条旧对话。
+    if (!result.existing) query.new = '1'
+    await router.replace({ name: 'chat', query })
+    return
+  }
+
+  const scopeId = workspaceId.value
+  directories.value = scopeId ? spaces.directories(scopeId) : spaces.ungroupedDirectories()
+  // 和点侧栏目录一致：新项目没有会话就开空白对话，已有文件夹则打开它最近的会话。
+  await onSelectDirectory(path)
 }
 
 /** 目录弹窗确认：已登记的目录只刷新名称，新目录再询问分组后加入并切过去。 */
@@ -2243,8 +2297,8 @@ function numberOrNull(value: string | null): number | null {
         @select="onSelectDirectory"
         @open="onOpenDirectory"
         @edit="openWorkspaceEdit"
-        @add-directory="openWorkspaceDialog()"
-        @add-folder="openWorkspaceDialog"
+        @add-directory="openNewProjectDialog()"
+        @add-folder="openNewProjectDialog"
         @drop-directory="onDropDirectory"
         @add-group="openGroupCreate"
         @move-directory="onMoveDirectory"
@@ -2416,11 +2470,18 @@ function numberOrNull(value: string | null): number | null {
       @remove-conversation="removeConversation"
       @acknowledge-run="runStore.acknowledge"
     />
+    <NewProjectDialog
+      v-model:show="newProjectOpen"
+      :groups="newProjectGroups"
+      :default-group-id="activeGroupId"
+      :initial-path="newProjectSeed"
+      @created="onNewProjectCreated"
+    />
     <WorkspaceDialog
       v-model:show="workspaceDialogOpen"
       :initial-path="workspaceDialogSeed"
       :initial-name="workspaceDialogName"
-      :mode="workspaceDialogMode"
+      mode="edit"
       @created="onWorkspaceCreated"
     />
     <RenameDialog

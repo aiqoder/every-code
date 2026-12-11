@@ -1,5 +1,6 @@
 import { dialog, ipcMain, type WebContents } from 'electron'
 import { hostname } from 'node:os'
+import { rmdirSync } from 'node:fs'
 import {
   clearWorkspace,
   createProject,
@@ -8,11 +9,14 @@ import {
   isDirectoryPath,
   listWorkspaceEntries,
   forgetWorkspace,
+  prepareProjectPath,
+  registerProjectPath,
   setWorkspace,
   setWorkspaceName
 } from './agent/workspace'
 import { gitRemoteOf } from './agent/git'
-import { ensureRepo } from './git/repo'
+import { cloneRepository, ensureRepo } from './git/repo'
+import type { WorkspaceProject } from '../../shared/loop'
 import { startExecution, stopExecution, updateExecutionWorkspace } from './execution'
 import { registerLocalIpc } from './local/ipc'
 import { registerEditorIpc } from './editor'
@@ -45,6 +49,41 @@ export function registerLoop(): void {
     void ensureRepo(project.path)
     return project
   })
+  /**
+   * 新建项目弹窗：在作品根下按项目名建目录并克隆 Git 地址。
+   *
+   * 克隆失败会清掉预留的目录与历史记录，把 git 的原文原样回传；
+   * 不带地址时退化成「建空目录 + git init」，和第一条消息自动建项目一致。
+   */
+  ipcMain.handle(
+    'loop:clone-project',
+    async (
+      _event,
+      options?: { name?: unknown; gitUrl?: unknown }
+    ): Promise<{ ok: boolean; project?: WorkspaceProject; error?: string }> => {
+      const name = typeof options?.name === 'string' ? options.name.trim() : ''
+      const url = typeof options?.gitUrl === 'string' ? options.gitUrl.trim() : ''
+      if (!name) return { ok: false, error: '请填写项目名称' }
+      if (!url) {
+        const project = createProject(name)
+        void ensureRepo(project.path)
+        return { ok: true, project }
+      }
+      const project = prepareProjectPath(name)
+      try {
+        const result = await cloneRepository(url, project.path)
+        if (!result.ok) {
+          discardPreparedProject(project.path)
+          return { ok: false, error: result.error || '克隆失败' }
+        }
+        const registered = registerProjectPath(project.path, name)
+        return { ok: true, project: registered }
+      } catch (err) {
+        discardPreparedProject(project.path)
+        return { ok: false, error: err instanceof Error ? err.message : '克隆失败' }
+      }
+    }
+  )
   ipcMain.handle('loop:set-workspace', (_event, path: string) => {
     const next = setWorkspace(path)
     updateExecutionWorkspace(next)
@@ -60,6 +99,19 @@ export function registerLoop(): void {
   ipcMain.handle('loop:pick-directory', (event) => pickDirectory(event.sender))
   ipcMain.handle('loop:is-directory', (_event, path: string) => isDirectoryPath(path))
   ipcMain.handle('loop:git-remote', (_event, path: string) => gitRemoteOf(path))
+}
+
+/**
+ * 克隆失败时收回预留目录：从历史里忘掉，目录空了就顺手删掉。
+ * 克隆可能已经写进去一部分文件，那时保留目录（里面有内容），只取消登记。
+ */
+function discardPreparedProject(path: string): void {
+  forgetWorkspace(path)
+  try {
+    rmdirSync(path)
+  } catch {
+    // 非空或已不存在：保留磁盘内容，交给用户处理。
+  }
 }
 
 async function pickDirectory(_sender: WebContents): Promise<string> {

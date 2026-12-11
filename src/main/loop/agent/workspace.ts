@@ -225,38 +225,74 @@ function displayTitle(title: string): string {
 }
 
 /**
+ * 在容器目录下新建一个可用的项目文件夹（时间戳 + slug，重名加序号）。
+ *
+ * 直接 mkdir：并发或已有同名目录时由文件系统裁决，不会两个调用拿到同一个名字。
+ * 上一轮失败留下的同名空目录直接复用，别堆出 -2、-3。
+ */
+function reserveProjectFolder(base: string): { name: string; abs: string } {
+  const root = defaultWorkspace()
+  mkdirSync(root, { recursive: true })
+  for (let index = 0; index < 1000; index += 1) {
+    const name = index === 0 ? base : `${base}-${index + 1}`
+    const abs = join(root, name)
+    try {
+      mkdirSync(abs)
+      return { name, abs }
+    } catch {
+      if (isDirectoryPath(abs) && isDirEmpty(abs)) return { name, abs }
+    }
+  }
+  const name = `${base}-${Date.now().toString(36)}`
+  const abs = join(root, name)
+  mkdirSync(abs)
+  return { name, abs }
+}
+
+/** 把目录登记成「当前空间下的项目」，记历史与显示名。 */
+function registerProject(abs: string, name: string, shown: string): WorkspaceProject {
+  if (!history.length) load()
+  recordHistory(abs)
+  names[abs] = shown
+  persist()
+  return { path: abs, name, displayName: shown }
+}
+
+/**
  * 在容器目录下新建一个项目文件夹。
  *
  * 用户不需要理解「选工作目录」：聊天时按第一条消息自动建一个项目。
  * 文件夹名是「时间戳 + 英文 slug」，同时把原标题记成显示名，
  * 界面里看到的还是用户自己那句话。
  * 重名时加序号；如果是上一轮失败留下的同名空目录，直接复用，别堆出 “-2”“-3”。
+ *
+ * 不负责克隆：带 Git 地址时由调用方先 cloneRepository，再用 registerProjectPath
+ * 登记克隆出来的目录。
  */
 export function createProject(title: string): WorkspaceProject {
-  const root = defaultWorkspace()
-  mkdirSync(root, { recursive: true })
   const base = projectFolderName(title)
   const shown = displayTitle(title) || base
-  const finish = (abs: string, name: string): WorkspaceProject => {
-    if (!history.length) load()
-    recordHistory(abs)
-    names[abs] = shown
-    persist()
-    return { path: abs, name, displayName: shown }
-  }
-  for (let index = 0; index < 1000; index += 1) {
-    const name = index === 0 ? base : `${base}-${index + 1}`
-    const abs = join(root, name)
-    if (!existsSync(abs)) {
-      mkdirSync(abs)
-      return finish(abs, name)
-    }
-    if (isDirectoryPath(abs) && isDirEmpty(abs)) return finish(abs, name)
-  }
-  const name = `${base}-${Date.now().toString(36)}`
-  const abs = join(root, name)
-  mkdirSync(abs)
-  return finish(abs, name)
+  const { name, abs } = reserveProjectFolder(base)
+  return registerProject(abs, name, shown)
+}
+
+/**
+ * 为「克隆仓库」预留项目文件夹：目录建在作品根下，但保持为空，
+ * 交给 git clone 落盘（clone 允许目标存在但必须为空）。目录先不登记，
+ * 克隆成功后再用 registerProjectPath 记历史，失败时无需回滚登记。
+ */
+export function prepareProjectPath(title: string): WorkspaceProject {
+  const base = projectFolderName(title)
+  const { name, abs } = reserveProjectFolder(base)
+  return { path: abs, name, displayName: '' }
+}
+
+/** 把已经存在于磁盘上的目录登记成项目（克隆成功后调用）。 */
+export function registerProjectPath(abs: string, shownName?: string): WorkspaceProject {
+  const target = resolve(abs)
+  const name = basename(target)
+  const shown = (shownName || '').trim() || displayTitle(name) || name
+  return registerProject(target, name, shown)
 }
 
 /** 清空工作目录选择，回到未选择状态。 */

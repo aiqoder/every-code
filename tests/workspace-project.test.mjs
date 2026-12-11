@@ -5,7 +5,7 @@
  *
  * 覆盖：标题转文件夹名、重名处理、空目录复用、容器目录不进入目录列表。
  */
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +17,14 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}`)
 }
 
+function isDirEmpty(dir) {
+  try {
+    return readdirSync(dir).length === 0
+  } catch {
+    return false
+  }
+}
+
 async function main() {
   const home = await mkdtemp(join(tmpdir(), 'everycode-project-'))
   process.env.EVERYCODE_TEST_HOME = home
@@ -26,8 +34,15 @@ async function main() {
     await withMainModules(
       { workspace: '/src/main/loop/agent/workspace.ts' },
       async ({ workspace }) => {
-        const { projectFolderName, projectSlug, createProject, defaultWorkspace, setWorkspace } =
-          workspace
+        const {
+          projectFolderName,
+          projectSlug,
+          createProject,
+          defaultWorkspace,
+          setWorkspace,
+          prepareProjectPath,
+          registerProjectPath
+        } = workspace
         const at = new Date(2026, 11, 8, 15, 30)
 
         check(
@@ -119,6 +134,33 @@ async function main() {
           '磁盘上全是英文目录',
           dirs.every((dir) => /^\d{8}-\d{4}-[a-z0-9-]+$/.test(dir)),
           dirs.join(', ')
+        )
+
+        // 克隆流程：先预留空目录（不登记），克隆成功后再登记。
+        const prepared = prepareProjectPath('远程仓库')
+        check('预留目录真实存在且为空', existsSync(prepared.path) && isDirEmpty(prepared.path))
+        check(
+          '预留阶段不登记历史',
+          !workspace.listWorkspaceEntries().some((entry) => entry.path === prepared.path)
+        )
+        check('预留阶段显示名为空', prepared.displayName === '')
+
+        await writeFile(join(prepared.path, 'README.md'), '# repo', 'utf8')
+        const registered = registerProjectPath(prepared.path, '远程仓库')
+        check('登记后沿用同一目录', registered.path === prepared.path)
+        check('登记后侧栏显示名用用户起的名字', registered.displayName === '远程仓库')
+        check(
+          '登记后进入目录列表',
+          workspace.listWorkspaceEntries().some((entry) => entry.path === prepared.path)
+        )
+
+        // 不传显示名时回落到文件夹名，至少不是空串。
+        const bare = prepareProjectPath('匿名仓库')
+        const bareRegistered = registerProjectPath(bare.path)
+        check(
+          '不传显示名时回落到文件夹名',
+          bareRegistered.displayName === bare.name,
+          bareRegistered.displayName
         )
       }
     )

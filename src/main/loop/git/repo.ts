@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { GitError, hasGit, isGitRepo, runGit } from './runner'
 import type { GitIgnoredResult, GitMutationResult, GitRepoInfo } from '../../../shared/git'
 
@@ -64,6 +64,60 @@ export async function ensureRepo(root: string): Promise<void> {
   }
   if (await isGitRepo(repoRoot)) return
   await initRepo(repoRoot).catch(() => undefined)
+}
+
+/** 远端地址的基本校验：只拦空串和明显不是地址的输入，真正的合法性交给 git。 */
+function remoteUrlOk(url: string): boolean {
+  const value = url.trim()
+  if (!value) return false
+  if (/\s/.test(value)) return false
+  // https(s):// / ssh:// / git:// / file:// 或 scp 风格的 user@host:path。
+  return /^(?:[a-z][a-z0-9+.-]*:\/\/|[^/@\s]+@[^/\s]+:)/i.test(value)
+}
+
+/**
+ * 把远端仓库克隆到目标目录（git clone <url> <dest>）。
+ *
+ * dest 由调用方决定（通常是作品根下按项目名生成的新文件夹），父目录必须已存在。
+ * 网络命令可能很久，这里不设超时，失败把 git 原文原样回传，让用户能看出是
+ * DNS、权限还是仓库不存在。成功时顺带探测一次仓库信息，返回给上层做登记。
+ */
+export async function cloneRepository(
+  url: string,
+  dest: string
+): Promise<GitMutationResult & { repo?: GitRepoInfo }> {
+  const remote = (url || '').trim()
+  const target = (dest || '').trim()
+  if (!remote) return { ok: false, error: '请填写 Git 地址' }
+  if (!target) return { ok: false, error: '缺少克隆目标目录' }
+  if (!remoteUrlOk(remote)) return { ok: false, error: 'Git 地址格式不正确' }
+  if (!(await hasGit())) return { ok: false, error: '本机没有安装 git，无法克隆仓库' }
+
+  const destAbs = resolve(target)
+  try {
+    const parent = await stat(dirname(destAbs))
+    if (!parent.isDirectory()) return { ok: false, error: '目标位置的上级目录不存在' }
+  } catch {
+    return { ok: false, error: '目标位置的上级目录不存在' }
+  }
+
+  try {
+    const { stdout, stderr } = await runGit(dirname(destAbs), ['clone', remote, destAbs], {
+      timeout: 600_000
+    })
+    const repo = await getRepoInfo(destAbs).catch(() => undefined)
+    return {
+      ok: true,
+      command: `git clone ${remote} ${destAbs}`,
+      output: (stdout + stderr).trim() || undefined,
+      repo
+    }
+  } catch (err) {
+    if (err instanceof GitError) {
+      return { ok: false, error: err.stderr.trim() || err.message }
+    }
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
 }
 
 /** 探测仓库信息。目录不在仓库内时返回 `isRepo=false`，不抛错。 */

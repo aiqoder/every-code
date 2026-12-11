@@ -109,6 +109,15 @@ const api = {
     /** 在作品根目录下按会话标题新建项目目录；本机没装 git 时不会建仓库。 */
     createProject: (title: string): Promise<WorkspaceProject> =>
       ipcRenderer.invoke('loop:create-project', title),
+    /**
+     * 新建项目弹窗：按项目名在作品根下建目录；带 gitUrl 时把仓库克隆进去，
+     * 不带地址则建空目录并 git init。失败时 error 为 git 原文。
+     */
+    cloneProject: (options: {
+      name: string
+      gitUrl?: string
+    }): Promise<{ ok: boolean; project?: WorkspaceProject; error?: string }> =>
+      ipcRenderer.invoke('loop:clone-project', options),
     setWorkspace: (path: string): Promise<string> => ipcRenderer.invoke('loop:set-workspace', path),
     setWorkspaceName: (path: string, name: string): Promise<WorkspaceEntry[]> =>
       ipcRenderer.invoke('loop:set-workspace-name', path, name),

@@ -85,6 +85,11 @@ export interface DesktopApi {
     listWorkspaceEntries: () => Promise<WorkspaceEntry[]>
     /** 在作品根目录下按会话标题新建项目目录；本机没装 git 时不会建仓库。 */
     createProject: (title: string) => Promise<WorkspaceProject>
+    /** 新建项目弹窗：带 gitUrl 时克隆仓库，不带则建空目录并 git init。 */
+    cloneProject: (options: {
+      name: string
+      gitUrl?: string
+    }) => Promise<{ ok: boolean; project?: WorkspaceProject; error?: string }>
     setWorkspace: (path: string) => Promise<string>
     setWorkspaceName: (path: string, name: string) => Promise<WorkspaceEntry[]>
     clearWorkspace: () => Promise<void>
