@@ -79,6 +79,9 @@ function main() {
   assert.equal(user.active, false)
   assert.ok(Array.isArray(result.backgrounds))
   assert.equal(typeof result.counts, 'object')
+  // 测试环境没有 electron，SSH 桥加载不到：servers 退化成空数组并带说明，不报错。
+  assert.ok(Array.isArray(result.servers), 'servers 应是数组')
+  assert.equal(typeof result.counts.servers, 'number')
   console.log('PASS terminals 只列可写页签，标注 active / SSH remote，结构稳定')
 
   registry.kill('user-1')

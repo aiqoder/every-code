@@ -45,6 +45,7 @@ const serverClientToolNames = [
   'grep',
   'find',
   'shell_exec',
+  'shell_file',
   'shell_session_list',
   'bash_output',
   'kill_shell',

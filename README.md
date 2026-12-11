@@ -65,7 +65,7 @@
 
 ## 工具
 
-软件自带一组内置工具（read / write / edit / rm / find / grep / webfetch / shell_exec / shell_session_list / write_stdin / bash_output / kill_shell），用 TypeScript 写在 `src/main/loop/tool/builtin/`：`tools/*.ts` 只声明工具名、描述和参数，实现放在 `lib/`，随主进程一起编译进 `out/main`，不占资源目录、也不在运行期读脚本。客户端不再携带内置智能体包：提示词和技能正文都由服务端提供，客户端只执行工具调用。用户仍可以把 `.js` 直接放进 `~/.every-buddy/tools/`。
+软件自带一组内置工具（read / write / edit / rm / find / grep / webfetch / shell_exec / shell_file / shell_session_list / write_stdin / bash_output / kill_shell），用 TypeScript 写在 `src/main/loop/tool/builtin/`：`tools/*.ts` 只声明工具名、描述和参数，实现放在 `lib/`，随主进程一起编译进 `out/main`，不占资源目录、也不在运行期读脚本。客户端不再携带内置智能体包：提示词和技能正文都由服务端提供，客户端只执行工具调用。用户仍可以把 `.js` 直接放进 `~/.every-buddy/tools/`。
 
 ## 自定义工具
 

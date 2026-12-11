@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'crypto'
 import { existsSync, readFileSync } from 'fs'
-import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
+import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
 import type { PtyLike } from '../terminal/session'
 
 /**
@@ -38,6 +38,10 @@ export interface SshConnection {
   /** 预生成的会话 id：注册表 create 用它，事件转发也按它上报 */
   sessionId: string
   proc: PtyLike
+  /** 底层 ssh2 连接：shell_file 用它开 SFTP 通道，与 shell 通道共用一条连接 */
+  client: Client
+  /** 在现有连接上开一条 SFTP 通道（多 channel，互不影响 shell） */
+  openSftp(): Promise<SFTPWrapper>
   profile: { id?: string; name: string; host: string; port: number; username: string }
   /** 本次握手拿到的主机指纹；首次连接时由调用方持久化到 profile */
   fingerprint?: string
@@ -129,7 +133,9 @@ export async function sshConnect(options: SshConnectOptions): Promise<SshConnect
       config.privateKey = readFileSync(keyPath)
     } catch (err) {
       conn.end()
-      throw new Error(`私钥读取失败：${err instanceof Error ? err.message : String(err)}`)
+      throw new Error(`私钥读取失败：${err instanceof Error ? err.message : String(err)}`, {
+        cause: err
+      })
     }
     if (options.auth.keyPassphrase) config.passphrase = options.auth.keyPassphrase
   } else {
@@ -148,7 +154,8 @@ export async function sshConnect(options: SshConnectOptions): Promise<SshConnect
 
   // 会话层：ready 之后出错按 exit 255 处理，不再走 throw 路径
   const shell = await new Promise<ClientChannel>((resolve, reject) => {
-    conn.shell({ term: 'xterm-256color', cols: options.cols, rows: options.rows },
+    conn.shell(
+      { term: 'xterm-256color', cols: options.cols, rows: options.rows },
       (err, stream) => {
         if (err) reject(new Error(authErrorMessage(err)))
         else resolve(stream)
@@ -206,6 +213,14 @@ export async function sshConnect(options: SshConnectOptions): Promise<SshConnect
   return {
     sessionId,
     proc,
+    client: conn,
+    openSftp: () =>
+      new Promise<SFTPWrapper>((resolve, reject) => {
+        conn.sftp((err, sftp) => {
+          if (err) reject(new Error(authErrorMessage(err)))
+          else resolve(sftp)
+        })
+      }),
     profile: options.profile,
     fingerprint,
     banner,

@@ -146,6 +146,7 @@ export const CLIENT_TOOL_NAMES = [
   'grep',
   'find',
   'shell_exec',
+  'shell_file',
   'shell_session_list',
   'bash_output',
   'kill_shell',

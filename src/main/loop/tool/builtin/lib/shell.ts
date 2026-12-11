@@ -187,6 +187,61 @@ function ptyFailureReason(): string {
   return `node-pty 加载失败${detail}`
 }
 
+/**
+ * SSH 连接桥（main/ssh/bridge）的惰性加载。
+ *
+ * ssh/bridge 会引入 electron（凭据解密用 safeStorage），而 shell.ts 在单测里被
+ * ts.transpileModule 直接加载、不 stub electron——顶层 import 会让所有终端测试
+ * 直接崩。所以和 node-pty 一样在用到时才 require，失败缓存原因。
+ */
+export interface SshToolSession {
+  sessionId: string
+  profile: { id?: string; name: string; host: string; username: string }
+  reused: boolean
+}
+export interface SshToolServerInfo {
+  id: string
+  name: string
+  host: string
+  port: number
+  username: string
+  hasSecret: boolean
+  lastConnectedAt?: number
+  session_id?: string
+  session_alive: boolean
+}
+export interface SshToolBridge {
+  ensureSshSession(ref: string, cols?: number, rows?: number): Promise<SshToolSession>
+  listSshServers(): SshToolServerInfo[]
+}
+let sshBridge: SshToolBridge | null | undefined
+let sshBridgeError = ''
+let sshBridgeTest: SshToolBridge | null = null
+
+function loadSshBridge(): SshToolBridge | null {
+  if (sshBridgeTest) return sshBridgeTest
+  if (sshBridge !== undefined) return sshBridge
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    sshBridge = require('../../../../ssh/bridge') as SshToolBridge
+  } catch (err) {
+    sshBridge = null
+    sshBridgeError = err instanceof Error ? err.message : String(err)
+  }
+  return sshBridge
+}
+
+function sshBridgeFailureReason(): string {
+  const detail = sshBridgeError ? `（${sshBridgeError.split('\n')[0]}）` : ''
+  return `SSH 能力不可用${detail}`
+}
+
+/** 测试用：注入 SSH 桥替身，绕开 electron 依赖。传 null 恢复真实加载。 */
+export function setSshToolBridgeForTest(bridge: SshToolBridge | null): void {
+  sshBridgeTest = bridge
+  if (bridge) sshBridge = undefined
+}
+
 function envFlag(name: string): boolean {
   const value = (process.env[name] ?? '').trim().toLowerCase()
   return value === '1' || value === 'true'
@@ -217,10 +272,56 @@ function isAutoBackgroundAllowed(command: string): boolean {
   return !sleepCommands.has(first)
 }
 
+/**
+ * server 分支：连接或复用 SSH 服务器，有命令就在该会话里执行。
+ *
+ * 与 session_id 互斥（new 除外）：session_id 指定的是「已存在的终端」，server
+ * 指定的是「按配置连一台服务器」，语义冲突，同时给就报错。
+ */
+async function runShellExecOnServer(
+  raw: Record<string, unknown>,
+  serverRef: string
+): Promise<string> {
+  const sessionIdParam =
+    typeof raw.session_id === 'string' ? raw.session_id.trim().toLowerCase() : ''
+  if (sessionIdParam && sessionIdParam !== 'new') {
+    throw new Error('server 与 session_id 只能二选一；连服务器用 server，操作已有终端用 session_id')
+  }
+  const bridge = loadSshBridge()
+  if (!bridge) throw new Error(sshBridgeFailureReason())
+
+  const connected = await bridge.ensureSshSession(
+    serverRef,
+    numOf(raw.cols) || undefined,
+    numOf(raw.rows) || undefined
+  )
+
+  const command = String(raw.command ?? '')
+  if (!command.trim()) {
+    return JSON.stringify({
+      session_id: connected.sessionId,
+      origin: 'ssh',
+      server: `${connected.profile.username}@${connected.profile.host}`,
+      reused: connected.reused,
+      note: `已连接 ${connected.profile.name}（${connected.profile.username}@${connected.profile.host}）。用 shell_exec({ session_id: "${connected.sessionId}", command }) 在这个 SSH 会话里执行命令，或用 shell_file 传文件。`
+    })
+  }
+
+  // 有命令：写进这条 SSH 会话，复用「在已有终端执行 + 结束标记取输出」那套语义。
+  return runShellExecInTerminal(raw, { id: connected.sessionId })
+}
+
 export async function runShellExec(
   raw: Record<string, unknown>,
   workspace: string
 ): Promise<string> {
+  // server 分支：连接（或复用）一台已保存的 SSH 服务器，注册成 origin='ssh' 的
+  // 终端会话。有 command 就在这条会话里执行，没有就只连接并返回 session_id。
+  // 这是「新建 SSH 终端」的入口，与 session_id:'new'（新建本机终端）并列；
+  // 模型只通过 shell_exec 一个工具操作所有终端，不额外开 ssh_connect。
+  const serverRef = typeof raw.server === 'string' ? raw.server.trim() : ''
+  if (serverRef) return runShellExecOnServer(raw, serverRef)
+
   // 显式 session_id / "active" 时，把命令写进用户看得见的那个终端（本地 / SSH），
   // 不新建会话。这是原 terminal_write + terminal_read 的能力合并点。返回 null
   // 表示模型没指定终端，走下面的本机新终端——沿用哪个终端由模型自己决定，
@@ -673,6 +774,37 @@ export function runShellSessionList(_raw: Record<string, unknown>, workspace: st
     terminals.push(entry)
   }
 
+  // 已保存的 SSH 服务器：让模型「看见」有哪些服务器可连，而不是靠猜名字。
+  // 与 terminals 里的 ssh 会话是同一份连接：已连接时 session_alive=true 并带 session_id。
+  const servers: Record<string, unknown>[] = []
+  let serversNote: string | undefined
+  const bridge = loadSshBridge()
+  if (bridge) {
+    try {
+      for (const server of bridge.listSshServers()) {
+        const entry: Record<string, unknown> = {
+          kind: 'server',
+          id: server.id,
+          name: server.name,
+          remote: `${server.username}@${server.host}:${server.port}`,
+          connected: server.session_alive,
+          has_secret: server.hasSecret
+        }
+        if (server.session_alive && server.session_id) entry.session_id = server.session_id
+        if (server.lastConnectedAt) entry.last_connected_at = server.lastConnectedAt
+        entry.next =
+          server.session_alive && server.session_id
+            ? `shell_exec({ session_id: "${server.session_id}", command })`
+            : `shell_exec({ server: "${server.name}" }) 连接`
+        servers.push(entry)
+      }
+    } catch (err) {
+      serversNote = err instanceof Error ? err.message : String(err)
+    }
+  } else {
+    serversNote = 'SSH 能力不可用，servers 未列出'
+  }
+
   const backgrounds: Record<string, unknown>[] = []
   for (const bg of backgroundShells.values()) {
     refreshBackgroundStatus(bg)
@@ -691,19 +823,24 @@ export function runShellSessionList(_raw: Record<string, unknown>, workspace: st
     })
   }
 
-  return JSON.stringify({
+  const body: Record<string, unknown> = {
     active_terminal: activeId,
     terminals,
     backgrounds,
+    servers,
     counts: {
       terminals: terminals.length,
       backgrounds: backgrounds.length,
-      running_background: backgrounds.filter((item) => item.running).length
+      running_background: backgrounds.filter((item) => item.running).length,
+      servers: servers.length
     },
     note:
       'terminals 的 session_id 交给 shell_exec 在同一终端继续执行；' +
-      'backgrounds 的 shell_id 交给 bash_output / kill_shell，其中的数字 session_id 交给 write_stdin。'
-  })
+      'backgrounds 的 shell_id 交给 bash_output / kill_shell，其中的数字 session_id 交给 write_stdin；' +
+      'servers 是已保存的 SSH 服务器，用 shell_exec({ server: name }) 连接（已连接时直接用 session_id），shell_file 传文件也用同一个 server 或 session_id。'
+  }
+  if (serversNote) body.servers_note = serversNote
+  return JSON.stringify(body)
 }
 
 function backgroundPayload(

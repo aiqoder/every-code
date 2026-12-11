@@ -13,10 +13,11 @@ import { registerSsh } from './ssh'
 import { registerBrowser } from './browser'
 import { guardAppShellNavigation } from './browser/shellGuard'
 import { configureBrowserCdp } from './browser/cdp'
-import { registerDetailWindow } from './detailWindow'
+import { detailPanelWindow, registerDetailWindow } from './detailWindow'
 import { registerProcessManager } from './processManager'
 import { registerEditContextMenu } from './editContextMenu'
 import { registerUpdater } from './updater'
+import { registerTray, isQuitting, markQuitting } from './tray'
 import { appUserModelId, prepareAppPaths } from './channel'
 
 // 通道身份要在读 userData 和申请单实例锁之前定下来：
@@ -31,16 +32,23 @@ registerPackageUiScheme()
 const BASE_SCREEN = { width: 1920, height: 1080 }
 const BASE_WINDOW = { width: 1280, height: 820 }
 
+// 关闭主窗口时收进托盘是否可用。托盘没建起来时为 false，关闭按钮保持旧的退出行为。
+let trayEnabled = false
+
 function windowScale(): number {
   // getPrimaryDisplay().workArea 已排除任务栏/程序坞，比整屏尺寸更接近可用空间。
   const { width, height } = screen.getPrimaryDisplay().workAreaSize
   return Math.min(width / BASE_SCREEN.width, height / BASE_SCREEN.height)
 }
 
+// 主窗口只有一张。托盘、第二实例、程序坞激活都按这个引用唤回它，
+// 不能拿 getAllWindows()[0]——独立详情窗口可能排在前面。
+let mainWindow: BrowserWindow | null = null
+
 function createWindow(): void {
   const scale = windowScale()
   // Create the browser window.
-  const mainWindow = new BrowserWindow({
+  mainWindow = new BrowserWindow({
     width: Math.round(BASE_WINDOW.width * scale),
     height: Math.round(BASE_WINDOW.height * scale),
     minWidth: Math.round(BASE_WINDOW.width * scale),
@@ -63,8 +71,24 @@ function createWindow(): void {
   })
 
   mainWindow.on('ready-to-show', () => {
-    mainWindow.show()
-    mainWindow.focus()
+    mainWindow?.show()
+    mainWindow?.focus()
+  })
+
+  // 点关闭按钮收进托盘：拦下这次关闭，把窗口藏起来，进程继续跑。
+  // 托盘不可用、或退出流程已经开始时放行，保证用户总能真正关掉应用。
+  const win = mainWindow
+  win.on('close', (event) => {
+    if (!trayEnabled || isQuitting() || win.isDestroyed()) return
+    event.preventDefault()
+    win.hide()
+    // 独立详情窗口挂在主窗口上，主窗口藏了它也得跟着藏，否则会剩一张孤零零的面板。
+    const popup = detailPanelWindow()
+    if (popup) popup.hide()
+  })
+
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null
   })
 
   registerDetailWindow(mainWindow)
@@ -88,7 +112,7 @@ function createWindow(): void {
 }
 
 function revealMainWindow(): void {
-  const win = BrowserWindow.getAllWindows()[0]
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
   if (!win) {
     createWindow()
     return
@@ -96,6 +120,12 @@ function revealMainWindow(): void {
   if (win.isMinimized()) win.restore()
   win.show()
   win.focus()
+  // 主窗口是从托盘唤回的，详情面板跟着一起回来。
+  const popup = detailPanelWindow()
+  if (popup && !popup.isVisible()) {
+    popup.show()
+    popup.focus()
+  }
 }
 
 // 同一台电脑只保留一个进程。后启动的实例退出，并唤起已经打开的窗口。
@@ -147,6 +177,16 @@ if (!hasSingleInstanceLock) {
     registerPackageUiProtocol()
     registerUpdater()
 
+    // 托盘要先于主窗口建好：close 拦截按 trayEnabled 判断。
+    trayEnabled = registerTray({
+      show: revealMainWindow,
+      quit: () => {
+        markQuitting()
+        app.quit()
+      },
+      iconPath: icon
+    })
+
     createWindow()
 
     app.on('activate', () => {
@@ -160,14 +200,18 @@ if (!hasSingleInstanceLock) {
   })
 
   // 非 macOS 在窗口全关时退出。macOS 需用户用 Cmd + Q 退出。
+  // 有托盘时主窗口关闭只是藏起来、不会触发这个事件；这里只管托盘不可用的兜底。
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
       app.quit()
     }
   })
 
-  // 退出前关掉 MCP stdio 子进程，避免残留孤儿进程。
+  // 无论从哪里发起退出（菜单、Cmd + Q、托盘、更新装包），都先立起退出标记，
+  // 让主窗口的 close 拦截放行，否则会卡在 hide() 里退不出去。
   app.on('before-quit', () => {
+    markQuitting()
+    // 退出前关掉 MCP stdio 子进程，避免残留孤儿进程。
     void closeAllMcp()
   })
 }

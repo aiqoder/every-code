@@ -6,6 +6,7 @@ import { rmTool } from './tools/rm'
 import { findTool } from './tools/find'
 import { grepTool } from './tools/grep'
 import { shellExecTool } from './tools/shell_exec'
+import { shellFileTool } from './tools/shell_file'
 import { shellSessionListTool } from './tools/shell_session_list'
 import { writeStdinTool } from './tools/write_stdin'
 import { bashOutputTool } from './tools/bash_output'
@@ -27,6 +28,7 @@ export const builtinTools: BuiltinToolDefinition[] = [
   findTool,
   grepTool,
   shellExecTool,
+  shellFileTool,
   shellSessionListTool,
   writeStdinTool,
   bashOutputTool,

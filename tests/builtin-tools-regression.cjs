@@ -71,6 +71,7 @@ const expectedBuiltinTools = [
   'read',
   'rm',
   'shell_exec',
+  'shell_file',
   'shell_session_list',
   'webfetch',
   'write',
