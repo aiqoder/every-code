@@ -61,8 +61,13 @@ mac:
     - from: build/agent-browser/darwin-${arch}/agent-browser
       to: agent-browser/agent-browser
   # 只出 arm64：Intel Mac 不再单独打包
+  # dmg 给用户手动下载安装；zip 是 electron-updater 自动更新唯一认的格式，
+  # 缺了 zip 更新器会抛 ERR_UPDATER_ZIP_FILE_NOT_FOUND。
   target:
     - target: dmg
+      arch:
+        - arm64
+    - target: zip
       arch:
         - arm64
 dmg:

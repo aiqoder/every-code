@@ -34,7 +34,9 @@ function sanitizeNotes(notes: string): string {
 const bridgeReady = typeof window !== 'undefined' && Boolean(window.api?.updater)
 const unpackaged = ref(false)
 const pending = ref(false)
-const downloadPending = ref(false)
+const installPending = ref(false)
+/** 用户主动点了「检查更新」，此时下载进度才展示；后台静默下载不展示。 */
+const manualCheckActive = ref(false)
 const status = ref<UpdateStatus>({ state: 'idle' })
 
 let stopStatus: (() => void) | undefined
@@ -60,23 +62,11 @@ const notesHtml = computed(() => {
 })
 
 const notesPreview = computed(() => {
-  if (status.value.state !== 'available' || notesHtml.value) return ''
+  if (status.value.state !== 'available') return ''
   const notes = status.value.releaseNotes.trim()
   if (!notes) return ''
   if (notes.length <= 280) return notes
   return `${notes.slice(0, 280)}…`
-})
-
-const panelOpen = computed(() => {
-  const state = status.value.state
-  if (state === 'not-available' && pending.value) return false
-  return (
-    state === 'available' ||
-    state === 'downloading' ||
-    state === 'downloaded' ||
-    state === 'not-available' ||
-    state === 'error'
-  )
 })
 
 const dismissible = computed(
@@ -94,6 +84,8 @@ const panelTitle = computed(() => {
       return `正在下载 ${percent.value}%`
     case 'downloaded':
       return `v${current.version} 已下载`
+    case 'manual-install':
+      return `v${current.version} 已下载，需要手动安装`
     case 'not-available':
       return unpackaged.value ? '开发模式不检查更新' : '当前已是最新版本'
     case 'error':
@@ -101,6 +93,28 @@ const panelTitle = computed(() => {
     default:
       return ''
   }
+})
+
+const downloadedHint = computed(() => {
+  if (status.value.state !== 'downloaded') return ''
+  return status.value.macUnsigned
+    ? '这个版本没有 Apple 开发者证书。点击「立即安装」后会打开文件夹和安装说明，按步骤手动安装。'
+    : '更新已准备好，点击「立即安装」重启并完成安装。'
+})
+
+const panelOpen = computed(() => {
+  const state = status.value.state
+  // 「静默下载」：下载过程和发现更新都不打扰用户，下载完成才提醒。
+  // 用户手动点「检查更新」时，正在下载的进度才值得展示（pending 已在 finally 置回）。
+  if (state === 'available') return false
+  if (state === 'downloading') return manualCheckActive.value
+  if (state === 'not-available' && pending.value) return false
+  return (
+    state === 'downloaded' ||
+    state === 'manual-install' ||
+    state === 'not-available' ||
+    state === 'error'
+  )
 })
 
 function dismiss(): void {
@@ -113,53 +127,52 @@ async function check(): Promise<void> {
   if (!updater || pending.value || status.value.state === 'downloading') return
   pending.value = true
   status.value = { state: 'checking' }
+  manualCheckActive.value = true
   try {
     const result = await updater.check()
     unpackaged.value = !result.packaged
     if (!result.packaged) {
       status.value = { state: 'not-available', version: result.version }
+      manualCheckActive.value = false
     }
+    // 打包版：有更新会在后台自动下载，进度和结果通过 onStatus 推送。
+    // 没有更新时主进程会推送 not-available，在 onStatus 里复位 manualCheckActive。
   } catch (error) {
     const message = error instanceof Error && error.message ? error.message : '检查更新失败'
     status.value = { state: 'error', message }
+    manualCheckActive.value = false
   } finally {
     pending.value = false
   }
 }
 
-async function download(): Promise<void> {
-  const updater = window.api?.updater
-  if (!updater || downloadPending.value) return
-  downloadPending.value = true
-  try {
-    const started = await updater.download()
-    if (
-      !started &&
-      status.value.state !== 'error' &&
-      status.value.state !== 'downloading' &&
-      status.value.state !== 'downloaded'
-    ) {
-      status.value = { state: 'error', message: '当前环境无法下载更新' }
-    }
-  } catch (error) {
-    if (status.value.state !== 'error') {
-      const message = error instanceof Error && error.message ? error.message : '下载更新失败'
-      status.value = { state: 'error', message }
-    }
-  } finally {
-    downloadPending.value = false
-  }
-}
-
 async function install(): Promise<void> {
   const updater = window.api?.updater
-  if (!updater) return
+  if (!updater || installPending.value) return
+  installPending.value = true
   try {
-    await updater.install()
+    const result = await updater.install()
+    if (result.kind === 'manual') {
+      // 主进程已把 manual-install 状态推过来；这里再补一次，防止事件走丢。
+      status.value = {
+        state: 'manual-install',
+        version: result.info.version,
+        stagedApp: result.info.stagedApp,
+        readme: result.info.readme,
+        reason: result.reason
+      }
+      await updater.revealManual()
+    }
   } catch (error) {
     const message = error instanceof Error && error.message ? error.message : '安装更新失败'
     status.value = { state: 'error', message }
+  } finally {
+    installPending.value = false
   }
+}
+
+async function revealManual(): Promise<void> {
+  await window.api?.updater?.revealManual()
 }
 
 onMounted(() => {
@@ -168,6 +181,16 @@ onMounted(() => {
   if (!updater) return
   stopStatus = updater.onStatus((next) => {
     status.value = next
+    // 只在「用户主动检查」期间展示下载进度；一旦进入终态就复位，
+    // 这样之后的后台静默下载不会突然弹出进度面板。
+    if (
+      next.state === 'not-available' ||
+      next.state === 'downloaded' ||
+      next.state === 'manual-install' ||
+      next.state === 'error'
+    ) {
+      manualCheckActive.value = false
+    }
   })
 })
 
@@ -188,26 +211,43 @@ onUnmounted(() => {
           <UiButton v-if="dismissible" size="tiny" quaternary @click="dismiss">关闭</UiButton>
         </div>
         <!-- 发布说明来自 GitHub，已用 DOMPurify 去掉脚本和未知标签 -->
-        <!-- eslint-disable-next-line vue/no-v-html -->
-        <div v-if="status.state === 'available' && notesHtml" class="notes notes-html" v-html="notesHtml" />
+        <!-- eslint-disable vue/no-v-html -->
+        <div
+          v-if="status.state === 'available' && notesHtml"
+          class="notes notes-html"
+          v-html="notesHtml"
+        />
+        <!-- eslint-enable vue/no-v-html -->
         <p v-else-if="status.state === 'available'" class="notes">
-          {{ notesPreview || '暂无发布说明' }}
+          {{ notesPreview || '正在后台下载更新…' }}
         </p>
         <UiProgress v-if="status.state === 'downloading'" class="progress" :percentage="percent" />
-        <p v-if="status.state === 'downloaded'" class="hint">重启应用后完成安装</p>
+        <p v-if="status.state === 'downloaded'" class="hint">{{ downloadedHint }}</p>
+        <p v-if="status.state === 'manual-install'" class="notes">
+          {{ status.reason }}
+        </p>
+        <p v-if="status.state === 'manual-install'" class="hint">
+          新版本应用已解包到你的 Every Buddy
+          数据目录。点击下方按钮，在访达里把新应用拖进「应用程序」，再按说明执行一次放行命令。
+        </p>
         <p v-if="status.state === 'error'" class="error">{{ errorText }}</p>
-        <div v-if="status.state === 'available' || status.state === 'downloaded'" class="actions">
+        <div
+          v-if="status.state === 'downloaded' || status.state === 'manual-install'"
+          class="actions"
+        >
           <UiButton
-            v-if="status.state === 'available'"
+            v-if="status.state === 'downloaded'"
             size="small"
             type="primary"
-            :loading="downloadPending"
-            :disabled="downloadPending"
-            @click="download"
+            :loading="installPending"
+            :disabled="installPending"
+            @click="install"
           >
-            下载更新
+            立即安装
           </UiButton>
-          <UiButton v-else size="small" type="primary" @click="install">立即重启安装</UiButton>
+          <UiButton v-else size="small" type="primary" @click="revealManual"
+            >打开安装文件夹</UiButton
+          >
         </div>
       </div>
     </div>

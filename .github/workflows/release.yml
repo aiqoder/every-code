@@ -99,6 +99,7 @@ jobs:
           path: |
             dist/*.exe
             dist/*.dmg
+            dist/*.zip
             dist/*.deb
             dist/*.blockmap
             dist/latest*.yml
@@ -125,6 +126,7 @@ jobs:
           files: |
             artifacts/*.exe
             artifacts/*.dmg
+            artifacts/*.zip
             artifacts/*.deb
             artifacts/*.blockmap
             artifacts/latest*.yml

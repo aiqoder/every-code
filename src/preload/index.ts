@@ -10,7 +10,7 @@ import type {
   LocalLibrary
 } from '../shared/local'
 import type { LoopExecutionStatus, WorkspaceEntry, WorkspaceProject } from '../shared/loop'
-import type { UpdateCheckResult, UpdateStatus } from '../shared/updater'
+import type { UpdateCheckResult, UpdateInstallResult, UpdateStatus } from '../shared/updater'
 import type { LegacyScheduleRead } from '../shared/schedule'
 import {
   DetailWindowChannel,
@@ -503,7 +503,8 @@ const api = {
     version: (): Promise<string> => ipcRenderer.invoke('updater:version'),
     check: (): Promise<UpdateCheckResult> => ipcRenderer.invoke('updater:check'),
     download: (): Promise<boolean> => ipcRenderer.invoke('updater:download'),
-    install: (): Promise<void> => ipcRenderer.invoke('updater:install'),
+    install: (): Promise<UpdateInstallResult> => ipcRenderer.invoke('updater:install'),
+    revealManual: (): Promise<boolean> => ipcRenderer.invoke('updater:reveal-manual'),
     onStatus: (cb: (status: UpdateStatus) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, status: UpdateStatus): void => {
         cb(status)

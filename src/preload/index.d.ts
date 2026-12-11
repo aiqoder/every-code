@@ -9,7 +9,7 @@ import type {
   LocalLibrary
 } from '../shared/local'
 import type { LoopExecutionStatus, WorkspaceEntry, WorkspaceProject } from '../shared/loop'
-import type { UpdateCheckResult, UpdateStatus } from '../shared/updater'
+import type { UpdateCheckResult, UpdateInstallResult, UpdateStatus } from '../shared/updater'
 import type { LegacyScheduleRead } from '../shared/schedule'
 import type { DetailWindowClosedEvent, DetailWindowOpenRequest } from '../shared/detailWindow'
 import type { ProcessTree, ProcessKillRequest } from '../shared/processManager'
@@ -279,7 +279,8 @@ export interface DesktopApi {
     version: () => Promise<string>
     check: () => Promise<UpdateCheckResult>
     download: () => Promise<boolean>
-    install: () => Promise<void>
+    install: () => Promise<UpdateInstallResult>
+    revealManual: () => Promise<boolean>
     onStatus: (cb: (status: UpdateStatus) => void) => () => void
   }
 }

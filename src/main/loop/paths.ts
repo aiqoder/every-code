@@ -92,3 +92,13 @@ export function mcpDir(): string {
 export function legacyCapabilitiesDir(): string {
   return join(dataRoot(), 'capabilities')
 }
+
+/**
+ * 自动更新下载与暂存目录：<数据根>/updates。
+ * 不放系统缓存目录，是因为这里同时承载「安装包」和「已解包待替换的 .app」，
+ * 用户卸载/清理系统缓存时不该把正在等待安装的更新一起清掉；
+ * 下载完、用户尚未确认的那份也在这里，应用下次启动时可以直接续上。
+ */
+export function updatesDir(): string {
+  return join(dataRoot(), 'updates')
+}
