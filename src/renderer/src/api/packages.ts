@@ -100,10 +100,13 @@ async function registerPackage(result: AgentPackageInstallResult): Promise<Packa
   }
 
   const visible = await listVisibleAgents()
-  // 优先本机安装的那一份；没有就复用同 agentId 的共享条目，避免商店安装出两个同名智能体。
-  const existing =
-    visible.find((agent) => agent.agentId === result.id && (agent.clientId ?? '') === clientId) ??
-    visible.find((agent) => agent.agentId === result.id)
+  // 只认本机 clientId 名下的那一份；不碰共享条目（clientId=''）。
+  // 共享条目是控制台建的、对所有设备可见，若在这里被「认领」成某台机器的绑定，
+  // 别的电脑就会看到指向这台机器绝对路径的技能，表现为「智能体列表里混进别台电脑的配置」。
+  // 本机没有就新建一条本机专属的（服务端唯一键是 user+client+agentId，与共享条目不冲突）。
+  const existing = visible.find(
+    (agent) => agent.agentId === result.id && (agent.clientId ?? '') === clientId
+  )
   if (existing) {
     // 重装/升级：保留用户后来改过的名称、头像和提示词之外的绑定，只覆盖包内带来的部分。
     const agent = await updateAgent(existing.id, input)

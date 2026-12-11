@@ -239,7 +239,6 @@ function subReplyText(item: ToolTimelineItem): string {
   }
 }
 
-
 /**
  * 生成期间只保留最新一个正在执行的工具行，避免刷屏；
  * 一轮对话结束后，同一轮的工具合并成一条「已使用工具 x 次」放在该轮最顶部，
@@ -247,9 +246,13 @@ function subReplyText(item: ToolTimelineItem): string {
  */
 const rows = computed<TimelineRow[]>(() => {
   const items = props.items
+  // 还没进历史的插话气泡不算一轮：它只是本轮末尾的一条「已送达」消息，
+  // 按用户消息切段的话，当前这一轮会被它切成两段、工具立刻折叠成胶囊，看起来像跑完了。
+  const isTurnStart = (item: TimelineItem | undefined): boolean =>
+    item?.kind === 'user' && !item.steerPending
   let lastUser = -1
   for (let cursor = items.length - 1; cursor >= 0; cursor -= 1) {
-    if (items[cursor]?.kind === 'user') {
+    if (isTurnStart(items[cursor])) {
       lastUser = cursor
       break
     }
@@ -259,7 +262,7 @@ const rows = computed<TimelineRow[]>(() => {
   const segments: Array<[number, number]> = []
   let start = 0
   for (let cursor = 1; cursor <= items.length; cursor += 1) {
-    if (cursor === items.length || items[cursor]?.kind === 'user') {
+    if (cursor === items.length || isTurnStart(items[cursor])) {
       segments.push([start, cursor])
       start = cursor
     }
@@ -346,6 +349,8 @@ function assistantStreaming(index: number): boolean {
   for (let cursor = index + 1; cursor < props.items.length; cursor += 1) {
     const later = props.items[cursor]
     if (!later) continue
+    // 末尾的插话浮层气泡不影响正文「正在流式输出」的判断。
+    if (later.kind === 'user' && later.steerPending) continue
     if (later.kind === 'assistant' || later.kind === 'tool' || later.kind === 'user') return false
   }
   return true
@@ -526,12 +531,25 @@ function loadEarlier(): void {
               </div>
             </form>
             <div v-else class="group flex max-w-full flex-col items-end">
+              <!-- 区块: 插话状态标 · .steer-chip -->
               <span
                 v-if="row.item.steer"
-                class="mb-1 rounded-full border border-[var(--ec-field-border)] bg-[var(--ec-canvas-inset)] px-2 py-0.5 text-[11px] text-[var(--ec-fg-muted)]"
-                title="已注入当前这一轮，模型会在下一步收到"
+                class="steer-chip"
+                :class="
+                  row.item.steerPending && !row.item.steerInjected ? 'is-pending' : 'is-injected'
+                "
+                :title="
+                  row.item.steerPending && !row.item.steerInjected
+                    ? '已经送达，模型会在下一步开始时收到这条插话'
+                    : '已经注入当前这一轮'
+                "
               >
-                插话
+                <i class="steer-chip__dot"></i>
+                {{
+                  row.item.steerPending && !row.item.steerInjected
+                    ? '插话 · 已送达，模型下一步收到'
+                    : '插话 · 已注入本轮'
+                }}
               </span>
               <div
                 v-if="row.item.attachments?.length"
@@ -701,3 +719,51 @@ function loadEarlier(): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* 区块锚点：插话状态标。删掉上面那段模板时，这条规则一起删。 */
+.steer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--ec-field-border);
+  border-radius: 9999px;
+  background: var(--ec-canvas-inset);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--ec-fg-muted);
+}
+
+.steer-chip__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: currentColor;
+  opacity: 0.55;
+}
+
+/* 已送达、还没到步边界：强调色 + 呼吸点，让人看得出它还在等模型接手。 */
+.steer-chip.is-pending {
+  border-color: color-mix(in srgb, var(--ec-accent) 40%, transparent);
+  background: color-mix(in srgb, var(--ec-accent) 10%, var(--ec-canvas-inset));
+  color: var(--ec-accent);
+}
+
+.steer-chip.is-pending .steer-chip__dot {
+  opacity: 1;
+  animation: steer-chip-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes steer-chip-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.25;
+  }
+}
+</style>

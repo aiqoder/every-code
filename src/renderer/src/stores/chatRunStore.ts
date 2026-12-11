@@ -69,8 +69,28 @@ const EMPTY_STEERS: SteerOverlay[] = []
 /** 一条已投递的插话。服务端在步边界注入，注入后历史里才会出现这条用户消息。 */
 export interface SteerOverlay {
   id: number
+  /** 气泡里显示的原文 */
   text: string
+  /** 投递用的完整内容；没赶上本轮时原样放回队列 */
+  content: string
+  /** 会话标题候选，放回队列时沿用 */
+  title: string
+  /** 入队时所在目录 */
+  workspace: string
+  agentId?: string
+  modelId?: number
+  attachments?: ChatAttachmentInput[]
+  /**
+   * 投递那一刻时间轴里最后一条用户消息的原文。
+   * 落库后的插话一定排在它后面，靠它把「这条插话」和更早的同文消息区分开。
+   */
+  afterText: string
+  /** 服务端已确认在步边界注入本轮（收到 run_steer 事件） */
+  injected: boolean
 }
+
+/** 投递插话时要带上原队列条目的全部字段：没赶上本轮时可以原样放回队列。 */
+export type SteerInput = Omit<SteerOverlay, 'id' | 'afterText' | 'injected'>
 
 /**
  * 聊天运行中心：运行不再挂在 ChatView 或单次请求上。
@@ -94,6 +114,13 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   const queues = ref<Record<number, QueuedChat[]>>({})
   /** 运行中已投递给服务端的插话；injected 表示已在步边界生效。 */
   const steers = ref<Record<number, SteerOverlay[]>>({})
+  /**
+   * 已经落库的插话消息 id（`m-<数字>`）。
+   *
+   * SDK 刷回来的历史不带 `steer` 标记（只有走 REST 灌进来的才有），靠这份 id 把
+   * 「这条是插话」的标签补回去，否则一轮结束后气泡上的标记会莫名其妙消失。
+   */
+  const landedSteerIds = ref<Record<number, string[]>>({})
   let steerSeq = 0
   /**
    * 已经点了停止、但服务端还没回 idle 的会话。
@@ -485,12 +512,17 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     return id ? (queues.value[id] ?? EMPTY_QUEUE) : EMPTY_QUEUE
   }
 
-  /** 当前一轮还没结束：把消息排到队尾，等结束自动发出。 */
-  function enqueue(conversationId: number, input: Omit<QueuedChat, 'id'>): QueuedChat {
+  /** 当前一轮还没结束：把消息排到队尾，等结束自动发出。front=true 插到队首。 */
+  function enqueue(
+    conversationId: number,
+    input: Omit<QueuedChat, 'id'>,
+    front = false
+  ): QueuedChat {
     const item: QueuedChat = { ...input, id: queueSeq++ }
+    const list = queueOf(conversationId)
     queues.value = {
       ...queues.value,
-      [conversationId]: [...queueOf(conversationId), item]
+      [conversationId]: front ? [item, ...list] : [...list, item]
     }
     return item
   }
@@ -516,9 +548,160 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     return id ? (steers.value[id] ?? EMPTY_STEERS) : EMPTY_STEERS
   }
 
-  function pushSteer(id: number, text: string): void {
+  /** 时间轴里最后一条用户消息的原文：插话落库后一定排在它后面。 */
+  function lastUserText(id: number): string {
+    const items = itemsOf(id)
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const item = items[i]
+      if (item?.kind === 'user') return item.text.trim()
+    }
+    return ''
+  }
+
+  function pushSteer(id: number, input: SteerInput): void {
     steerSeq += 1
-    steers.value = { ...steers.value, [id]: [...steersOf(id), { id: steerSeq, text }] }
+    const steer: SteerOverlay = {
+      ...input,
+      id: steerSeq,
+      afterText: lastUserText(id),
+      injected: false
+    }
+    steers.value = { ...steers.value, [id]: [...steersOf(id), steer] }
+  }
+
+  /** 服务端在步边界注入了这条插话（run_steer 事件）：气泡从「已送达」变成「已注入」。 */
+  function markSteerInjected(id: number, text: string): void {
+    const wanted = text.trim()
+    const list = steersOf(id)
+    const hit = list.find((item) => !item.injected && item.content.trim() === wanted)
+    if (!hit) return
+    steers.value = {
+      ...steers.value,
+      [id]: list.map((item) => (item === hit ? { ...item, injected: true } : item))
+    }
+  }
+
+  /**
+   * 这条插话是不是已经进了历史；进了就返回那条消息的 id。
+   *
+   * 落库后的插话是一条普通用户消息（id 形如 `m-<数字>`），而且一定排在投递那一刻
+   * 最后一条用户消息之后；找不到那个锚点时只认服务端标过 `steer` 的消息，
+   * 免得和更早的同文消息撞车、把没落库的插话误判成已经落库。
+   */
+  function steerLandedId(steer: SteerOverlay, items: TimelineItem[]): string | null {
+    // 落库的是投递用的完整内容（气泡里显示的可能是另一份原文），按内容对。
+    const text = steer.content.trim()
+    let from = 0
+    let anchored = false
+    if (steer.afterText) {
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        const item = items[i]
+        if (item?.kind === 'user' && item.text.trim() === steer.afterText) {
+          from = i + 1
+          anchored = true
+          break
+        }
+      }
+    }
+    for (let i = from; i < items.length; i += 1) {
+      const item = items[i]
+      if (item?.kind !== 'user' || item.text.trim() !== text) continue
+      if (anchored || item.steer) return item.id
+    }
+    return null
+  }
+
+  /** 记下这条插话已经落库：之后 SDK 再刷历史，标签也补得回来。 */
+  function noteLanded(id: number, itemId: string): void {
+    const list = landedSteerIds.value[id] ?? []
+    if (list.includes(itemId)) return
+    landedSteerIds.value = { ...landedSteerIds.value, [id]: [...list, itemId] }
+  }
+
+  /** 该会话里已经落库的插话消息 id：页面据此给历史消息补「插话」标签。 */
+  function landedSteerIdsOf(id: number | null | undefined): string[] {
+    return id ? (landedSteerIds.value[id] ?? []) : []
+  }
+
+  /** 还没进历史的插话：页面按这个画浮层气泡，历史接管后自动撤掉。 */
+  function pendingSteersOf(id: number | null | undefined): SteerOverlay[] {
+    if (!id) return EMPTY_STEERS
+    const list = steersOf(id)
+    if (!list.length) return EMPTY_STEERS
+    const items = itemsOf(id)
+    return list.filter((steer) => steerLandedId(steer, items) === null)
+  }
+
+  /**
+   * 本轮结束：已经进历史的插话交回历史；没赶上的放回队首并说明一句。
+   *
+   * 点「立即发送」时这条消息已经从队列里撤掉了，本轮结束浮层又会被清掉——
+   * 没赶上步边界的话它就凭空消失了。这里把它放回队列，用户看得见、也能改。
+   *
+   * 判断要等历史落定：这一轮刚结束时服务端可能还没把注入的插话写进来，
+   * 抢在刷新之前下结论会把「已经注入」的插话再发一遍。
+   */
+  function settleSteers(id: number, autoSend: boolean): void {
+    const list = steersOf(id)
+    if (!list.length) return
+    const items = itemsOf(id)
+    const missed: SteerOverlay[] = []
+    for (const steer of list) {
+      const landedId = steerLandedId(steer, items)
+      if (landedId) noteLanded(id, landedId)
+      else missed.push(steer)
+    }
+    clearSteers(id)
+    if (!missed.length) return
+    void requeueMissedSteers(id, missed, autoSend)
+  }
+
+  /** 没赶上本轮时等多久再判定：已确认注入的多等一会儿，等服务端把它写进历史。 */
+  const STEER_SETTLE_DELAYS = [1200, 3000]
+  const STEER_SETTLE_DELAYS_INJECTED = [1200, 3000, 6000, 10000, 15000]
+
+  async function requeueMissedSteers(
+    id: number,
+    missed: SteerOverlay[],
+    autoSend: boolean
+  ): Promise<void> {
+    const delays = missed.some((steer) => steer.injected)
+      ? STEER_SETTLE_DELAYS_INJECTED
+      : STEER_SETTLE_DELAYS
+    let waiting = missed
+    for (const delay of delays) {
+      await new Promise((resolve) => setTimeout(resolve, delay))
+      // 会话已删除 / 换账号：时间轴不在了，别再往回塞。
+      if (!timelines.value[id]) return
+      const items = itemsOf(id)
+      waiting = waiting.filter((steer) => {
+        const landedId = steerLandedId(steer, items)
+        if (landedId) noteLanded(id, landedId)
+        return !landedId
+      })
+      if (!waiting.length) return
+    }
+    for (const steer of waiting) {
+      enqueue(
+        id,
+        {
+          content: steer.content,
+          title: steer.title,
+          workspace: steer.workspace,
+          agentId: steer.agentId,
+          modelId: steer.modelId,
+          attachments: steer.attachments
+        },
+        true
+      )
+    }
+    const what = waiting.length > 1 ? `有 ${waiting.length} 条插话` : '这条插话'
+    pushNote(
+      id,
+      autoSend ? `${what}没赶上这一轮，已排到队首接着发` : `${what}没赶上这一轮，已放回待发送队列`
+    )
+    // 正常跑完的那一轮已经结算过队列：补进来的插话得自己再发一次。
+    if (autoSend && !controllers.has(id) && !isKnownRunning(id)) drainQueue(id)
   }
 
   /** 本轮结束后历史已包含这些插话，清掉本机浮层。 */
@@ -650,15 +833,16 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   /** 远端运行结束：按最后一条 note 判断是正常完成、停止还是出错。 */
   function finishRemote(id: number, snapshot: ChatHubSnapshot): void {
     releaseRemote(id)
-    // 本轮已结束：插话浮层清掉，由真实历史接管。
-    clearSteers(id)
     settledAt.set(id, Date.now())
     const last = snapshot.items[snapshot.items.length - 1]
     if (last?.kind === 'note') {
+      // 本轮已结束：进历史的插话交回历史，没赶上的放回队列。
+      settleSteers(id, false)
       const error = last.text || (last.tone === 'error' ? '执行失败' : '已停止')
       runStore.finish(id, 'failed', error)
       return
     }
+    settleSteers(id, true)
     runStore.finish(id, 'done', '')
     // 远端正常跑完也接着发本机排队的消息；停止/失败时保留队列。
     drainQueue(id)
@@ -668,9 +852,9 @@ export const useChatRunStore = defineStore('chatRuns', () => {
 
   /** 停止走服务端：本机和其他终端的订阅都会收到 run_stopped。 */
   function stop(id: number): void {
-    // 点停止是要把这一串都停下：队列和未注入的插话一起清掉，避免停完又冒出新的一轮。
+    // 点停止是要把这一串都停下：队列先清掉，避免停完又冒出新的一轮。
+    // 已投递的插话不在这里丢：本轮收尾时没进历史的会放回队列，用户看得见也能改。
     clearQueue(id)
-    clearSteers(id)
     const controller = controllers.get(id)
     if (controller) {
       // 本机发起：abort 会走 start 里挂的 onAbort，由会话请求服务端停止。
@@ -716,6 +900,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     timelines.value = {}
     queues.value = {}
     steers.value = {}
+    landedSteerIds.value = {}
     watched = null
   }
 
@@ -727,6 +912,9 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     stop(id)
     clearQueue(id)
     clearSteers(id)
+    const nextLanded = { ...landedSteerIds.value }
+    delete nextLanded[id]
+    landedSteerIds.value = nextLanded
     snapshots.delete(id)
     settledAt.delete(id)
     stoppedPrompts.delete(id)
@@ -807,7 +995,11 @@ export const useChatRunStore = defineStore('chatRuns', () => {
         // 用户气泡展示提示词；提交答案时没有气泡，直接发 toolResults。
         displayText: input.prompt,
         workspace: input.workspace,
-        onEvent: input.onEvent
+        onEvent: (event) => {
+          // 插话在步边界生效：浮层气泡据此从「已送达」变成「已注入」。
+          if (event.type === 'run_steer' && event.text) markSteerInjected(id, event.text)
+          input.onEvent?.(event)
+        }
       })
       type Settled =
         | { kind: 'run'; result: ChatRunOutcome; error: null }
@@ -889,8 +1081,8 @@ export const useChatRunStore = defineStore('chatRuns', () => {
       releases.delete(id)
       release?.()
       runStore.finish(id, outcome.ok ? 'done' : 'failed', outcome.error)
-      // 本轮结束：插话要么已随历史落库，要么没赶上步边界；浮层一律清掉。
-      clearSteers(id)
+      // 本轮结束：插话要么已随历史落库（交回历史），要么没赶上步边界（放回队首）。
+      settleSteers(id, outcome.ok)
       // 这一轮刚落库：接下来刷回来的历史可能还落后一版，先开一小段保护窗。
       settledAt.set(id, Date.now())
       // 正常跑完就接着发排队的那几条；停止/失败时保留队列，等用户处理。
@@ -980,6 +1172,8 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     queueOf,
     isStopping,
     steersOf,
+    pendingSteersOf,
+    landedSteerIdsOf,
     pushSteer,
     clearSteers,
     enqueue,

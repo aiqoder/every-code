@@ -18,12 +18,16 @@ import {
   removeAgentAndPackage,
   type PackageInstallOutcome
 } from '@/api/packages'
-import { listServerAgents, type AgentItem } from '@/api/catalog'
+import { listRunnableAgents, type AgentItem } from '@/api/catalog'
 import { ensureClientId } from '@/lib/clientId'
 import { resolveAvatarUrl } from '@/lib/avatar'
 
 /**
- * 智能体列表：数据全在服务端，当前账号下的智能体都可编辑/删除；
+ * 智能体列表：只列本机能用的那些。
+ *
+ * 服务端按账号返回全部设备的智能体（共享桶 + 各 clientId），直接平铺会把别台电脑
+ * 装出来的条目也列进来——它们的技能目录在本机不存在，选中只会报错。
+ * 所以这里按「技能目录在本机是否存在」过滤（listRunnableAgents）。
  * clientId 为空只表示它在控制台创建、对本账号各客户端共享，不影响归属。
  */
 
@@ -58,7 +62,7 @@ async function load(): Promise<void> {
   loading.value = true
   errorText.value = ''
   try {
-    agents.value = await listServerAgents()
+    agents.value = await listRunnableAgents()
   } catch (err) {
     errorText.value = err instanceof Error ? err.message : '读取服务端智能体失败'
   } finally {

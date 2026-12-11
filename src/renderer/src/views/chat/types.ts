@@ -51,6 +51,13 @@ export type TimelineItem =
       attachments?: TimelineAttachment[]
       /** 本轮运行中插话注入的用户消息 */
       steer?: boolean
+      /**
+       * 插话还没进历史：本机浮层气泡。
+       * 服务端在步边界注入、本轮落库后历史里才会出现这条消息，届时浮层自动撤掉。
+       */
+      steerPending?: boolean
+      /** 浮层气泡：服务端已经确认注入本轮（run_steer 事件到了） */
+      steerInjected?: boolean
     }
   | { kind: 'assistant'; id: string; text: string; reasoning: string }
   | {

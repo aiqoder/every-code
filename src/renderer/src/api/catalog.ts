@@ -1,6 +1,7 @@
 import type { AgentView } from 'chengzi-agent-sdk'
 import { listAllLlmModels } from '@/api/llm'
 import { listVisibleAgents } from '@/api/agents'
+import { agentRunnableHere, agentSkillFolders } from '@/lib/agentUsability'
 import { ensureClientId } from '@/lib/clientId'
 import { isProviderEnabled } from '@/lib/providerEnabled'
 import { DEFAULT_AGENT_LABEL, isLegacyBuiltinKey } from '@shared/builtinAgent'
@@ -24,6 +25,8 @@ export function defaultAgentId(agents: AgentItem[]): string {
 export interface AgentSkillItem {
   name: string
   description: string
+  /** websocket 技能在客户端本地执行，folder 指向具体某台机器的目录。 */
+  protocol?: string
   folder: string
 }
 
@@ -64,26 +67,48 @@ function toAgentItem(agent: AgentView): AgentItem {
     skills: (Array.isArray(agent.skills) ? agent.skills : []).map((skill) => ({
       name: skill.name || '',
       description: skill.description || '',
+      protocol: typeof skill.protocol === 'string' ? skill.protocol : '',
       folder: typeof skill.folder === 'string' ? skill.folder : ''
     }))
   }
 }
 
-/**
- * 定时任务可选的智能体 = 本机 clientId 的智能体。
- * 共享智能体可能引用别的客户端的技能目录，本机不一定能读。
- * 聊天页不限制：它直接选服务端下发的全部智能体（listServerAgents）。
- */
-export async function listAgents(): Promise<AgentItem[]> {
-  const clientId = ensureClientId()
-  const list = await listVisibleAgents()
-  return list.filter((agent) => (agent.clientId ?? '') === clientId).map(toAgentItem)
-}
-
-/** 服务端下发的全部可见智能体（自有 + 共享），聊天选择器和设置页用。 */
+/** 服务端下发的全部可见智能体（自有 + 共享）。不过滤，控制台/排障用。 */
 export async function listServerAgents(): Promise<AgentItem[]> {
   const list = await listVisibleAgents()
   return list.map(toAgentItem)
+}
+
+/**
+ * 本机能用的智能体。列表页、聊天选择器、@ 召唤都走这里。
+ *
+ * 服务端按账号返回全部设备的智能体，直接平铺会把别台电脑装出来的条目也列进来：
+ * - 别的 clientId 名下的条目：本机拿不到它们的技能目录，不该出现；
+ * - 共享桶（clientId='')里被历史数据写入了某台机器绝对路径的条目：同上。
+ *
+ * 规则：本机 clientId 名下的条目一律保留（用户自己的，哪怕技能目录被删也还要能管理），
+ * 其余条目只有在技能目录本机都存在时才保留。目录检查走主进程一次 IPC，
+ * 非桌面环境（无 bridge）时退化为不过滤。
+ */
+export async function listRunnableAgents(): Promise<AgentItem[]> {
+  const items = await listServerAgents()
+  const clientId = ensureClientId()
+  const candidates = items.filter((item) => !(clientId && item.clientId === clientId))
+  const folders = new Set(candidates.flatMap((item) => agentSkillFolders(item)))
+  if (!folders.size) return items
+  const bridge = window.api?.loop
+  if (!bridge?.isDirectory) return items
+  const exists = new Set<string>()
+  await Promise.all(
+    [...folders].map(async (folder) => {
+      const ok = await bridge.isDirectory(folder).catch(() => false)
+      if (ok) exists.add(folder)
+    })
+  )
+  return items.filter((item) => {
+    if (clientId && item.clientId === clientId) return true
+    return agentRunnableHere(item, (folder) => exists.has(folder))
+  })
 }
 
 /**

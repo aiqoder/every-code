@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import XIcon from '@/components/icons/XIcon.vue'
 import PanelRightIcon from '@/components/icons/PanelRightIcon.vue'
 import { useRoute, useRouter } from 'vue-router'
-import { listModels, listServerAgents, type AgentItem, type ModelItem } from '@/api/catalog'
+import { listModels, listRunnableAgents, type AgentItem, type ModelItem } from '@/api/catalog'
 import { answerQuestion, steerRun } from '@/api/chat'
 import type { SkillOption } from './skillSlash'
 import type { TerminalSessionInfo } from '@shared/terminal'
@@ -22,7 +22,7 @@ import type { ChatAttachmentInput } from '@/api/chat'
 
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { useChatRunStore } from '@/stores/chatRunStore'
+import { useChatRunStore, type QueuedChat } from '@/stores/chatRunStore'
 import { routeWorkspaceId, setWorkspaceDirectories } from '@/api/workspaces'
 import { feedbackState, useDialog, useMessage } from '@/components/ui/feedback'
 import WorkspaceDialog from '@/components/WorkspaceDialog.vue'
@@ -190,7 +190,7 @@ async function reloadAgents(): Promise<void> {
   agentsLoading.value = true
   agentsError.value = ''
   try {
-    agents.value = await listServerAgents()
+    agents.value = await listRunnableAgents()
     // 选中的智能体可能已不可见：清掉选择，回到跟随服务端默认。
     if (!effectiveAgentId()) agentId.value = ''
     loadAgentSkills(currentAgentDbId.value, true)
@@ -273,26 +273,31 @@ const rawTimeline = computed(() => (activeId.value ? chatRuns.itemsOf(activeId.v
  * 渲染用时间轴 = 真实时间轴 + 尚未进历史的插话气泡。
  *
  * 运行中插话的 user 消息要等服务端在步边界注入、本轮落库后才出现在历史里。
- * 在它前面先以气泡形式显示出来，用户才有「发出去了」的反馈；本轮结束浮层清掉，
- * 由真实历史接管，二者不会同时出现。
+ * 在它前面先以气泡形式显示出来，用户才有「发出去了」的反馈；历史里出现这条消息后
+ * 浮层自动撤掉，二者不会同时出现（去重在运行中心里按投递时的锚点做）。
  */
 const timeline = computed<TimelineItem[]>(() => {
   if (!activeId.value) return rawTimeline.value
-  // 历史里已经带上这条插话（注入后中途刷新），浮层就不再重复画。
-  const landed = new Set(
-    rawTimeline.value.flatMap((item) =>
-      item.kind === 'user' && item.steer ? [item.text.trim()] : []
-    )
-  )
-  const pending = chatRuns.steersOf(activeId.value).filter((item) => !landed.has(item.text.trim()))
-  if (!pending.length) return rawTimeline.value
+  // SDK 刷回来的历史不带插话标记：已经落库的插话按 id 补回「插话」标签。
+  const landedIds = chatRuns.landedSteerIdsOf(activeId.value)
+  const base = landedIds.length
+    ? rawTimeline.value.map((item) =>
+        item.kind === 'user' && !item.steer && landedIds.includes(item.id)
+          ? { ...item, steer: true }
+          : item
+      )
+    : rawTimeline.value
+  const pending = chatRuns.pendingSteersOf(activeId.value)
+  if (!pending.length) return base
   const extra: TimelineItem[] = pending.map((item) => ({
     kind: 'user',
     id: `steer-${item.id}`,
     text: item.text,
-    steer: true
+    steer: true,
+    steerPending: true,
+    steerInjected: item.injected
   }))
-  return [...rawTimeline.value, ...extra]
+  return [...base, ...extra]
 })
 /**
  * 只有「当前这个会话正在跑」才置灰输入框。
@@ -514,22 +519,39 @@ function removeQueued(itemId: number): void {
 }
 
 /** 点排队消息：撤出队列，收回输入框继续编辑。 */
-function pullQueued(item: { id: number; content: string }): void {
+function pullQueued(item: QueuedChat): void {
   composerSeed.value = item.content
   composerSeedKey.value += 1
   removeQueued(item.id)
 }
 
-/** 待发送条目「立即发送」：不打断本轮，直接注入当前运行。 */
-async function steerQueued(item: { id: number; content: string }): Promise<void> {
+/**
+ * 待发送条目「立即发送」：不打断本轮，直接注入当前运行。
+ *
+ * 插话接口只收正文，附件带不过去：带附件的条目留在队列里并说明原因，
+ * 免得用户以为发出去了、附件却悄悄丢了。
+ */
+async function steerQueued(item: QueuedChat): Promise<void> {
   const conversationId = activeId.value
   if (!conversationId) return
   const queued = chatRuns.queueOf(conversationId).find((entry) => entry.id === item.id)
   if (!queued) return
+  if (queued.attachments?.length) {
+    message.warning('带附件的消息不能插话，已保留在队列里，等本轮结束自动发出')
+    return
+  }
   try {
     await steerRun(conversationId, queued.content)
     removeQueued(item.id)
-    chatRuns.pushSteer(conversationId, queued.content)
+    // 带上原队列条目的全部字段：没赶上步边界时运行中心会把它原样放回队列。
+    chatRuns.pushSteer(conversationId, {
+      text: queued.content,
+      content: queued.content,
+      title: queued.title,
+      workspace: queued.workspace,
+      agentId: queued.agentId,
+      modelId: queued.modelId
+    })
     stickToBottom(true)
   } catch (err) {
     // 失败就留在队列里，下一轮照常发出，不需要用户再操作。
@@ -1196,7 +1218,7 @@ async function boot(generation: number): Promise<void> {
   agentsLoading.value = true
   agentsError.value = ''
   const [agentList, modelList, conversationList] = await Promise.all([
-    listServerAgents().catch((err: Error) => {
+    listRunnableAgents().catch((err: Error) => {
       agentsError.value = err.message || '智能体列表加载失败'
       return [] as AgentItem[]
     }),
@@ -2022,7 +2044,15 @@ async function steerMessage(
   try {
     if (attachments.length) throw new Error('插话暂不支持附件')
     await steerRun(conversationId, content)
-    chatRuns.pushSteer(conversationId, text)
+    // 带上完整字段：没赶上步边界时运行中心会把它原样放回队列，而不是凭空消失。
+    chatRuns.pushSteer(conversationId, {
+      text,
+      content,
+      title: text.slice(0, 24),
+      workspace: workspace.value,
+      agentId: effectiveAgentId(),
+      modelId: modelId.value ?? undefined
+    })
     stickToBottom(true)
   } catch (err) {
     // 本轮刚好结束、服务端拒绝：回落成排队，用户不必重发。
@@ -2459,13 +2489,13 @@ function numberOrNull(value: string | null): number | null {
           @close="closeSendError"
           @feedback="feedbackSendError"
         />
-        <!-- 排队中的消息：当前这一轮没结束时先排着，跑完自动发 -->
-        <div v-if="queuedMessages.length" class="px-4 pt-2">
-          <div class="mx-auto flex max-w-3xl flex-col gap-1">
+        <!-- 区块: 排队中的消息 · .queued-panel -->
+        <div v-if="queuedMessages.length" class="queued-panel px-4 pt-2">
+          <div class="queued-panel__list mx-auto flex max-w-3xl flex-col gap-1">
             <div
               v-for="item in queuedMessages"
               :key="item.id"
-              class="flex items-center gap-2 rounded-lg border border-[var(--ec-field-border)] bg-[var(--ec-canvas-inset)] px-2.5 py-1.5 text-xs"
+              class="queued-panel__row flex items-center gap-2 rounded-lg border border-[var(--ec-field-border)] bg-[var(--ec-canvas-inset)] px-2.5 py-1.5 text-xs"
             >
               <span class="shrink-0 text-[var(--ec-fg-muted)]">待发送</span>
               <button
@@ -2478,8 +2508,8 @@ function numberOrNull(value: string | null): number | null {
               </button>
               <button
                 type="button"
-                class="shrink-0 rounded px-1.5 py-0.5 text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-accent)]"
-                title="立即发送：注入当前这一轮，不打断已产出的内容"
+                class="queued-panel__send shrink-0 rounded px-1.5 py-0.5 text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-accent)]"
+                title="立即发送：注入当前这一轮，不打断已产出的内容（带附件的消息不能插话）"
                 @click="steerQueued(item)"
               >
                 立即发送
@@ -2599,3 +2629,9 @@ function numberOrNull(value: string | null): number | null {
     />
   </div>
 </template>
+
+<style scoped>
+/* 区块锚点：排队中的消息。删掉上面那段模板时，这条规则一起删。 */
+.queued-panel {
+}
+</style>

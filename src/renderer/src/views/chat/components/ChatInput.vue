@@ -233,9 +233,11 @@ const inputTheme = EditorView.theme({
   },
   '.cm-content': {
     padding: '8px 2px 4px',
-    minHeight: '44px',
-    caretColor: 'var(--accent)'
+    minHeight: '44px'
   },
+  /* drawSelection() 会隐藏原生光标、用自己的 .cm-cursor 绘制；
+     不启用 darkTheme facet 时它默认是黑色，暗色主题下会看不见。 */
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)' },
   '.cm-line': { padding: '0' },
   '.cm-placeholder': { color: 'var(--text-dim)' },
   '.cm-selectionBackground': {
