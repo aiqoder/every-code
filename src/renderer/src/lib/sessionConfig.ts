@@ -20,7 +20,7 @@ let cachedKey = ''
 let hydrated = false
 
 export function defaultApiBase(): string {
-  return String(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8182/api').replace(/\/$/, '')
+  return String(import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8182/api')
 }
 
 /** 补上协议，并保证以 /api 结尾。 */
@@ -66,7 +66,7 @@ export async function hydrateSession(): Promise<void> {
       const legacyKey = localStorage.getItem(secretKey) || ''
       if (legacyKey) {
         const saved = await bridge.write({
-          apiBase: legacyBase ? normalizeApiBase(legacyBase) : defaultApiBase(),
+          apiBase: legacyBase ? normalizeApiBase(legacyBase) : normalizeApiBase(defaultApiBase()),
           apiKey: legacyKey
         })
         cachedBase = saved.apiBase || ''

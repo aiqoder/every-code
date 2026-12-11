@@ -76,7 +76,7 @@ function onSubmit(): void {
       <div ref="addressRoot" class="relative mt-2" :class="{ 'z-20': historyOpen }">
         <UiField
           v-model="apiBase"
-          placeholder="http://127.0.0.1:8182"
+          placeholder="https://ai.yigechengzi.com/"
           autocomplete="off"
           required
           :style="history.length ? { paddingRight: '36px' } : undefined"
@@ -114,7 +114,16 @@ function onSubmit(): void {
       </div>
     </label>
     <label class="mt-4 block text-sm text-[var(--ec-fg)]">
-      密钥
+      <span class="inline-flex items-center gap-1.5">
+        密钥
+        <span
+          class="help-mark"
+          data-tip="登录 https://ai.yigechengzi.com/，在右上角个人中心进入，创建密钥。"
+          aria-hidden="true"
+        >
+          ?
+        </span>
+      </span>
       <UiField v-model="apiKey" class="mt-2" type="password" autocomplete="off" required />
     </label>
     <p v-if="props.error" class="mt-4 text-sm text-[var(--ec-danger)]">{{ props.error }}</p>
@@ -132,6 +141,25 @@ function onSubmit(): void {
 </template>
 
 <style scoped>
+.help-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+}
+
+.help-mark:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .address-toggle {
   position: absolute;
   top: 50%;
