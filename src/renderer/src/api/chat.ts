@@ -7,6 +7,16 @@ export type {
   ChatBody
 } from 'chengzi-agent-sdk/browser'
 
+/**
+ * 运行中插话：把消息注入正在跑的这一轮，服务端在步边界生效，不打断已产出的内容。
+ * 本轮已结束/正在停止时抛错，调用方回落成排队。
+ */
+export function steerRun(conversationId: number, content: string): Promise<unknown> {
+  return sdkCall((client) => client.runs.steer(conversationId, { content }), {
+    method: 'write'
+  })
+}
+
 export interface QuestionAnswerInput {
   questionId: string
   selected: string[]

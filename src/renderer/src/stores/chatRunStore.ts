@@ -64,6 +64,13 @@ export interface QueuedChat {
 }
 
 const EMPTY_QUEUE: QueuedChat[] = []
+const EMPTY_STEERS: SteerOverlay[] = []
+
+/** 一条已投递的插话。服务端在步边界注入，注入后历史里才会出现这条用户消息。 */
+export interface SteerOverlay {
+  id: number
+  text: string
+}
 
 /**
  * 聊天运行中心：运行不再挂在 ChatView 或单次请求上。
@@ -85,6 +92,9 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   const timelines = ref<Record<number, TimelineItem[]>>({})
   /** 按会话的待发送队列：一轮没跑完时后续消息先排着，跑完自动接着发。 */
   const queues = ref<Record<number, QueuedChat[]>>({})
+  /** 运行中已投递给服务端的插话；injected 表示已在步边界生效。 */
+  const steers = ref<Record<number, SteerOverlay[]>>({})
+  let steerSeq = 0
   /**
    * 已经点了停止、但服务端还没回 idle 的会话。
    * SDK ChatSession 负责发停止请求并带 15 秒兜底；这里只镜像它的 stopping 状态。
@@ -256,6 +266,8 @@ export const useChatRunStore = defineStore('chatRuns', () => {
    */
   interface StopSnapshot {
     userText: string
+    /** 留档时时间轴里的用户消息条数：少于/多于它说明已经开了新一轮，留档不再适用。 */
+    turns?: number
     assistantText: string
     note: string
     assistantId: string
@@ -313,6 +325,17 @@ export const useChatRunStore = defineStore('chatRuns', () => {
       .join('\n\n')
   }
 
+  function countUsers(items: TimelineItem[]): number {
+    return items.filter((item) => item.kind === 'user').length
+  }
+
+  function lastUserIndex(items: TimelineItem[]): number {
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].kind === 'user') return i
+    }
+    return -1
+  }
+
   function lastTurnUserText(id: number): string {
     const items = itemsOf(id)
     for (let i = items.length - 1; i >= 0; i--) {
@@ -323,8 +346,10 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   }
 
   /**
-   * 把留档补回时间轴：锚点是「最后一条内容一致的用户消息」。
-   * 同一句话可能被重复发过，取最近的那条；这一轮已经有真实答复就不补（留档过期）。
+   * 把留档补回时间轴：锚点是「最后一条用户消息」。
+   *
+   * 被停的那一轮一定是那时的最后一轮；同一句话后来又被发了一次时，留档只属于
+   * 前一次，不能补到新的那条下面（否则上一轮的答复会跟着新提问冒出来）。
    */
   function restoreStopped(id: number, items: TimelineItem[]): TimelineItem[] {
     const snap = loadStopSnapshot(id)
@@ -337,7 +362,9 @@ export const useChatRunStore = defineStore('chatRuns', () => {
         break
       }
     }
-    if (at < 0) return items
+    if (at < 0 || at !== lastUserIndex(items)) return items
+    // 留档之后又多出了用户消息：已经开了新一轮，这份留档不再属于屏幕上的最后一轮。
+    if (typeof snap.turns === 'number' && countUsers(items) > snap.turns) return items
     const tail = items.slice(at + 1)
     const end = tail.findIndex((item) => item.kind === 'user')
     const seg = end < 0 ? tail : tail.slice(0, end)
@@ -483,6 +510,25 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     queues.value = next
   }
 
+  /* ---------- 插话（运行中注入本轮，不打断） ---------- */
+
+  function steersOf(id: number | null | undefined): SteerOverlay[] {
+    return id ? (steers.value[id] ?? EMPTY_STEERS) : EMPTY_STEERS
+  }
+
+  function pushSteer(id: number, text: string): void {
+    steerSeq += 1
+    steers.value = { ...steers.value, [id]: [...steersOf(id), { id: steerSeq, text }] }
+  }
+
+  /** 本轮结束后历史已包含这些插话，清掉本机浮层。 */
+  function clearSteers(id: number): void {
+    if (!steers.value[id]?.length) return
+    const next = { ...steers.value }
+    delete next[id]
+    steers.value = next
+  }
+
   /** 一轮正常结束后，把队首发出去；失败或用户停止时保留队列，交给用户决定。 */
   function drainQueue(conversationId: number): void {
     const next = queueOf(conversationId)[0]
@@ -604,6 +650,8 @@ export const useChatRunStore = defineStore('chatRuns', () => {
   /** 远端运行结束：按最后一条 note 判断是正常完成、停止还是出错。 */
   function finishRemote(id: number, snapshot: ChatHubSnapshot): void {
     releaseRemote(id)
+    // 本轮已结束：插话浮层清掉，由真实历史接管。
+    clearSteers(id)
     settledAt.set(id, Date.now())
     const last = snapshot.items[snapshot.items.length - 1]
     if (last?.kind === 'note') {
@@ -620,8 +668,9 @@ export const useChatRunStore = defineStore('chatRuns', () => {
 
   /** 停止走服务端：本机和其他终端的订阅都会收到 run_stopped。 */
   function stop(id: number): void {
-    // 点停止是要把这一串都停下：队列一起清掉，避免停完又自动冒出新的一轮。
+    // 点停止是要把这一串都停下：队列和未注入的插话一起清掉，避免停完又冒出新的一轮。
     clearQueue(id)
+    clearSteers(id)
     const controller = controllers.get(id)
     if (controller) {
       // 本机发起：abort 会走 start 里挂的 onAbort，由会话请求服务端停止。
@@ -666,6 +715,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     stoppingIds.value = []
     timelines.value = {}
     queues.value = {}
+    steers.value = {}
     watched = null
   }
 
@@ -676,6 +726,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     clearStopSnapshot(id)
     stop(id)
     clearQueue(id)
+    clearSteers(id)
     snapshots.delete(id)
     settledAt.delete(id)
     stoppedPrompts.delete(id)
@@ -838,6 +889,8 @@ export const useChatRunStore = defineStore('chatRuns', () => {
       releases.delete(id)
       release?.()
       runStore.finish(id, outcome.ok ? 'done' : 'failed', outcome.error)
+      // 本轮结束：插话要么已随历史落库，要么没赶上步边界；浮层一律清掉。
+      clearSteers(id)
       // 这一轮刚落库：接下来刷回来的历史可能还落后一版，先开一小段保护窗。
       settledAt.set(id, Date.now())
       // 正常跑完就接着发排队的那几条；停止/失败时保留队列，等用户处理。
@@ -859,6 +912,7 @@ export const useChatRunStore = defineStore('chatRuns', () => {
       // 服务端把这一轮整段丢了，本地留一份，重启/切回来时补上。
       saveStopSnapshot(id, {
         userText: lastTurnUserText(id),
+        turns: countUsers(itemsOf(id)),
         assistantText: turnAssistantText(id),
         note: recap,
         assistantId: nextId('assistant'),
@@ -925,6 +979,9 @@ export const useChatRunStore = defineStore('chatRuns', () => {
     watch,
     queueOf,
     isStopping,
+    steersOf,
+    pushSteer,
+    clearSteers,
     enqueue,
     dropQueued,
     clearQueue,

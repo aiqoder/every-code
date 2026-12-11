@@ -25,7 +25,8 @@ export function messagesToTimeline(messages: ChatMessage[]): TimelineItem[] {
         kind: 'user',
         id: `m-${message.id}`,
         text: message.content,
-        attachments: parseAttachments(message.metadata)
+        attachments: parseAttachments(message.metadata),
+        ...(message.metadata?.includes('"steer":true') ? { steer: true } : {})
       })
       continue
     }

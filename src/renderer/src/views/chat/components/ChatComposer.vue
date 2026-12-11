@@ -52,7 +52,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:summonAgentId': [value: string]
   'update:modelId': [value: number]
-  send: [text: string, attachments: ChatAttachmentInput[]]
+  /** steer=true：运行中插话，注入当前这一轮而不是排队 */
+  send: [text: string, attachments: ChatAttachmentInput[], steer: boolean]
   stop: []
   /** 点击输入框里的代码引用，交给 ChatView 跳到编辑器 */
   'open-ref': [ref: EditorLineRef]
@@ -237,19 +238,20 @@ const modelSupportsAttachment = computed(() => {
   return hit?.attachment !== false
 })
 
-function submit(): void {
+/** steer=true 表示运行中插话：直接注入当前这一轮，而不是排到队尾。 */
+function submit(steer = false): void {
   const text = draft.value.trim()
   if (attachments.value.length && !modelSupportsAttachment.value) {
     message.warning('当前模型不支持附件，换一个支持附件的模型，或先去掉附件')
     return
   }
-  // 生成中也可以发：上层会把它排到队尾，等这一轮结束再发。
+  // 生成中也可以发：上层会把它排到队尾；插话则由上层注入正在跑的这一轮。
   // 服务端要求附件必须带正文，所以附件不单独发。
   if (!text) return
   slash.close()
   mention.close()
   quickOpen.value = false
-  emit('send', text, attachments.value)
+  emit('send', text, attachments.value, steer)
   draft.value = ''
   attachments.value = []
   attachmentError.value = ''
@@ -361,9 +363,10 @@ function onKeydown(event: KeyboardEvent): void {
   const withModifier = event.metaKey || event.ctrlKey
   // 回车直接发送；Shift+Enter 换行。Cmd/Ctrl+Enter 作为输入法上屏后的显式发送，
   // 避免中文输入法把确认候选词的回车吞掉后还要再按一次。
+  // 运行中：普通回车排队，Cmd/Ctrl+Enter 插话（注入当前这一轮，不打断）。
   if (event.key === 'Enter' && (withModifier || !event.shiftKey)) {
     event.preventDefault()
-    submit()
+    submit(Boolean(withModifier) && props.sending)
   }
 }
 
@@ -409,7 +412,7 @@ defineExpose({ insertText, focus })
 <template>
   <form
     class="px-4 pt-2 pb-4"
-    @submit.prevent="submit"
+    @submit.prevent="submit()"
     @paste="onPaste"
     @dragover="onDragOver"
     @dragleave="onDragLeave"
@@ -621,7 +624,7 @@ defineExpose({ insertText, focus })
             :title="
               canSend
                 ? sending
-                  ? '发送（会排队，等当前这一轮结束）'
+                  ? '点击发送（排队等本轮结束）· ⌘/Ctrl+Enter 插话注入本轮'
                   : '发送消息（Enter）'
                 : '先输入内容再发送'
             "

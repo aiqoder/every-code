@@ -17,16 +17,34 @@ function hasReplyAfter(items: TimelineItem[], index: number): boolean {
   return false
 }
 
-/** 同一条用户消息：优先按 id 对，本地气泡还没换成服务端 id 时按内容对。 */
+/** 服务端落库的用户消息 id（`m-<消息id>`）；其余都是本机临时气泡。 */
+const SERVER_USER_ID = /^m-\d+$/
+
+/**
+ * 同一条用户消息：优先按 id 对，本地气泡还没换成服务端 id 时按内容对。
+ *
+ * 按内容只在「一侧是本机气泡、一侧是服务端消息」时成立，那是同一条消息换了 id。
+ * 两侧都是服务端 id 却不同，就是两条消息，文字一样也不能当成同一条——否则连续
+ * 发两次「执行ls」时，第二轮会被认成第一轮，上一轮的回答就补到新一轮下面。
+ */
 function matchingUserIndex(items: TimelineItem[], target: TimelineItem): number {
   if (target.kind !== 'user') return -1
   const byId = items.findIndex((item) => item.kind === 'user' && item.id === target.id)
   if (byId >= 0) return byId
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i]
-    if (item?.kind === 'user' && item.text === target.text) return i
+    if (item?.kind !== 'user' || item.text !== target.text) continue
+    // 旧时间轴里这条已经落库却是另一个 id：是另一条消息，不能按内容认成同一条。
+    if (SERVER_USER_ID.test(item.id)) continue
+    return i
   }
   return -1
+}
+
+function userCount(items: TimelineItem[]): number {
+  let count = 0
+  for (const item of items) if (item.kind === 'user') count += 1
+  return count
 }
 
 /**
@@ -52,6 +70,10 @@ export function keepStreamedReply(previous: TimelineItem[], next: TimelineItem[]
   const userIndex = lastUserIndex(next)
   if (userIndex < 0) return next
   if (hasReplyAfter(next, userIndex)) return next
+  // 新时间轴多出了用户消息：它的最后一轮就是刚发出去的那条，旧时间轴里不可能有这轮的
+  // 回复。此时按内容去找同一条消息，只会撞上更早那轮同样的话（比如连续两次「执行ls」），
+  // 把上一轮的回答当成「缺失的正文」补到新一轮后面——正是重复回答冒出来的原因。
+  if (userCount(next) > userCount(previous)) return next
   const user = next[userIndex]
   if (!user) return next
 
@@ -88,16 +110,8 @@ export function mergeTimeline(
   if (!next.length) return guard ? previous : next
   if (!guard) return keepStreamedReply(previous, next)
 
-  const prevUserIndex = lastUserIndex(previous)
-  const prevUser = prevUserIndex >= 0 ? previous[prevUserIndex] : undefined
-  if (prevUser && matchingUserIndex(next, prevUser) < 0) {
-    // 屏幕上的最后一轮在服务端历史里找不到。两种情况要分开：
-    // - 新历史的最后一轮也是旧轮（在 previous 里能找到）：这份历史只是落后，先别覆盖；
-    // - 新历史冒出了 previous 里没有的用户消息：那是刚发的下一轮，必须让新历史进来。
-    const nextUserIndex = lastUserIndex(next)
-    const nextUser = nextUserIndex >= 0 ? next[nextUserIndex] : undefined
-    if (!nextUser || matchingUserIndex(previous, nextUser) >= 0) return previous
-    return keepStreamedReply(previous, next)
-  }
+  // 服务端历史只追加不删改：用户消息比屏幕上少，说明这份历史还没落到最新一轮
+  // （刚跑完就刷新 / 写库慢），先留着屏幕，等服务端补齐。
+  if (userCount(next) < userCount(previous)) return previous
   return keepStreamedReply(previous, next)
 }

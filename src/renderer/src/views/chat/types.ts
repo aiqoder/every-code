@@ -44,7 +44,14 @@ export interface TimelineAttachment {
 }
 
 export type TimelineItem =
-  | { kind: 'user'; id: string; text: string; attachments?: TimelineAttachment[] }
+  | {
+      kind: 'user'
+      id: string
+      text: string
+      attachments?: TimelineAttachment[]
+      /** 本轮运行中插话注入的用户消息 */
+      steer?: boolean
+    }
   | { kind: 'assistant'; id: string; text: string; reasoning: string }
   | {
       kind: 'tool'

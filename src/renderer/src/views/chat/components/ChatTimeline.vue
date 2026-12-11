@@ -526,6 +526,13 @@ function loadEarlier(): void {
               </div>
             </form>
             <div v-else class="group flex max-w-full flex-col items-end">
+              <span
+                v-if="row.item.steer"
+                class="mb-1 rounded-full border border-[var(--ec-field-border)] bg-[var(--ec-canvas-inset)] px-2 py-0.5 text-[11px] text-[var(--ec-fg-muted)]"
+                title="已注入当前这一轮，模型会在下一步收到"
+              >
+                插话
+              </span>
               <div
                 v-if="row.item.attachments?.length"
                 class="mb-1.5 flex max-w-full flex-wrap justify-end gap-2"

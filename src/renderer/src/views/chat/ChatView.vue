@@ -4,7 +4,7 @@ import XIcon from '@/components/icons/XIcon.vue'
 import PanelRightIcon from '@/components/icons/PanelRightIcon.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { listModels, listServerAgents, type AgentItem, type ModelItem } from '@/api/catalog'
-import { answerQuestion } from '@/api/chat'
+import { answerQuestion, steerRun } from '@/api/chat'
 import type { SkillOption } from './skillSlash'
 import type { TerminalSessionInfo } from '@shared/terminal'
 import SchedulePanel from '@/views/schedules/SchedulePanel.vue'
@@ -267,8 +267,33 @@ const runStore = useRunStore()
  * 还在跑时，新建的会话会被误判成「排队中」，消息直接塞回输入框发不出去。
  */
 const creating = ref(false)
-/** 时间轴由运行中心持有：切走会话、切走项目都不会把流打断 */
-const timeline = computed(() => (activeId.value ? chatRuns.itemsOf(activeId.value) : []))
+/** 会话真实时间轴（运行中心持有）。插话浮层在下面单独叠加。 */
+const rawTimeline = computed(() => (activeId.value ? chatRuns.itemsOf(activeId.value) : []))
+/**
+ * 渲染用时间轴 = 真实时间轴 + 尚未进历史的插话气泡。
+ *
+ * 运行中插话的 user 消息要等服务端在步边界注入、本轮落库后才出现在历史里。
+ * 在它前面先以气泡形式显示出来，用户才有「发出去了」的反馈；本轮结束浮层清掉，
+ * 由真实历史接管，二者不会同时出现。
+ */
+const timeline = computed<TimelineItem[]>(() => {
+  if (!activeId.value) return rawTimeline.value
+  // 历史里已经带上这条插话（注入后中途刷新），浮层就不再重复画。
+  const landed = new Set(
+    rawTimeline.value.flatMap((item) =>
+      item.kind === 'user' && item.steer ? [item.text.trim()] : []
+    )
+  )
+  const pending = chatRuns.steersOf(activeId.value).filter((item) => !landed.has(item.text.trim()))
+  if (!pending.length) return rawTimeline.value
+  const extra: TimelineItem[] = pending.map((item) => ({
+    kind: 'user',
+    id: `steer-${item.id}`,
+    text: item.text,
+    steer: true
+  }))
+  return [...rawTimeline.value, ...extra]
+})
 /**
  * 只有「当前这个会话正在跑」才置灰输入框。
  * 别的会话在跑不影响这里：运行状态一律按 activeId 查 runStore，
@@ -493,6 +518,23 @@ function pullQueued(item: { id: number; content: string }): void {
   composerSeed.value = item.content
   composerSeedKey.value += 1
   removeQueued(item.id)
+}
+
+/** 待发送条目「立即发送」：不打断本轮，直接注入当前运行。 */
+async function steerQueued(item: { id: number; content: string }): Promise<void> {
+  const conversationId = activeId.value
+  if (!conversationId) return
+  const queued = chatRuns.queueOf(conversationId).find((entry) => entry.id === item.id)
+  if (!queued) return
+  try {
+    await steerRun(conversationId, queued.content)
+    removeQueued(item.id)
+    chatRuns.pushSteer(conversationId, queued.content)
+    stickToBottom(true)
+  } catch (err) {
+    // 失败就留在队列里，下一轮照常发出，不需要用户再操作。
+    message.warning(err instanceof Error ? err.message : '插话失败，已保留在队列')
+  }
 }
 
 // 切换目录（或重新进页面）时把该目录的草稿填回去；同目录里切会话不动，草稿本来还在。
@@ -1967,7 +2009,42 @@ async function onMoveDirectory(
   }
 }
 
-async function send(text: string, attachments: ChatAttachmentInput[] = []): Promise<void> {
+/**
+ * 运行中插话：把消息注入当前这一轮，不打断已产出的内容。
+ * 注入失败（本轮刚好结束等）就回落成普通排队，用户不会丢消息。
+ */
+async function steerMessage(
+  conversationId: number,
+  text: string,
+  content: string,
+  attachments: ChatAttachmentInput[] = []
+): Promise<void> {
+  try {
+    if (attachments.length) throw new Error('插话暂不支持附件')
+    await steerRun(conversationId, content)
+    chatRuns.pushSteer(conversationId, text)
+    stickToBottom(true)
+  } catch (err) {
+    // 本轮刚好结束、服务端拒绝：回落成排队，用户不必重发。
+    lastSendText.value[conversationId] = text
+    chatRuns.enqueue(conversationId, {
+      content,
+      title: text.slice(0, 24),
+      workspace: workspace.value,
+      agentId: effectiveAgentId(),
+      modelId: modelId.value ?? undefined,
+      attachments
+    })
+    message.warning(err instanceof Error ? err.message : '插话失败，已改为排队')
+    stickToBottom(true)
+  }
+}
+
+async function send(
+  text: string,
+  attachments: ChatAttachmentInput[] = [],
+  steer = false
+): Promise<void> {
   // 正在建会话：还没有会话 id，没地方排队，先把内容放回输入框。
   if (creating.value) {
     restoreComposer(text)
@@ -2010,6 +2087,12 @@ async function send(text: string, attachments: ChatAttachmentInput[] = []): Prom
     const conversationId = activeId.value
     const running = runStore.statusOf(conversationId) === 'running'
     const queued = chatRuns.queueOf(conversationId).length > 0
+    // 运行中显式插话：直接注入这一轮；队列有积压时也以插话优先（用户就是要马上生效）。
+    if (steer && running) {
+      composerContexts.value = []
+      await steerMessage(conversationId, text, content, attachments)
+      return
+    }
     if (running || queued) {
       lastSendText.value[conversationId] = text
       chatRuns.enqueue(conversationId, {
@@ -2392,6 +2475,14 @@ function numberOrNull(value: string | null): number | null {
                 @click="pullQueued(item)"
               >
                 {{ item.content }}
+              </button>
+              <button
+                type="button"
+                class="shrink-0 rounded px-1.5 py-0.5 text-[var(--ec-fg-muted)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)] hover:text-[var(--ec-accent)]"
+                title="立即发送：注入当前这一轮，不打断已产出的内容"
+                @click="steerQueued(item)"
+              >
+                立即发送
               </button>
               <button
                 type="button"
