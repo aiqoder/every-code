@@ -29,6 +29,9 @@
     "build:linux": "npm run build && npm run prepare:browser && npm run clean && electron-builder --linux --publish never",
     "prepare:browser": "node scripts/prepare-agent-browser.mjs"
   },
+  "overrides": {
+    "node-pty": "1.2.0-beta.19"
+  },
   "dependencies": {
     "@codemirror/lang-markdown": "^6.3.4",
     "@codemirror/language": "^6.13.1",
@@ -52,7 +55,7 @@
     "highlight.js": "^11.12.0",
     "marked": "^18.1.2",
     "marked-highlight": "^2.2.4",
-    "node-pty": "^1.1.0",
+    "node-pty": "1.2.0-beta.19",
     "pdfjs-dist": "^6.5.438",
     "pinia": "^4.1.0",
     "pinyin-pro": "^3.29.5",
