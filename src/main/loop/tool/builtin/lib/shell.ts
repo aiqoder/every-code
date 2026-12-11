@@ -36,8 +36,8 @@ const MAX_TIMEOUT_MS = 600_000
 /** 后台任务结束后保留多久可读，以及多久扫一次过期 */
 const BACKGROUND_RETENTION_MS = 30 * 60_000
 const BACKGROUND_CLEANUP_MS = 60_000
-/** 快速前台命令的 AI 页签结束后停留多久自动撤掉：留时间看清刚跑了什么，又不让页签越攒越多 */
-const AI_MIRROR_RETENTION_MS = 10_000
+/** 快速前台命令的 AI 页签结束后停留多久自动撤掉：让用户瞥一眼最后一屏输出，随即收起，不留「死页签」 */
+const AI_MIRROR_RETENTION_MS = 1_500
 /** 同时存活的后台 shell 上限，和 WorkBuddy 保持一致 */
 const MAX_BACKGROUND_SHELLS = 6
 /** 后台输出只保留尾部，避免 long-running server 把内存吃光 */

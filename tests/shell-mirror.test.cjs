@@ -65,8 +65,8 @@ const aiSessions = () => terminalRegistry.listAll().filter((info) => info.origin
   assert.ok(replay.includes('__MIRROR_TEST__'), '回放缓冲应包含命令输出')
   console.log('PASS 1: 运行即登记，输出进回放缓冲，结束后停留期可见')
 
-  // 停留期（10s）过后自动撤掉
-  await new Promise((resolve) => setTimeout(resolve, 11_500))
+  // 停留期（1.5s，留一瞥即可）过后自动撤掉
+  await new Promise((resolve) => setTimeout(resolve, 2_500))
   assert.equal(aiSessions().length, 0, '停留期结束后 AI 页签应被自动移除')
   console.log('PASS 2: 停留期结束自动撤掉')
 
