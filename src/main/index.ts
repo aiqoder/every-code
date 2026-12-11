@@ -75,9 +75,10 @@ function createWindow(): void {
     mainWindow?.focus()
   })
 
+  const win = mainWindow
+
   // 点关闭按钮收进托盘：拦下这次关闭，把窗口藏起来，进程继续跑。
   // 托盘不可用、或退出流程已经开始时放行，保证用户总能真正关掉应用。
-  const win = mainWindow
   win.on('close', (event) => {
     if (!trayEnabled || isQuitting() || win.isDestroyed()) return
     event.preventDefault()

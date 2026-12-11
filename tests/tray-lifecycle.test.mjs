@@ -46,7 +46,11 @@ async function main() {
       check('设置了提示文字', instance.toolTip === 'Every Buddy Test', instance.toolTip)
       const labels = instance.menu.template.map((item) => item.label)
       check('菜单含显示主窗口', labels.includes('显示主窗口'), JSON.stringify(labels))
-      check('菜单含退出项', labels.some((label) => label?.startsWith('退出')), JSON.stringify(labels))
+      check(
+        '菜单含退出项',
+        labels.some((label) => label?.startsWith('退出')),
+        JSON.stringify(labels)
+      )
       instance.menu.template.find((item) => item.label === '显示主窗口').click()
       instance.menu.template.find((item) => item.label?.startsWith('退出')).click()
       check('显示回调被调用', shown === 1)
@@ -54,7 +58,7 @@ async function main() {
 
       // 2. 重复注册复用已有托盘，不再建第二个。
       const before = trayInstances.length
-      mod.registerTray({ show() {}, quit() {}, iconPath: '/tmp/icon.png' })
+      mod.registerTray({ show: () => {}, quit: () => {}, iconPath: '/tmp/icon.png' })
       check('重复注册不新建托盘', trayInstances.length === before)
 
       // 3. 图标缩放到 16/32 两档。
@@ -74,7 +78,12 @@ async function main() {
       mod.resetTrayForTest()
       const empty = nativeImage.createFromPath('/tmp/icon.png')
       empty.empty = true
-      const failed = mod.registerTray({ show() {}, quit() {}, iconPath: '/tmp/icon.png', icon: empty })
+      const failed = mod.registerTray({
+        show: () => {},
+        quit: () => {},
+        iconPath: '/tmp/icon.png',
+        icon: empty
+      })
       check('空图标时不建托盘', failed === false && mod.hasTray() === false)
     }
   )
