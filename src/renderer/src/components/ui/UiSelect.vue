@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, ref, watch, type Component } from 'vue'
+import { computed, nextTick, ref, watch, type Component } from 'vue'
 import { brandKind, brandMark } from '@/components/icons/brand/marks'
 import CheckMarkIcon from '@/components/icons/CheckMarkIcon.vue'
 import ChevronDownIcon from '@/components/icons/ChevronDownIcon.vue'
 import PlusIcon from '@/components/icons/PlusIcon.vue'
+import SearchIcon from '@/components/icons/SearchIcon.vue'
 import XIcon from '@/components/icons/XIcon.vue'
 import { onClickOutside } from '@vueuse/core'
 import type { SelectOption } from './types'
 import UiAvatar from './UiAvatar.vue'
 import { useAnchoredPop } from './useAnchoredPop'
+import { loadPinyin, normalizeForMatch, pinyinIndexOf, type PinyinFn } from '@/lib/fuzzyMatch'
 
 const props = withDefaults(
   defineProps<{
@@ -29,6 +31,14 @@ const props = withDefaults(
      * 只影响触发按钮，下拉面板仍显示完整文案。由外层按容器宽度决定是否开启。
      */
     condensed?: boolean
+    /**
+     * 模糊搜索：选项数达到阈值时，下拉面板顶部出现搜索框。
+     * 支持文案 / 路径子串，以及中文的拼音全拼和首字母（词库按需加载）。
+     * 传 true 用默认阈值，传数字自定义阈值。
+     */
+    searchable?: boolean | number
+    /** 搜索框占位文案；默认「搜索…」，带拼音的场景可以提示一句。 */
+    searchPlaceholder?: string
   }>(),
   {
     placeholder: '请选择',
@@ -37,7 +47,9 @@ const props = withDefaults(
     variant: 'field',
     clearable: false,
     compactEmpty: false,
-    condensed: false
+    condensed: false,
+    searchable: false,
+    searchPlaceholder: '搜索…'
   }
 )
 
@@ -111,6 +123,90 @@ function onClear(): void {
   open.value = false
   emit('clear')
 }
+
+// ---- 下拉面板内搜索 ----
+/** searchable 的默认阈值：选项超过这个数才值得摆一个搜索框。 */
+const SEARCH_THRESHOLD = 10
+
+const searchOn = computed(() => {
+  const flag = props.searchable
+  const threshold = typeof flag === 'number' ? flag : SEARCH_THRESHOLD
+  if (flag === false) return false
+  // 分隔项 / pinned 动作项不参与计数：真正待选的实际条目超过阈值才开启。
+  const real = props.options.filter((option) => !option.divided && !option.pinned).length
+  return real > threshold
+})
+
+const query = ref('')
+const searchRef = ref<HTMLInputElement | null>(null)
+/** 词库还没到位时只按文案匹配；加载完成后递增它，让过滤结果跟着补上拼音命中。 */
+const pinyinReady = ref(0)
+let pinyin: PinyinFn | null = null
+
+async function ensurePinyin(): Promise<void> {
+  if (pinyin) return
+  const fn = await loadPinyin()
+  if (!fn || pinyin) return
+  pinyin = fn
+  pinyinReady.value += 1
+}
+
+function matches(option: SelectOption, keyword: string): boolean {
+  if (!keyword) return true
+  const label = normalizeForMatch(option.label)
+  // 路径等完整文案也参与，敲「src」能命中 /proj/src。
+  const title = normalizeForMatch(option.title || '')
+  if (label.includes(keyword) || title.includes(keyword)) return true
+  const index = pinyinIndexOf(`${option.label} ${option.title || ''}`, pinyin)
+  if (!index) return false
+  return index.full.includes(keyword) || index.initials.includes(keyword)
+}
+
+const visibleOptions = computed(() => {
+  // 读一次 pinyinReady，词库加载完成后这个 computed 自动重算。
+  void pinyinReady.value
+  if (!searchOn.value) return props.options
+  const keyword = normalizeForMatch(query.value)
+  if (!keyword) return props.options
+  // pinned（如「新建项目…」）始终留在末尾，搜不到项目时也能直接建一个。
+  return props.options.filter((option) => option.pinned || matches(option, keyword))
+})
+
+/** 搜索框有内容时，分组之间的分隔线不再有意义，样式里按 has-query 隐藏。 */
+const hasQuery = computed(() => normalizeForMatch(query.value).length > 0)
+
+/** 搜不到任何真实选项时给出空态；pinned 动作项不算命中。 */
+const noMatch = computed(
+  () => searchOn.value && hasQuery.value && visibleOptions.value.every((option) => option.pinned)
+)
+
+watch(open, async (value) => {
+  // 每次展开都清空上一次的关键字；搜索开启时把焦点放进搜索框。
+  query.value = ''
+  if (!value) return
+  if (!searchOn.value) return
+  await nextTick()
+  searchRef.value?.focus()
+  void ensurePinyin()
+})
+
+watch(searchOn, (value) => {
+  if (value && open.value) void ensurePinyin()
+})
+
+/** 搜索框里按回车直接选中第一条可见选项，省一次点击。 */
+function onSearchKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Escape') {
+    event.stopPropagation()
+    open.value = false
+    return
+  }
+  if (event.key !== 'Enter') return
+  event.preventDefault()
+  const first = visibleOptions.value.find((option) => !option.disabled && !option.divided)
+  if (first) pick(first)
+}
 </script>
 
 <template>
@@ -166,9 +262,40 @@ function onClear(): void {
       <XIcon />
     </button>
     <Teleport to="body">
-      <div v-if="open" ref="popRef" class="select-pop" role="listbox" :style="popStyle">
+      <div
+        v-if="open"
+        ref="popRef"
+        class="select-pop"
+        :class="{ 'has-query': hasQuery }"
+        role="listbox"
+        :style="popStyle"
+      >
+        <!-- 选项多时才出现搜索框：支持文案 / 路径子串与中文拼音（全拼、首字母） -->
+        <div v-if="searchOn" class="select-search">
+          <SearchIcon class="select-search__icon" />
+          <input
+            ref="searchRef"
+            v-model="query"
+            type="text"
+            class="select-search__input"
+            :placeholder="searchPlaceholder"
+            spellcheck="false"
+            autocomplete="off"
+            @keydown="onSearchKeydown"
+          />
+          <button
+            v-if="query"
+            type="button"
+            class="select-search__clear"
+            aria-label="清空搜索"
+            title="清空搜索"
+            @click="query = ''"
+          >
+            <XIcon />
+          </button>
+        </div>
         <button
-          v-for="option in options"
+          v-for="option in visibleOptions"
           :key="`${typeof option.value}:${option.value}`"
           type="button"
           role="option"
@@ -193,6 +320,7 @@ function onClear(): void {
           <span class="opt-label">{{ option.label }}</span>
           <CheckMarkIcon v-if="option.value === modelValue && !option.divided" class="check" />
         </button>
+        <p v-if="noMatch" class="select-empty">没有匹配的项目</p>
       </div>
     </Teleport>
   </div>
@@ -459,5 +587,84 @@ function onClear(): void {
   height: 15px;
   flex-shrink: 0;
   color: var(--accent);
+}
+
+/* 顶部搜索框：和选项同宽，吸在面板顶部，滚动选项时不跟着走 */
+.select-search {
+  position: sticky;
+  top: -4px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 150px;
+  margin: -4px -4px 4px;
+  padding: 6px 8px 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.select-search__icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.select-search__input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--ec-text-meta);
+  outline: none;
+}
+
+.select-search__input::placeholder {
+  color: var(--text-dim);
+}
+
+.select-search__clear {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.select-search__clear:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.select-search__clear svg {
+  width: 10px;
+  height: 10px;
+}
+
+/* 搜索有内容时选项已重新排序，原先表达「分组边界」的分隔线会误导 */
+.select-pop.has-query .select-opt.divided {
+  margin-top: 0;
+}
+
+.select-pop.has-query .select-opt.divided::before {
+  display: none;
+}
+
+.select-empty {
+  margin: 0;
+  padding: 10px;
+  color: var(--text-dim);
+  font-size: var(--ec-text-meta);
+  text-align: center;
 }
 </style>

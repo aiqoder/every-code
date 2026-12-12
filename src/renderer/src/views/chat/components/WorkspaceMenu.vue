@@ -5,19 +5,16 @@ import type { SelectOption } from '@/components/ui/types'
 import { folderLabel } from '@/lib/workspaceLabel'
 
 const props = defineProps<{
-  /** 当前工作目录路径 */
+  /** 当前项目目录路径 */
   workspace: string
-  /** 当前空间下的全部目录 */
+  /** 可切换的项目目录（侧栏里能看到的全部项目） */
   directories?: string[]
-  /** 会话中出现过的其他目录 */
-  recentWorkspaces: string[]
-  /** 用户自定义的目录名称，key 为目录路径 */
+  /** 用户自定义的项目名称，key 为目录路径 */
   workspaceNames?: Record<string, string>
 }>()
 
 const emit = defineEmits<{
   change: [path: string]
-  clear: []
   create: []
 }>()
 
@@ -35,16 +32,17 @@ const options = computed<SelectOption[]>(() => {
     if (!path || paths.includes(path)) return
     paths.push(path)
   }
-  // 空间下的项目优先列出，其次是会话里出现过但未登记的目录。
+  // 侧栏里的项目优先；当前目录可能还没登记，补一条保证能显示选中态。
   for (const path of props.directories || []) push((path || '').trim())
   push(current)
-  for (const path of props.recentWorkspaces) push((path || '').trim())
   return [
+    // 不把「新建项目…」算进搜索阈值：它跟随列表末尾，不该影响项目多不多。
     ...paths.map((path) => ({ label: label(path), value: path, title: path })),
     {
-      label: '选择其他文件夹…',
+      label: '新建项目…',
       value: CREATE_VALUE,
-      divided: true
+      divided: true,
+      pinned: true
     }
   ]
 })
@@ -62,13 +60,15 @@ function onSelect(value: string | number): void {
 </script>
 
 <template>
-  <div class="min-w-0 max-w-48 shrink">
+  <div class="min-w-0 max-w-full">
     <UiSelect
       variant="ghost"
       size="medium"
       :model-value="selected"
       :options="options"
-      placeholder="新项目"
+      searchable
+      search-placeholder="搜索项目 / 拼音"
+      placeholder="选择项目"
       @update:model-value="onSelect"
     />
   </div>

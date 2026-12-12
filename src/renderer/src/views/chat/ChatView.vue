@@ -933,6 +933,20 @@ const sidebarGroups = computed(() =>
 const ungroupedDirs = computed(() =>
   spaces.ungroupedDirectories().filter((dir) => !isLegacyProjectsRoot(dir))
 )
+/** 输入框项目选择：和侧栏同口径（全部分组的目录 + 未分组），跨分组切换交给 selectDirectory 走路由。 */
+const composerDirectories = computed(() => {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const dir of [
+    ...sidebarGroups.value.flatMap((group) => group.directories),
+    ...ungroupedDirs.value
+  ]) {
+    if (seen.has(dir)) continue
+    seen.add(dir)
+    out.push(dir)
+  }
+  return out
+})
 /** 新建项目弹窗里的分组选项（不含归档分组）。 */
 const newProjectGroups = computed(() =>
   spaces.items.map((item) => ({
@@ -2539,6 +2553,9 @@ function numberOrNull(value: string | null): number | null {
           :agents-loading="agentsLoading"
           :agents-error="agentsError"
           :summon-agent-id="summonAgentId"
+          :workspace="workspace"
+          :directories="composerDirectories"
+          :workspace-names="displayNames"
           :seed="composerSeed"
           :seed-key="composerSeedKey"
           @send="send"
@@ -2549,6 +2566,8 @@ function numberOrNull(value: string | null): number | null {
           @quick-action="onQuickAction"
           @refresh-skills="onRefreshSkills"
           @reload-agents="reloadAgents"
+          @change-workspace="onSelectDirectory"
+          @create-workspace="openNewProjectDialog()"
         />
       </div>
       <!-- 任务页签：和编辑器 / Git 一样铺满主区域；只在该页签激活时挂载，切走停掉轮询 -->

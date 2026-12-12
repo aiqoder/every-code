@@ -5,6 +5,8 @@ export interface SelectOption {
   title?: string
   disabled?: boolean
   divided?: boolean
+  /** 搜索时始终显示（例如「新建项目…」这类动作项），不参与关键字过滤。 */
+  pinned?: boolean
   /** 设了就在选项前显示头像；空字符串用名称首字。 */
   avatar?: string
   /**

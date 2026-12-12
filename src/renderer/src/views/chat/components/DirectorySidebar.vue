@@ -9,6 +9,7 @@ import FolderPlusIcon from '@/components/icons/FolderPlusIcon.vue'
 import GroupPlusIcon from '@/components/icons/GroupPlusIcon.vue'
 import MoreIcon from '@/components/icons/MoreIcon.vue'
 import SquarePenIcon from '@/components/icons/SquarePenIcon.vue'
+import ChatIcon from '@/components/icons/ChatIcon.vue'
 import ChevronRightIcon from '@/components/icons/ChevronRightIcon.vue'
 import OverlayScrollbar from '@/components/ui/OverlayScrollbar.vue'
 import UiMenu from '@/components/ui/UiMenu.vue'
@@ -208,12 +209,12 @@ const hasAnything = computed(
     <div class="flex shrink-0 flex-col gap-1 px-2 pt-2 pb-1">
       <button
         type="button"
-        title="新建对话：新建项目或从 Git 克隆"
+        title="新项目：新建项目或从 Git 克隆"
         class="flex h-8 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-[var(--ec-fg)] hover:bg-[color-mix(in_srgb,var(--ec-fg)_8%,transparent)]"
         @click="emit('create')"
       >
         <SquarePenIcon class="dir-new-icon h-4 w-4 shrink-0" :stroke-width="1.6" />
-        新建对话
+        新建项目
       </button>
     </div>
 
@@ -346,7 +347,7 @@ const hasAnything = computed(
                     class="grid h-6 w-6 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]"
                     @click="emit('create', path)"
                   >
-                    <SquarePenIcon class="h-3.5 w-3.5" :stroke-width="1.7" />
+                    <ChatIcon class="h-3.5 w-3.5" />
                   </button>
                   <UiMenu
                     class="shrink-0"
@@ -423,7 +424,7 @@ const hasAnything = computed(
                   class="grid h-6 w-6 place-items-center rounded-md text-[var(--ec-fg-muted)] hover:text-[var(--ec-fg)]"
                   @click="emit('create', path)"
                 >
-                  <SquarePenIcon class="h-3.5 w-3.5" :stroke-width="1.7" />
+                  <ChatIcon class="h-3.5 w-3.5" />
                 </button>
                 <UiMenu
                   class="shrink-0"
@@ -496,7 +497,7 @@ const hasAnything = computed(
   color: var(--ec-icon-cyan);
 }
 
-/* 「新建对话」的笔图标：用主色点缀侧栏顶部的唯一动作入口 */
+/* 「新项目」的笔图标：用主色点缀侧栏顶部的唯一动作入口 */
 .dir-new-icon {
   color: var(--ec-accent);
 }

@@ -12,6 +12,7 @@ import ChatInput from './ChatInput.vue'
 import SkillSlashMenu from './SkillSlashMenu.vue'
 import AgentMentionMenu from './AgentMentionMenu.vue'
 import QuickSendPanel from './QuickSendPanel.vue'
+import WorkspaceMenu from './WorkspaceMenu.vue'
 import type { SelectOption } from '@/components/ui/types'
 import type { EditorLineRef } from '@shared/editor'
 import { type AgentItem, type ModelItem } from '@/api/catalog'
@@ -38,6 +39,12 @@ const props = defineProps<{
   agentsLoading?: boolean
   /** 智能体列表加载失败：给出重试入口 */
   agentsError?: string
+  /** 当前项目目录 */
+  workspace?: string
+  /** 可切换的项目目录（侧栏里能看到的全部项目） */
+  directories?: string[]
+  /** 用户自定义的项目名称，key 为目录路径 */
+  workspaceNames?: Record<string, string>
   /**
    * 会话已经落库：主智能体在创建时就定了，这里只展示徽章、不再给选择。
    * 想临时借力就用 @ 召唤别的智能体。
@@ -65,6 +72,10 @@ const emit = defineEmits<{
   'refresh-skills': []
   /** 重新拉取服务端智能体列表 */
   'reload-agents': []
+  /** 在输入框里切换项目目录 */
+  'change-workspace': [path: string]
+  /** 新建项目 */
+  'create-workspace': []
 }>()
 
 const message = useMessage()
@@ -561,6 +572,15 @@ defineExpose({ insertText, focus })
           >
             <BoltIcon class="h-[17px] w-[17px]" />
           </button>
+          <!-- 项目选择贴着快捷发送放：换项目就是换这条消息的落地目录 -->
+          <WorkspaceMenu
+            class="ec-workspace-menu shrink-0"
+            :workspace="props.workspace || ''"
+            :directories="props.directories || []"
+            :workspace-names="props.workspaceNames || {}"
+            @change="(path) => emit('change-workspace', path)"
+            @create="emit('create-workspace')"
+          />
           <span class="flex-1" />
           <div class="min-w-0 max-w-48 shrink">
             <UiSelect
@@ -647,5 +667,42 @@ defineExpose({ insertText, focus })
 
 .composer-card:focus-within {
   border-color: var(--ec-accent);
+}
+
+/* 项目选择器：固定一个窄宽度，长项目名省略号截断，不挤占右侧模型和发送键 */
+.ec-workspace-menu {
+  display: flex;
+  align-items: center;
+  width: 96px;
+  height: 28px;
+}
+
+.ec-workspace-menu :deep(.ui-select) {
+  width: 100%;
+}
+
+.ec-workspace-menu :deep(.ui-select.ghost.medium .trigger) {
+  min-height: 28px;
+  padding: 2px 4px;
+  font-size: var(--ec-text-meta);
+}
+
+/* 比图标按钮多留箭头的位置，名字居中偏左，截断后才认得出来是哪种项目 */
+.ec-workspace-menu :deep(.label) {
+  gap: 4px;
+}
+
+/* 选中的项目名用蓝色，和主色入口一致；占位文案保持灰色，不当成已选 */
+.ec-workspace-menu :deep(.ui-select.ghost.medium .trigger) {
+  color: var(--ec-accent);
+}
+
+.ec-workspace-menu :deep(.ui-select.ghost.medium:not(.disabled) .trigger:hover),
+.ec-workspace-menu :deep(.ui-select.ghost.medium.open .trigger) {
+  color: var(--ec-accent);
+}
+
+.ec-workspace-menu :deep(.label.placeholder) {
+  color: var(--text-dim);
 }
 </style>
