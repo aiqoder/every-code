@@ -1,4 +1,5 @@
 import { sdkCall } from '@/lib/sdk'
+import { invalidateModelCatalog } from '@/lib/modelCatalog'
 
 export interface LlmProvider {
   id: number
@@ -96,22 +97,28 @@ export function listLlmProviders(): Promise<LlmProvider[]> {
   )
 }
 
+/**
+ * 写接口成功后都通知一次模型目录变更：设置弹窗改完，聊天输入框的模型下拉
+ * 和定时任务的模型下拉要跟着刷新，不能等重进页面。
+ */
 export function createLlmProvider(payload: ProviderPayload): Promise<LlmProvider> {
-  return sdkCall((client) => client.models.createProvider(payload), { method: 'write' }).then(
-    (data) => requireProvider(data)
-  )
+  return sdkCall((client) => client.models.createProvider(payload), { method: 'write' })
+    .then((data) => requireProvider(data))
+    .finally(invalidateModelCatalog)
 }
 
 export function updateLlmProvider(id: number, payload: ProviderPayload): Promise<LlmProvider> {
   return sdkCall((client) => client.models.updateProvider(id, payload), {
     method: 'write'
-  }).then((data) => requireProvider(data))
+  })
+    .then((data) => requireProvider(data))
+    .finally(invalidateModelCatalog)
 }
 
 export function deleteLlmProvider(id: number): Promise<void> {
-  return sdkCall((client) => client.models.removeProvider(id), { method: 'write' }).then(
-    () => undefined
-  )
+  return sdkCall((client) => client.models.removeProvider(id), { method: 'write' })
+    .then(() => undefined)
+    .finally(invalidateModelCatalog)
 }
 
 export function listRemoteModels(providerId: number): Promise<string[]> {
@@ -127,19 +134,21 @@ export async function listAllLlmModels(): Promise<LlmModel[]> {
 }
 
 export function createLlmModel(payload: ModelPayload): Promise<LlmModel> {
-  return sdkCall((client) => client.models.create(payload), { method: 'write' }).then((data) =>
-    requireModel(data)
-  )
+  return sdkCall((client) => client.models.create(payload), { method: 'write' })
+    .then((data) => requireModel(data))
+    .finally(invalidateModelCatalog)
 }
 
 export function updateLlmModel(id: number, payload: ModelPayload): Promise<LlmModel> {
-  return sdkCall((client) => client.models.update(id, payload), { method: 'write' }).then((data) =>
-    requireModel(data)
-  )
+  return sdkCall((client) => client.models.update(id, payload), { method: 'write' })
+    .then((data) => requireModel(data))
+    .finally(invalidateModelCatalog)
 }
 
 export function deleteLlmModel(id: number): Promise<void> {
-  return sdkCall((client) => client.models.remove(id), { method: 'write' }).then(() => undefined)
+  return sdkCall((client) => client.models.remove(id), { method: 'write' })
+    .then(() => undefined)
+    .finally(invalidateModelCatalog)
 }
 
 export function listInputCapabilities(): Promise<string[]> {

@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { invalidateModelCatalog } from '@/lib/modelCatalog'
 
 const storageKey = 'everycode.providers.enabled'
 
@@ -32,4 +33,6 @@ export function setProviderEnabled(id: number, on: boolean): void {
   } catch {
     /* 存储不可用时仅保留当前会话 */
   }
+  // 启用/停用直接决定模型列表里有哪些条目，别处持有的快照要重拉。
+  invalidateModelCatalog()
 }

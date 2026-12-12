@@ -13,6 +13,7 @@ import {
   type ModelPayload
 } from '@/api/llm'
 import { nonNegative, requiredText } from '@/lib/formCheck'
+import { apiErrorText } from '@/lib/apiError'
 import {
   matchModelPreset,
   type ModelPreset,
@@ -299,7 +300,7 @@ async function submit(): Promise<void> {
     emit('saved')
     emit('update:show', false)
   } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e)
+    err.value = apiErrorText(e)
   } finally {
     saving.value = false
   }

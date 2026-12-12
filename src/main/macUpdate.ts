@@ -5,6 +5,7 @@ import { access, mkdtemp, readdir, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join, resolve, sep } from 'path'
 import { promisify } from 'util'
+import { buildMacInstallScript } from '../shared/macInstallScript'
 import { updatesDir } from './loop/paths'
 
 const execFileAsync = promisify(execFile)
@@ -29,16 +30,21 @@ export function rememberDownloadedUpdate(files: string[], version: string): void
 
 /**
  * 没有开发者证书时更新包是 ad-hoc 签名。`codesign --verify` 能过，但 Gatekeeper
- * 仍可能以「已损坏」拦下。这时不替换正在运行的应用，改为把新 .app 和安装说明
- * 交给用户手动安装。
+ * 仍可能以「已损坏」拦下。这时不替换正在运行的应用，改为把新 .app、双击即可
+ * 运行的安装脚本和说明交给用户。
  */
 export interface MacManualInstallInfo {
   version: string
-  /** 已解包出来的新 .app，供用户拖进「应用程序」。 */
+  /** 已解包出来的新 .app。 */
   stagedApp: string
+  /** 双击运行的安装脚本（.command）：输入一次开机密码即可完成替换。 */
+  installer: string
   /** 同目录下写好的安装说明。 */
   readme: string
 }
+
+/** 安装脚本文件名，界面上按这个名字引导用户双击。 */
+const INSTALLER_NAME = '双击安装更新.command'
 
 async function newestZip(dir: string): Promise<string | null> {
   const names = await readdir(dir).catch(() => [] as string[])
@@ -117,17 +123,36 @@ async function verifyApp(stagedApp: string): Promise<string> {
   }
 }
 
-async function writeInstallReadme(dir: string, stagedApp: string, adhoc: boolean): Promise<string> {
+async function writeInstaller(dir: string, stagedApp: string, targetApp: string): Promise<string> {
+  const installer = join(dir, INSTALLER_NAME)
+  await writeFile(installer, buildMacInstallScript({ sourceApp: stagedApp, targetApp }), {
+    mode: 0o755
+  })
+  return installer
+}
+
+async function writeInstallReadme(
+  dir: string,
+  stagedApp: string,
+  installer: string,
+  adhoc: boolean
+): Promise<string> {
   const readme = join(dir, '安装说明.txt')
   const cause = adhoc
     ? '这个应用没有使用 Apple 开发者证书签名。'
     : '更新包的签名没有通过校验，可能已损坏；如果是我们发布的包，属于签名缺失的情况。'
   const body = `Every Buddy 更新包（手动安装）
 
-系统可能提示「Every Buddy 已损坏，无法打开」。
-${cause}这并不是文件真的损坏。
+${cause}这不是文件真的损坏，应用内无法直接替换自己，需要手动完成这一步。
 
-安装方法：
+最简单的安装方法：
+1. 双击同一文件夹里的「${INSTALLER_NAME}」。
+   ${installer}
+2. 在弹出的系统对话框里输入一次开机密码，等窗口显示「完成。」即可。
+
+脚本会自动退出旧版本、替换应用、去掉系统的隔离标记，并重新打开 Every Buddy。
+
+如果脚本无法运行，也可以手动安装：
 1. 把下面这个应用拖到「应用程序」文件夹，替换旧版本：
    ${stagedApp}
 2. 打开「终端」，执行一次：
@@ -183,8 +208,10 @@ rm -rf "$backup"
  *
  * - 应用带正式开发者证书、更新包签名也校验通过：后台脚本替换当前 .app 并重启。
  * - 应用是 ad-hoc 签名（没有证书）或更新包签名损坏：不强行替换。ad-hoc 的应用
- *   即便自动替换成功，也可能被 Gatekeeper 以「已损坏」拦下；改为主方式更可控，
- *   把新 .app 和安装说明放到 updates 目录，由界面引导用户手动安装。
+ *   即便自动替换成功，也可能被 Gatekeeper 以「已损坏」拦下；改为把新 .app、
+ *   双击运行的安装脚本和说明放到 updates 目录，由界面引导用户完成安装。
+ *   走脚本时用系统密码对话框提权，所以「/Applications 当前用户不可写」也不再是
+ *   阻断条件。
  */
 export async function installDownloadedMacApp(options: {
   adhoc: boolean
@@ -193,11 +220,6 @@ export async function installDownloadedMacApp(options: {
   installStarted = true
   try {
     const bundle = currentAppBundle()
-    try {
-      await access(resolve(bundle, '..'), constants.W_OK)
-    } catch {
-      throw new Error('没有权限替换当前应用。请把 Every Buddy 移到「应用程序」文件夹后再更新')
-    }
     const zipPath = await resolveZip()
     const staged = await extractApp(zipPath)
 
@@ -205,11 +227,22 @@ export async function installDownloadedMacApp(options: {
     // 无证书的应用、或签名损坏的更新包，都走手动安装，不再自动替换。
     if (options.adhoc || verifyError) {
       const dir = resolve(staged, '..')
-      const readme = await writeInstallReadme(dir, staged, options.adhoc)
+      const installer = await writeInstaller(dir, staged, bundle)
+      const readme = await writeInstallReadme(dir, staged, installer, options.adhoc)
       installStarted = false
-      return { version: pendingVersion || app.getVersion(), stagedApp: staged, readme }
+      return {
+        version: pendingVersion || app.getVersion(),
+        stagedApp: staged,
+        installer,
+        readme
+      }
     }
 
+    try {
+      await access(resolve(bundle, '..'), constants.W_OK)
+    } catch {
+      throw new Error('没有权限替换当前应用。请把 Every Buddy 移到「应用程序」文件夹后再更新')
+    }
     await scheduleSwap(bundle, staged)
     return null
   } catch (error) {
@@ -218,9 +251,9 @@ export async function installDownloadedMacApp(options: {
   }
 }
 
-/** 在访达里露出待安装的 .app，并打开安装说明。 */
+/** 在访达里选中待双击的安装脚本，并打开安装说明。 */
 export function revealManualInstall(info: MacManualInstallInfo): void {
-  shell.showItemInFolder(info.stagedApp)
+  shell.showItemInFolder(info.installer)
   void shell.openPath(info.readme)
 }
 

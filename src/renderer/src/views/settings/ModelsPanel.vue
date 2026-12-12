@@ -21,6 +21,7 @@ import {
   type LlmProvider,
   type ProviderPayload
 } from '@/api/llm'
+import { apiErrorText, isGoneError } from '@/lib/apiError'
 import { httpUrl, requiredText } from '@/lib/formCheck'
 import { modelCode, modelTitle } from '@/lib/modelLabel'
 import { isProviderEnabled, setProviderEnabled } from '@/lib/providerEnabled'
@@ -269,7 +270,7 @@ async function materialize(row: ProviderRow, enable: boolean): Promise<LlmProvid
     flashSaved()
     return created
   } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e)
+    err.value = apiErrorText(e)
     return null
   } finally {
     saving.value = false
@@ -305,7 +306,7 @@ async function persist(): Promise<boolean> {
     flashSaved()
     return true
   } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e)
+    err.value = apiErrorText(e)
     return false
   } finally {
     saving.value = false
@@ -329,7 +330,7 @@ async function load(): Promise<void> {
     }
     if (!dirty) hydrate(formSource.value)
   } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e)
+    err.value = apiErrorText(e)
   } finally {
     loading.value = false
   }
@@ -442,7 +443,7 @@ async function saveCustom(): Promise<void> {
     hydrate(formSource.value)
     customOpen.value = false
   } catch (e) {
-    customErr.value = e instanceof Error ? e.message : String(e)
+    customErr.value = apiErrorText(e)
   } finally {
     customSaving.value = false
   }
@@ -460,12 +461,16 @@ function removeProvider(item: LlmProvider): void {
       try {
         await deleteLlmProvider(item.id)
         if (selected.value?.id === item.id) selectedKey.value = 'builtin:deepseek'
-        await load()
       } catch (e) {
-        const text = e instanceof Error ? e.message : String(e)
-        err.value = text
-        message.error(text)
+        // 服务端已经没这个供应商了（别处删过 / 列表过期）就不算失败，重拉后行会自己消失。
+        if (!isGoneError(e)) {
+          const text = apiErrorText(e)
+          err.value = text
+          message.error(text)
+        }
       }
+      // 成功失败都重拉：失败可能只是本地列表过期，留着旧行会变成一个点不掉的幽灵条目。
+      await load()
     }
   })
 }
@@ -535,12 +540,16 @@ function removeModel(item: LlmModel): void {
     onPositiveClick: async () => {
       try {
         await deleteLlmModel(item.id)
-        await load()
       } catch (e) {
-        const text = e instanceof Error ? e.message : String(e)
-        err.value = text
-        message.error(text)
+        // 模型已经被删掉了（重复点、列表过期、在别处删过）不算失败：要的结果已经达成。
+        if (!isGoneError(e)) {
+          const text = apiErrorText(e)
+          err.value = text
+          message.error(text)
+        }
       }
+      // 无论成败都重拉，避免把服务端已经没有的模型一直挂在列表里。
+      await load()
     }
   })
 }

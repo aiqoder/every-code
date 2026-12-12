@@ -24,6 +24,7 @@ import {
   type TaskKind
 } from '@shared/schedule'
 import { loadTaskCatalog } from './catalog'
+import { modelCatalogRevision } from '@/lib/modelCatalog'
 import { readLegacySummary, type LegacyImportResult } from './legacyMigration'
 import { scopeRuns, scopeTasks } from './scope'
 import ScheduleEditor from './components/ScheduleEditor.vue'
@@ -99,6 +100,8 @@ const legacyDismissed = ref(false)
 /** 每次加载递增：身份或空间切换后，旧请求返回时直接丢弃。 */
 let loadGeneration = 0
 let bootGeneration = 0
+/** 模型目录拉取序号：并发拉取时只接受最后一次发起的结果。 */
+let modelFetchSeq = 0
 
 const kindTabs: { id: KindTab; label: string }[] = [
   { id: 'daily', label: '待办任务' },
@@ -219,6 +222,21 @@ watch(workspaceId, () => {
 function identityKey(): string {
   return `${session.apiBase}|${session.apiKey}|${session.clientId}`
 }
+
+/**
+ * 模型目录被改过（设置弹窗里增删了供应商/模型）：只重拉目录，不动任务列表。
+ * 否则编辑器里的模型下拉会停在旧数据上。
+ */
+watch(modelCatalogRevision(), () => {
+  if (!session.loggedIn) return
+  // 多次目录变更会并发拉取，只接受最后一次的结果，避免旧快照盖掉新模型。
+  const seq = ++modelFetchSeq
+  void loadTaskCatalog().then((catalog) => {
+    if (seq !== modelFetchSeq) return
+    agents.value = catalog.agents
+    models.value = catalog.models
+  })
+})
 
 async function boot(): Promise<void> {
   const generation = ++bootGeneration

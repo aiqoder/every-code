@@ -98,7 +98,7 @@ const panelTitle = computed(() => {
 const downloadedHint = computed(() => {
   if (status.value.state !== 'downloaded') return ''
   return status.value.macUnsigned
-    ? '这个版本没有 Apple 开发者证书。点击「立即安装」后会打开文件夹和安装说明，按步骤手动安装。'
+    ? '这个版本没有 Apple 开发者证书。点击「立即安装」后会打开安装文件夹，双击里面的「双击安装更新.command」，输入一次开机密码即可完成安装。'
     : '更新已准备好，点击「立即安装」重启并完成安装。'
 })
 
@@ -158,6 +158,7 @@ async function install(): Promise<void> {
         state: 'manual-install',
         version: result.info.version,
         stagedApp: result.info.stagedApp,
+        installer: result.info.installer,
         readme: result.info.readme,
         reason: result.reason
       }
@@ -228,7 +229,7 @@ onUnmounted(() => {
         </p>
         <p v-if="status.state === 'manual-install'" class="hint">
           新版本应用已解包到你的 Every Buddy
-          数据目录。点击下方按钮，在访达里把新应用拖进「应用程序」，再按说明执行一次放行命令。
+          数据目录。点击下方按钮打开文件夹，双击「双击安装更新.command」，输入一次开机密码即可完成安装。
         </p>
         <p v-if="status.state === 'error'" class="error">{{ errorText }}</p>
         <div

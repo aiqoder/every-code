@@ -298,6 +298,7 @@ function installManually(info: MacManualInstallInfo, reason: string): UpdateStat
     state: 'manual-install',
     version: info.version,
     stagedApp: info.stagedApp,
+    installer: info.installer,
     readme: info.readme,
     reason
   }
@@ -405,8 +406,8 @@ async function installUpdate(): Promise<UpdateInstallResult> {
     if (manual) {
       manualInstallInfo = manual
       const reason = macAdhocSignature
-        ? '应用没有使用 Apple 开发者证书签名，无法自动替换，需要按说明手动安装'
-        : '更新包没有通过 macOS 签名校验，可能已损坏，需要按说明手动安装'
+        ? '应用没有使用 Apple 开发者证书签名，无法在应用内自动替换，需要用安装脚本完成更新'
+        : '更新包没有通过 macOS 签名校验，可能已损坏，需要用安装脚本完成更新'
       broadcast(installManually(manual, reason))
       return { kind: 'manual', info: manual, reason }
     }

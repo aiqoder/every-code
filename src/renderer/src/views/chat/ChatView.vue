@@ -4,6 +4,7 @@ import XIcon from '@/components/icons/XIcon.vue'
 import PanelRightIcon from '@/components/icons/PanelRightIcon.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { listModels, listRunnableAgents, type AgentItem, type ModelItem } from '@/api/catalog'
+import { modelCatalogRevision } from '@/lib/modelCatalog'
 import { listLlmPresets } from '@/api/llm'
 import { answerQuestion, steerRun } from '@/api/chat'
 import type { SkillOption } from './skillSlash'
@@ -910,6 +911,8 @@ const activeGroupId = computed<number | null>(() => workspaceId.value ?? null)
 const spaceReady = ref(false)
 let disposed = false
 let bootGeneration = 0
+/** 模型目录拉取序号：并发拉取时只接受最后一次发起的结果。 */
+let modelFetchSeq = 0
 
 /** 当前作用域 id：分组用其 id，未分组按服务端约定用 0。 */
 const scopeId = computed(() => workspaceId.value ?? 0)
@@ -1380,6 +1383,34 @@ async function boot(generation: number): Promise<void> {
   }
   await applyIntent()
 }
+
+/**
+ * 只重拉模型列表：设置弹窗里新增/删除供应商或模型后（modelCatalogRevision 变了），
+ * 输入框的模型下拉要立刻能看到新条目，不能等重进页面。
+ */
+async function refreshModels(): Promise<void> {
+  if (!session.loggedIn || disposed || !spaceReady.value) return
+  // 新增自定义模型会连续触发多次目录变更（建供应商 → 启用 → 建模型），
+  // 于是并发发起多次拉取。慢的那次更晚回来会把新列表盖掉，下拉看起来
+  // 就像没刷新。用组件内的序号只接受最后一次发起的结果。
+  const seq = ++modelFetchSeq
+  let list: ModelItem[]
+  try {
+    list = await listModels()
+  } catch {
+    // 拉取失败就保留旧列表，别把下拉清空。
+    return
+  }
+  if (disposed || seq !== modelFetchSeq) return
+  models.value = list
+  // 选中的模型可能已被删掉或停用：回落到第一个可用项。
+  if (!list.some((item) => item.id === modelId.value)) modelId.value = list[0]?.id ?? null
+  normalizeRunOptions()
+}
+
+watch(modelCatalogRevision(), () => {
+  void refreshModels()
+})
 
 async function applyIntent(): Promise<void> {
   if (!spaceReady.value || disposed) return
