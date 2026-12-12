@@ -34,6 +34,10 @@ export interface ChatRunInput {
   agentId?: string
   /** 本轮使用的模型；客户端按会话记在本机，随请求带上去 */
   modelId?: number
+  /** 本轮思考强度（模型 reasoningOptions 中的一项）；空 = 模型默认 */
+  reasoningEffort?: string
+  /** 本轮上下文窗口（token）；0 = 模型上限 */
+  contextLimit?: number
   /** 随本轮一起发的图片 / 文件 */
   attachments?: ChatAttachmentInput[]
   toolResults?: ChatToolResult[]
@@ -59,6 +63,10 @@ export interface QueuedChat {
   agentId?: string
   /** 入队时选中的模型 */
   modelId?: number
+  /** 入队时的思考强度；空 = 模型默认 */
+  reasoningEffort?: string
+  /** 入队时的上下文窗口；0 = 模型上限 */
+  contextLimit?: number
   /** 入队时带的附件 */
   attachments?: ChatAttachmentInput[]
 }
@@ -79,6 +87,8 @@ export interface SteerOverlay {
   workspace: string
   agentId?: string
   modelId?: number
+  reasoningEffort?: string
+  contextLimit?: number
   attachments?: ChatAttachmentInput[]
   /**
    * 投递那一刻时间轴里最后一条用户消息的原文。
@@ -690,6 +700,8 @@ export const useChatRunStore = defineStore('chatRuns', () => {
           workspace: steer.workspace,
           agentId: steer.agentId,
           modelId: steer.modelId,
+          reasoningEffort: steer.reasoningEffort,
+          contextLimit: steer.contextLimit,
           attachments: steer.attachments
         },
         true
@@ -724,6 +736,8 @@ export const useChatRunStore = defineStore('chatRuns', () => {
       content: next.content,
       agentId: next.agentId,
       modelId: next.modelId,
+      reasoningEffort: next.reasoningEffort,
+      contextLimit: next.contextLimit,
       attachments: next.attachments
     })
   }
@@ -990,6 +1004,8 @@ export const useChatRunStore = defineStore('chatRuns', () => {
         agentId: input.agentId?.trim() || undefined,
         clientId: session.clientId,
         modelId: input.modelId,
+        reasoningEffort: input.reasoningEffort,
+        contextLimit: input.contextLimit,
         attachments: input.attachments,
         toolResults: input.toolResults,
         // 用户气泡展示提示词；提交答案时没有气泡，直接发 toolResults。

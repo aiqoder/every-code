@@ -7,6 +7,7 @@ import UiAvatar from '@/components/ui/UiAvatar.vue'
 import SettingsDialog from '@/components/SettingsDialog.vue'
 import { useAnchoredPop } from '@/components/ui/useAnchoredPop'
 import { useSessionStore } from '@/stores/sessionStore'
+import { useUiStore } from '@/stores/uiStore'
 import { useProcessManagerStore } from '@/stores/processManagerStore'
 import { requestUpdateCheck } from '@/lib/updateCheck'
 
@@ -16,6 +17,7 @@ import { requestUpdateCheck } from '@/lib/updateCheck'
  */
 const session = useSessionStore()
 const processManager = useProcessManagerStore()
+const ui = useUiStore()
 
 const accountLabel = computed(() => {
   try {
@@ -26,7 +28,6 @@ const accountLabel = computed(() => {
 })
 
 const accountOpen = ref(false)
-const settingsOpen = ref(false)
 const checking = ref(false)
 const appVersion = ref('')
 const triggerRef = ref<HTMLElement | null>(null)
@@ -115,7 +116,7 @@ function logout(): void {
       class="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[var(--ec-fg-muted)] hover:bg-[var(--ec-rail-active)] hover:text-[var(--ec-fg)]"
       title="设置"
       aria-label="设置"
-      @click="settingsOpen = true"
+      @click="ui.openSettings('general')"
     >
       <SettingsIcon class="h-4 w-4" />
     </button>
@@ -163,7 +164,11 @@ function logout(): void {
       </div>
     </Teleport>
 
-    <SettingsDialog v-model:show="settingsOpen" />
+    <SettingsDialog
+      :show="ui.settingsOpen"
+      :initial-tab="ui.settingsTab"
+      @update:show="ui.settingsOpen = $event"
+    />
   </div>
 </template>
 

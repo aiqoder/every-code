@@ -74,10 +74,20 @@ export interface LlmPresetModel {
   outputContextLimit: number
 }
 
+/** 上下文窗口候选档位（服务端下发）。 */
+export interface LlmPresetContextWindow {
+  value: number
+  label: string
+}
+
 export interface LlmPresets {
   version: number
   providers: LlmPresetProvider[]
   models: LlmPresetModel[]
+  /** 思考档位 → 显示名；客户端直接渲染，不再内置映射。 */
+  effortLabels: Record<string, string>
+  /** 上下文窗口候选；客户端按模型上限裁剪。 */
+  contextWindows: LlmPresetContextWindow[]
 }
 
 export function listLlmProviders(): Promise<LlmProvider[]> {
@@ -259,8 +269,36 @@ function readPresets(data: unknown): LlmPresets {
             }
           ]
         })
-      : []
+      : [],
+    effortLabels: readLabelMap(body.effortLabels),
+    contextWindows: readContextWindows(body.contextWindows)
   }
+}
+
+/** 档位显示名：只保留非空字符串值，客户端认不出的档位回退显示英文原值。 */
+function readLabelMap(data: unknown): Record<string, string> {
+  const row = readRecord(data)
+  if (!row) return {}
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(row)) {
+    const label = text(value)
+    if (key.trim() && label.trim()) out[key] = label
+  }
+  return out
+}
+
+/** 上下文窗口候选：过滤非法项并按档位升序，保持服务端给的文案。 */
+function readContextWindows(data: unknown): LlmPresetContextWindow[] {
+  if (!Array.isArray(data)) return []
+  return data
+    .flatMap((item) => {
+      const row = readRecord(item)
+      const value = num(row?.value)
+      const label = text(row?.label)
+      if (!row || value <= 0 || !label.trim()) return []
+      return [{ value, label }]
+    })
+    .sort((a, b) => a.value - b.value)
 }
 
 function readStrings(data: unknown): string[] {

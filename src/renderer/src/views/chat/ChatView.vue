@@ -4,6 +4,7 @@ import XIcon from '@/components/icons/XIcon.vue'
 import PanelRightIcon from '@/components/icons/PanelRightIcon.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { listModels, listRunnableAgents, type AgentItem, type ModelItem } from '@/api/catalog'
+import { listLlmPresets } from '@/api/llm'
 import { answerQuestion, steerRun } from '@/api/chat'
 import type { SkillOption } from './skillSlash'
 import type { TerminalSessionInfo } from '@shared/terminal'
@@ -50,6 +51,7 @@ import { useTerminalStore } from '@/stores/terminalStore'
 import { useRunStore } from '@/stores/runStore'
 import { useRunBoardStore } from '@/stores/runBoardStore'
 import { useActivityStore } from '@/stores/activityStore'
+import { useUiStore } from '@/stores/uiStore'
 import { fileService } from '@/lib/fileService'
 import { folderLabel } from '@/lib/workspaceLabel'
 import { contextHeader, inlineContexts, mergeContextBlocks } from '@shared/editorSearch'
@@ -72,6 +74,9 @@ const agents = ref<AgentItem[]>([])
 const agentsLoading = ref(false)
 const agentsError = ref('')
 const models = ref<ModelItem[]>([])
+/** 思考档位显示名与上下文窗口候选：都来自服务端 presets，前端不再内置。 */
+const effortLabels = ref<Record<string, string>>({})
+const contextWindows = ref<Array<{ value: number; label: string }>>([])
 /** 当前智能体绑定的技能，供输入框「/」选择。 */
 const agentSkills = ref<SkillOption[]>([])
 const skillsCache = new Map<number, SkillOption[]>()
@@ -550,7 +555,9 @@ async function steerQueued(item: QueuedChat): Promise<void> {
       title: queued.title,
       workspace: queued.workspace,
       agentId: queued.agentId,
-      modelId: queued.modelId
+      modelId: queued.modelId,
+      reasoningEffort: queued.reasoningEffort,
+      contextLimit: queued.contextLimit
     })
     stickToBottom(true)
   } catch (err) {
@@ -649,6 +656,7 @@ watch(workspace, (next) => {
 const terminalStore = useTerminalStore()
 const runBoard = useRunBoardStore()
 const activity = useActivityStore()
+const ui = useUiStore()
 
 /**
  * 目录下一级活动：待办数量 / 正在进行的会话 / 打开的终端，按目录归组。
@@ -1022,6 +1030,104 @@ watch(modelId, (value) => {
 })
 
 /**
+ * 本轮执行参数：思考强度（空串 = 模型默认）与上下文窗口（0 = 模型上限）。
+ * 和模型一样只记在本机，按会话恢复；发消息时随请求带上去。
+ */
+interface ConversationRunOptions {
+  effort: string
+  contextLimit: number
+}
+const CONVERSATION_RUN_OPTIONS_KEY = 'everycode.conversationRunOptions'
+
+function conversationRunOptionsStorageKey(): string {
+  return `${CONVERSATION_RUN_OPTIONS_KEY}:${session.apiBase}:${session.clientId}`
+}
+
+function readConversationRunOptions(): Record<string, ConversationRunOptions> {
+  try {
+    const raw = localStorage.getItem(conversationRunOptionsStorageKey())
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, ConversationRunOptions> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const row = value as Record<string, unknown> | null
+      const effort = typeof row?.effort === 'string' ? row.effort : ''
+      const limit = Number(row?.contextLimit)
+      out[key] = { effort, contextLimit: Number.isFinite(limit) && limit > 0 ? limit : 0 }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+const conversationRunOptions = ref<Record<string, ConversationRunOptions>>(
+  readConversationRunOptions()
+)
+
+/** 当前模型对象：用于把旧的档位 / 窗口收敛到新模型允许的范围内。 */
+const currentModel = computed(() => models.value.find((item) => item.id === modelId.value) || null)
+
+const reasoningEffort = ref<string>(localStorage.getItem('everycode.reasoningEffort') || '')
+const contextLimit = ref<number>(numberOrNull(localStorage.getItem('everycode.contextLimit')) ?? 0)
+
+/** 思考强度是否对当前模型仍然合法：不支持推理、或档位不在选项里就归空。 */
+function effortAllowed(model: ModelItem | null, effort: string): boolean {
+  if (!effort) return true
+  if (!model?.reasoning) return false
+  const options = model.reasoningOptions || []
+  return options.length === 0 ? false : options.includes(effort)
+}
+
+/**
+ * 上下文窗口对当前模型是否合法：只能缩小，不能超过模型上限，也不能在「不限制」时指定。
+ * 可选值以服务端下发的候选为准——老选择若已从候选里下线，同样归零成「默认」，
+ * 和下拉里看到的保持一致。候选列表为空（旧服务端）时不额外限制。
+ */
+function contextAllowed(model: ModelItem | null, limit: number): boolean {
+  if (!limit) return true
+  const max = model?.inputContextLimit ?? 0
+  if (max <= 0 || limit > max) return false
+  const candidates = contextWindows.value
+  if (!candidates.length) return true
+  return candidates.some((item) => item.value === limit)
+}
+
+/** 切换模型后把越界的档位 / 窗口收敛掉，避免发一个服务端会拒绝的请求。 */
+function normalizeRunOptions(): void {
+  const model = currentModel.value
+  if (!effortAllowed(model, reasoningEffort.value)) reasoningEffort.value = ''
+  if (!contextAllowed(model, contextLimit.value)) contextLimit.value = 0
+}
+
+/** 记下某条会话的档位与窗口；只写本机，不碰服务端。 */
+function rememberConversationRunOptions(id: number | null, effort: string, limit: number): void {
+  if (!id) return
+  const key = String(id)
+  const prev = conversationRunOptions.value[key]
+  if (prev && prev.effort === effort && prev.contextLimit === limit) return
+  const next = { ...conversationRunOptions.value, [key]: { effort, contextLimit: limit } }
+  conversationRunOptions.value = next
+  localStorage.setItem(conversationRunOptionsStorageKey(), JSON.stringify(next))
+}
+
+/** 切会话时恢复它自己的档位与窗口，再按当前模型收敛一次。 */
+function restoreRunOptions(id: number | null): void {
+  const saved = id ? conversationRunOptions.value[String(id)] : undefined
+  reasoningEffort.value = saved?.effort || ''
+  contextLimit.value = saved?.contextLimit || 0
+  normalizeRunOptions()
+}
+
+watch(modelId, normalizeRunOptions)
+watch([reasoningEffort, contextLimit], ([effort, limit]) => {
+  localStorage.setItem('everycode.reasoningEffort', effort)
+  localStorage.setItem('everycode.contextLimit', String(limit))
+  rememberConversationRunOptions(activeId.value, effort, limit)
+})
+
+/**
  * 「/」技能挂在哪个智能体上：用户选过就用他的选择，
  * 没选时用服务端标记的默认智能体（只为展示技能，不改请求里的 agentId）。
  */
@@ -1128,9 +1234,13 @@ watch(
     spaceReady.value = false
     agents.value = []
     models.value = []
+    effortLabels.value = {}
+    contextWindows.value = []
     conversations.value = []
     // 换账号/换服务端：会话 id 会重复，记忆换一份。
     conversationAgentIds.value = readConversationAgentIds()
+    conversationModelIds.value = readConversationModelIds()
+    conversationRunOptions.value = readConversationRunOptions()
     startNew()
     if (session.loggedIn) void initialize()
   }
@@ -1231,7 +1341,7 @@ async function boot(generation: number): Promise<void> {
   skillsCache.clear()
   agentsLoading.value = true
   agentsError.value = ''
-  const [agentList, modelList, conversationList] = await Promise.all([
+  const [agentList, modelList, conversationList, presets] = await Promise.all([
     listRunnableAgents().catch((err: Error) => {
       agentsError.value = err.message || '智能体列表加载失败'
       return [] as AgentItem[]
@@ -1240,13 +1350,17 @@ async function boot(generation: number): Promise<void> {
     listConversations(session.clientId, scopeId.value).catch((err: Error) => {
       errorText.value = err.message
       return [] as Conversation[]
-    })
+    }),
+    // 旧服务端没有这个接口时为空，档位显示英文原值、窗口列表为空（只能选默认）。
+    listLlmPresets().catch(() => null)
   ])
   agentsLoading.value = false
   if (disposed || generation !== bootGeneration) return
   agents.value = agentList
   loadAgentSkills(currentAgentDbId.value, true)
   models.value = modelList
+  effortLabels.value = presets?.effortLabels || {}
+  contextWindows.value = presets?.contextWindows || []
   // 子会话（@ 召唤开出来的）真实存在但不该出现在用户的会话列表里。
   const hidden = hiddenRegistry(session.apiBase, session.clientId)
   conversations.value = conversationList
@@ -1257,6 +1371,9 @@ async function boot(generation: number): Promise<void> {
   agentId.value = agentForConversation(activeId.value)
   summonAgentId.value = summonAgentForConversation(activeId.value)
   if (!modelId.value && modelList[0]) modelId.value = modelList[0].id
+  // 模型列表刚到位：把本机记下的档位 / 窗口按当前模型收敛一次。此时 modelId 通常没变，
+  // 不会触发 watch(modelId)，不主动收敛就会把新模型不支持的组合发出去。
+  normalizeRunOptions()
   if (typeof route.query.conversation !== 'string' && route.query.new !== '1') {
     const first = currentConversations.value[0]
     if (first) await openConversation(first.id)
@@ -1317,6 +1434,8 @@ async function resumeScheduledRun(runId: string): Promise<void> {
   agentId.value = task.agentId
   rememberConversationAgent(manual.conversationId, task.agentId)
   if (task.modelId) modelId.value = task.modelId
+  // 定时任务按模型默认档位跑，但界面上的档位仍要恢复成这条会话自己的记录，别显示上一条会话的选择。
+  restoreRunOptions(manual.conversationId)
   errorText.value = ''
   let asked = false
   const outcome = await chatRuns.start({
@@ -1326,6 +1445,9 @@ async function resumeScheduledRun(runId: string): Promise<void> {
     content: task.prompt,
     agentId: task.agentId,
     modelId: modelId.value ?? undefined,
+    // 界面已恢复这条会话的档位与窗口，就按它发，别让显示与实际执行不一致。
+    reasoningEffort: reasoningEffort.value || undefined,
+    contextLimit: contextLimit.value || undefined,
     workspaceId: task.workspaceId ?? 0,
     controller: manual.controller,
     onEvent: (event) => {
@@ -1379,6 +1501,9 @@ async function createConversationFromNav(workspacePath = ''): Promise<void> {
       return
     }
   }
+  // 侧栏「在该项目新建对话」可能在主区域停在任务 / 编辑器 / Git 页签时触发，
+  // 先切回对话页签，否则新对话建好了却还停在原来的页签上。
+  mainTab.value = 'chat'
   startNew()
 }
 
@@ -1400,6 +1525,8 @@ async function openConversation(id: number): Promise<void> {
     // 本机没记过就用建会话时的模型；都已失效时回落到可用模型。
     const restoredModel = modelForConversation(id, detail.modelId)
     if (restoredModel && restoredModel !== modelId.value) modelId.value = restoredModel
+    // 恢复这条会话自己的思考强度与上下文窗口（按恢复后的模型收敛）。
+    restoreRunOptions(id)
     // 主动打开这条会话就算看过提示了：绿点/红点顺手清掉（正在跑的还留着 loading）。
     if (runStore.statusOf(id) !== 'running') runStore.acknowledge(id)
     // 保证这条会话在常驻订阅里：其他终端发起的运行也能实时推过来。
@@ -2065,7 +2192,9 @@ async function steerMessage(
       title: text.slice(0, 24),
       workspace: workspace.value,
       agentId: effectiveAgentId(),
-      modelId: modelId.value ?? undefined
+      modelId: modelId.value ?? undefined,
+      reasoningEffort: reasoningEffort.value || undefined,
+      contextLimit: contextLimit.value || undefined
     })
     stickToBottom(true)
   } catch (err) {
@@ -2077,6 +2206,8 @@ async function steerMessage(
       workspace: workspace.value,
       agentId: effectiveAgentId(),
       modelId: modelId.value ?? undefined,
+      reasoningEffort: reasoningEffort.value || undefined,
+      contextLimit: contextLimit.value || undefined,
       attachments
     })
     message.warning(err instanceof Error ? err.message : '插话失败，已改为排队')
@@ -2145,6 +2276,8 @@ async function send(
         workspace: workspace.value,
         agentId: effectiveAgentId(),
         modelId: modelId.value ?? undefined,
+        reasoningEffort: reasoningEffort.value || undefined,
+        contextLimit: contextLimit.value || undefined,
         attachments
       })
       composerContexts.value = []
@@ -2202,6 +2335,8 @@ async function send(
       content,
       agentId: effectiveAgentId(),
       modelId: modelId.value ?? undefined,
+      reasoningEffort: reasoningEffort.value || undefined,
+      contextLimit: contextLimit.value || undefined,
       workspaceId: selectedSpace,
       attachments
     })
@@ -2243,6 +2378,8 @@ async function resumeWithAnswer(payload: QuestionAnswerPayload): Promise<void> {
     content: '',
     agentId: effectiveAgentId(),
     modelId: modelId.value ?? undefined,
+    reasoningEffort: reasoningEffort.value || undefined,
+    contextLimit: contextLimit.value || undefined,
     workspaceId: scopeId.value,
     toolResults: [
       {
@@ -2543,9 +2680,13 @@ function numberOrNull(value: string | null): number | null {
         <ChatComposer
           ref="composerRef"
           v-model:model-id="modelId"
+          v-model:reasoning-effort="reasoningEffort"
+          v-model:context-limit="contextLimit"
           :agent-id="agentId"
           :agents="agents"
           :models="models"
+          :effort-labels="effortLabels"
+          :context-windows="contextWindows"
           :sending="sending"
           :posting="posting"
           :stopping="stopping"
@@ -2568,6 +2709,7 @@ function numberOrNull(value: string | null): number | null {
           @reload-agents="reloadAgents"
           @change-workspace="onSelectDirectory"
           @create-workspace="openNewProjectDialog()"
+          @configure-model="ui.openSettings('models')"
         />
       </div>
       <!-- 任务页签：和编辑器 / Git 一样铺满主区域；只在该页签激活时挂载，切走停掉轮询 -->

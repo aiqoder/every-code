@@ -8,6 +8,7 @@ import XWideIcon from '@/components/icons/XWideIcon.vue'
 import { onClickOutside } from '@vueuse/core'
 import UiSelect from '@/components/ui/UiSelect.vue'
 import { useMessage } from '@/components/ui/feedback'
+import ModelPicker from './ModelPicker.vue'
 import ChatInput from './ChatInput.vue'
 import SkillSlashMenu from './SkillSlashMenu.vue'
 import AgentMentionMenu from './AgentMentionMenu.vue'
@@ -26,6 +27,14 @@ const props = defineProps<{
   models: ModelItem[]
   agentId: string
   modelId: number | null
+  /** 本轮思考强度；空串 = 跟随模型默认 */
+  reasoningEffort?: string
+  /** 本轮上下文窗口（token）；0 = 模型上限 */
+  contextLimit?: number
+  /** 思考档位 → 显示名（服务端 presets 下发） */
+  effortLabels?: Record<string, string>
+  /** 上下文窗口候选（服务端 presets 下发） */
+  contextWindows?: Array<{ value: number; label: string }>
   sending: boolean
   /** 正在建会话 / 提交这条消息：消息还没上屏，发送键显示 loading */
   posting?: boolean
@@ -59,6 +68,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:summonAgentId': [value: string]
   'update:modelId': [value: number]
+  'update:reasoningEffort': [value: string]
+  'update:contextLimit': [value: number]
+  /** 模型下拉里的「配置自定义模型…」：打开设置 → 模型 */
+  'configure-model': []
   /** steer=true：运行中插话，注入当前这一轮而不是排队 */
   send: [text: string, attachments: ChatAttachmentInput[], steer: boolean]
   stop: []
@@ -123,15 +136,6 @@ function onSummonChange(value: string | number): void {
 function onSummonClear(): void {
   emit('update:summonAgentId', '')
 }
-
-const modelOptions = computed<SelectOption[]>(() =>
-  props.models.map((model) => ({
-    label: model.providerName ? `${model.providerName} / ${model.name}` : model.name,
-    value: model.id,
-    // 平台名 + 模型名一起参与关键字检测，包含 deepseek 就能认出 DeepSeek 图标。
-    brand: `${model.providerName || ''} ${model.name}`
-  }))
-)
 
 // ---- 图片 / 文件附件 ----
 /** 服务端口径：最多 5 个、单个 8MB，文本、图片（png/jpeg/gif/webp）、PDF 都收。 */
@@ -381,11 +385,6 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-function onModelChange(value: string | number | null): void {
-  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
-  if (Number.isFinite(parsed)) emit('update:modelId', parsed)
-}
-
 // ---- 页面收窄：模型选择只留官方小图标 ----
 /** 输入卡窄于此宽度时，选中的模型只留官方小图标（认不出厂商的照常显示文字）。 */
 const NARROW_WIDTH = 560
@@ -583,14 +582,19 @@ defineExpose({ insertText, focus })
           />
           <span class="flex-1" />
           <div class="min-w-0 max-w-48 shrink">
-            <UiSelect
-              variant="ghost"
-              size="medium"
+            <ModelPicker
+              :models="models"
+              :model-id="modelId"
+              :reasoning-effort="reasoningEffort || ''"
+              :context-limit="contextLimit || 0"
+              :effort-labels="effortLabels || {}"
+              :context-windows="contextWindows || []"
               :condensed="narrow"
-              :model-value="modelId"
-              :options="modelOptions"
               placeholder="模型"
-              @update:model-value="onModelChange"
+              @update:model-id="(value) => emit('update:modelId', value)"
+              @update:reasoning-effort="(value) => emit('update:reasoningEffort', value)"
+              @update:context-limit="(value) => emit('update:contextLimit', value)"
+              @configure-model="emit('configure-model')"
             />
           </div>
           <!-- 点了停止先把按钮切成「正在停止会话…」：看得见反馈，也不会被连点重复触发 -->

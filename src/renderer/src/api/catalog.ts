@@ -52,6 +52,14 @@ export interface ModelItem {
   providerName?: string
   /** 是否支持图片 / 文件附件；不支持时前端要先拦住，别等服务端报错。 */
   attachment?: boolean
+  /** 是否支持推理（思考）。false 时不允许选思考强度。 */
+  reasoning?: boolean
+  /** 模型允许的思考档位（如 low / high / max），空数组表示只跟随默认。 */
+  reasoningOptions?: string[]
+  /** 输入上下文上限（token）。0 表示不限制，不可再指定更小的窗口。 */
+  inputContextLimit?: number
+  /** 输出上下文预留（token）。0 表示按窗口自动预留。 */
+  outputContextLimit?: number
 }
 
 function toAgentItem(agent: AgentView): AgentItem {
@@ -139,6 +147,10 @@ export async function listModels(): Promise<ModelItem[]> {
       name: item.name,
       providerId: item.providerId,
       providerName: item.providerName || undefined,
-      attachment: item.attachment
+      attachment: item.attachment,
+      reasoning: item.reasoning,
+      reasoningOptions: item.reasoningOptions,
+      inputContextLimit: item.inputContextLimit,
+      outputContextLimit: item.outputContextLimit
     }))
 }

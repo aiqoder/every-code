@@ -8,7 +8,11 @@ import ModelsPanel from '@/views/settings/ModelsPanel.vue'
  * 设置弹窗：侧栏底部的设置按钮打开，不再单独占一页。
  * 两个分区都常驻，切页签不丢滚动位置和编辑状态。
  */
-const props = defineProps<{ show: boolean }>()
+const props = defineProps<{
+  show: boolean
+  /** 打开时默认落到哪个页签；聊天里的「配置自定义模型…」会传 models。 */
+  initialTab?: 'general' | 'models'
+}>()
 const emit = defineEmits<{ 'update:show': [value: boolean] }>()
 
 type TabId = 'general' | 'models'
@@ -25,7 +29,10 @@ const mounted = ref(false)
 watch(
   () => props.show,
   (show) => {
-    if (show) mounted.value = true
+    if (!show) return
+    mounted.value = true
+    // 每次打开都按调用方要求落页签：从输入框点「配置自定义模型…」进来要直达「模型」。
+    if (props.initialTab) tab.value = props.initialTab
   },
   { immediate: true }
 )
